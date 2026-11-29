@@ -74,6 +74,7 @@ from .routes import (
     chats,
     cluster,
     consolidation,
+    media_dedupe,
     curl_parser,
     database_browser,
     files,
@@ -683,6 +684,7 @@ app.include_router(object_storage.router, prefix="/api/v1")
 app.include_router(system.router, prefix="/api/v1")
 app.include_router(cluster.router, prefix="/api/v1")
 app.include_router(consolidation.router, prefix="/api/v1")
+app.include_router(media_dedupe.router, prefix="/api/v1")
 app.include_router(webhooks.router, prefix="/api/v1")
 app.include_router(watch.router, prefix="/api/v1")
 app.include_router(websocket.router)
