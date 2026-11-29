@@ -323,9 +323,21 @@ async def _refresh_profile(
             socials = []
             if result.user is not None:
                 data = _serialize_api_value(result.user)
-                # Retain computed fields used by profile persistence, without
+                # The serialized form is the site's raw JSON, whose own "id" can
+                # be a string (DarkFans' UUIDs). Overlay the model's identity
+                # (``id`` is the archive's int key, ``uid`` the site's own id)
+                # and the computed fields profile persistence reads, without
                 # sending a remote facade that dispatches additional jobs.
-                for field in ("is_active", "is_performer", "join_date", "credit_balance"):
+                for field in (
+                    "id",
+                    "uid",
+                    "username",
+                    "name",
+                    "is_active",
+                    "is_performer",
+                    "join_date",
+                    "credit_balance",
+                ):
                     value = await _get_value(result.user, field)
                     if value is not None:
                         data[field] = _serialize_api_value(value)
