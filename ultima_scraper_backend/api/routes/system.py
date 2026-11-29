@@ -608,12 +608,131 @@ def _get_runtime_version() -> str:
         return "0.1.0"
 
 
+# Network and FUSE filesystems answer stat() through their server: a slow or
+# unreachable one blocks the caller (an SSHFS mount took 5-110 s), and touching
+# an automount point mounts it.
+_REMOTE_FSTYPES = frozenset(
+    {"nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "ceph", "glusterfs", "sshfs", "davfs", "afs"}
+)
+
+
+def _is_remote_fstype(fstype: str) -> bool:
+    normalized = fstype.lower()
+    return normalized in _REMOTE_FSTYPES or normalized.startswith("fuse.") or normalized == "autofs"
+
+
+def _mount_table() -> list[tuple[str, str]]:
+    """(mount point, filesystem type) from the kernel's table; touches no mount."""
+    try:
+        return [(part.mountpoint, part.fstype) for part in psutil.disk_partitions(all=True)]
+    except Exception:
+        logger.debug("Could not read the mount table", exc_info=True)
+        return []
+
+
+def _containing_mount(path: str, mounts: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """The deepest mount holding path; of stacked mounts, the one mounted last."""
+    found: tuple[str, str] | None = None
+    for mountpoint, fstype in mounts:
+        if path == mountpoint or path.startswith(mountpoint.rstrip("/") + "/"):
+            if found is None or len(mountpoint) >= len(found[0]):
+                found = (mountpoint, fstype)
+    return found
+
+
 def _get_mount_point(path: str) -> str:
-    """Get the mount point for a given path."""
-    path = os.path.realpath(path)
-    while not os.path.ismount(path):
-        path = os.path.dirname(path)
-    return path
+    """Get the mount point for a given path.
+
+    Looked up in the mount table instead of stat'ing each parent, so a path on
+    a network mount never waits on its server. Symlinks are resolved only
+    while the path is on a local filesystem.
+    """
+    mounts = _mount_table()
+    if not mounts:
+        resolved = os.path.realpath(path)
+        while not os.path.ismount(resolved):
+            resolved = os.path.dirname(resolved)
+        return resolved
+    lexical = os.path.normpath(os.path.abspath(path))
+    found = _containing_mount(lexical, mounts)
+    if found is not None and not _is_remote_fstype(found[1]):
+        resolved = os.path.realpath(lexical)
+        if resolved != lexical:
+            found = _containing_mount(resolved, mounts) or found
+    return found[0] if found is not None else "/"
+
+
+# Each drive listing waits this long in total for disk usage; a mount still
+# answering after that is reported from its last reading, or left out.
+_DISK_USAGE_TIMEOUT_S = 0.5
+_DISK_USAGE_CACHE_TTL_S = 300.0
+
+
+class _DiskUsageProbe:
+    """One statvfs on a daemon thread, so a hung mount never holds up exit."""
+
+    def __init__(self, mountpoint: str) -> None:
+        self.done = threading.Event()
+        self.usage: Any = None
+        self.failed = False
+        threading.Thread(
+            target=self._run, args=(mountpoint,), name=f"disk-usage {mountpoint}", daemon=True
+        ).start()
+
+    def _run(self, mountpoint: str) -> None:
+        try:
+            self.usage = psutil.disk_usage(mountpoint)
+            with _disk_usage_lock:
+                _disk_usage_cache[mountpoint] = (time.monotonic(), self.usage)
+        except Exception:
+            self.failed = True
+        finally:
+            self.done.set()
+
+
+_disk_usage_lock = threading.Lock()
+_disk_usage_probes: dict[str, _DiskUsageProbe] = {}
+_disk_usage_cache: dict[str, tuple[float, Any]] = {}
+
+
+def _disk_usages(mountpoints: list[str], timeout: float | None = None) -> dict[str, Any]:
+    """Disk usage per mount point, waiting at most timeout for all of them.
+
+    A mount gets one probe at a time: while an earlier one is still waiting on
+    its server, no second one starts. Its last reading within the cache TTL
+    stands in; without one, or when the mount errors, it is left out.
+    """
+    if timeout is None:
+        timeout = _DISK_USAGE_TIMEOUT_S
+    with _disk_usage_lock:
+        probes: dict[str, _DiskUsageProbe] = {}
+        for mountpoint in mountpoints:
+            probe = _disk_usage_probes.get(mountpoint)
+            if probe is None or probe.done.is_set():
+                probe = _DiskUsageProbe(mountpoint)
+                _disk_usage_probes[mountpoint] = probe
+            probes[mountpoint] = probe
+
+    deadline = time.monotonic() + timeout
+    for probe in probes.values():
+        probe.done.wait(max(0.0, deadline - time.monotonic()))
+
+    now = time.monotonic()
+    usages: dict[str, Any] = {}
+    slow: list[str] = []
+    for mountpoint, probe in probes.items():
+        if probe.done.is_set():
+            if not probe.failed:
+                usages[mountpoint] = probe.usage
+            continue
+        slow.append(mountpoint)
+        with _disk_usage_lock:
+            cached = _disk_usage_cache.get(mountpoint)
+        if cached is not None and now - cached[0] <= _DISK_USAGE_CACHE_TTL_S:
+            usages[mountpoint] = cached[1]
+    if slow:
+        logger.debug("Disk usage still pending after %.1fs for %s", timeout, ", ".join(slow))
+    return usages
 
 
 def _is_data_drive(mountpoint: str, device: str, fstype: str) -> bool:
@@ -690,6 +809,7 @@ def _get_system_drives() -> list[dict[str, Any]]:
 
         partitions = psutil.disk_partitions(all=True)
 
+        candidates: list[Any] = []
         for partition in partitions:
             # Skip non-data drives
             if not _is_data_drive(
@@ -701,26 +821,29 @@ def _get_system_drives() -> list[dict[str, Any]]:
             if partition.mountpoint in seen_mounts:
                 continue
             seen_mounts.add(partition.mountpoint)
+            candidates.append(partition)
 
-            try:
-                usage = psutil.disk_usage(partition.mountpoint)
-
-                # Skip very small partitions (< 1GB, likely boot/system)
-                if usage.total < 1 * 1024 * 1024 * 1024:  # 1GB
-                    continue
-
-                drives.append(
-                    {
-                        "path": partition.mountpoint,
-                        "device": partition.device,
-                        "total": usage.total,
-                        "used": usage.used,
-                        "free": usage.free,
-                        "percent": usage.percent,
-                    }
-                )
-            except (PermissionError, OSError):
+        usages = _disk_usages([partition.mountpoint for partition in candidates])
+        for partition in candidates:
+            usage = usages.get(partition.mountpoint)
+            # Unreachable, or still answering with no recent reading.
+            if usage is None:
                 continue
+
+            # Skip very small partitions (< 1GB, likely boot/system)
+            if usage.total < 1 * 1024 * 1024 * 1024:  # 1GB
+                continue
+
+            drives.append(
+                {
+                    "path": partition.mountpoint,
+                    "device": partition.device,
+                    "total": usage.total,
+                    "used": usage.used,
+                    "free": usage.free,
+                    "percent": usage.percent,
+                }
+            )
 
     except ImportError:
         # Fallback without psutil
