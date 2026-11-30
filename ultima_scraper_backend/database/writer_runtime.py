@@ -207,7 +207,7 @@ def database_writer_main() -> None:
 
         config = UltimaScraperCollectionConfig.load_or_create_default_config()
         redis_manager = RedisManager(
-            config=config.settings.redis,
+            config=config.settings.redis.to_usapi_redis(),
         )
         connected = await redis_manager.connect()
         if not connected:

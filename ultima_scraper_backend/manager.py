@@ -6,7 +6,7 @@ import contextlib
 import dataclasses
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -17,8 +17,9 @@ from uuid import uuid4
 
 import ujson
 import ultima_scraper_api
+from sqlalchemy import Connection
 from sqlalchemy import event as sa_event
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import SessionTransaction, load_only
 from sqlmodel import Session, select
 from ultima_scraper_api import (
     api_types,
@@ -39,7 +40,13 @@ from ultima_scraper_db_archive.global_db import get_global_engine
 from ultima_scraper_backend.config import UltimaScraperCollectionConfig
 from ultima_scraper_backend.database import MultiSiteDatabaseManager
 from ultima_scraper_backend.database.base_manager import BaseDatabaseManager
-from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_dict,
+    is_item_collection,
+    is_json_array,
+    is_json_object,
+    is_mapping,
+)
 from ultima_scraper_backend.helpers.user_summary import summarize_user
 from ultima_scraper_backend.redis.client import RedisManager
 from ultima_scraper_backend.redis.worker_registry import WorkerRegistry
@@ -576,9 +583,9 @@ class _WorkerPoolAPIData(dict[str, Any]):
 
 
 def _wrap_worker_api_data(value: Any) -> Any:
-    if isinstance(value, list):
+    if is_json_array(value):
         return [_wrap_worker_api_data(item) for item in value]
-    if isinstance(value, dict):
+    if is_dict(value):
         return _WorkerPoolAPIData(
             {key: _wrap_worker_api_data(item) for key, item in value.items()}
         )
@@ -741,24 +748,32 @@ class _WorkerPoolAPIObject:
             if name == "is_authed":
                 return lambda: True
             if name == "find_user":
-                return lambda identifier: self._manager._worker_api_object(
-                    self._site,
-                    self._auth_id,
-                    "user",
-                    identifier=identifier,
-                    auth_override=self._auth_override,
-                    guest=self._guest,
-                )
+
+                def find_user(identifier: int | str | None) -> _WorkerPoolAPIObject:
+                    return self._manager._worker_api_object(
+                        self._site,
+                        self._auth_id,
+                        "user",
+                        identifier=identifier,
+                        auth_override=self._auth_override,
+                        guest=self._guest,
+                    )
+
+                return find_user
             if name == "resolve_user":
-                return lambda data: self._manager._worker_api_object(
-                    self._site,
-                    self._auth_id,
-                    "user",
-                    identifier=(data.get("id") if is_json_object(data) else None),
-                    snapshot=(data if is_json_object(data) else None),
-                    auth_override=self._auth_override,
-                    guest=self._guest,
-                )
+
+                def resolve_user(data: object) -> _WorkerPoolAPIObject:
+                    return self._manager._worker_api_object(
+                        self._site,
+                        self._auth_id,
+                        "user",
+                        identifier=(data.get("id") if is_json_object(data) else None),
+                        snapshot=(data if is_json_object(data) else None),
+                        auth_override=self._auth_override,
+                        guest=self._guest,
+                    )
+
+                return resolve_user
             if name == "get_requester":
                 return lambda: self._manager._worker_api_object(
                     self._site,
@@ -806,7 +821,7 @@ class _WorkerPoolAPIObject:
             author = self._snapshot.get("fromUser") or self._snapshot.get("author")
             author_username = (
                 author.get("username")
-                if isinstance(author, dict)
+                if is_dict(author)
                 else None
             )
             return lambda: {
@@ -971,23 +986,25 @@ class BackendManager(ContentPersistenceMixin):
                 from ultima_scraper_api.managers.redis import attach_redis, get_redis
 
                 attached = get_redis()
+                redis_manager: RedisManager
                 if attached is not None and getattr(attached, "is_connected", False):
-                    self._redis_manager = cast(Any, attached)
+                    redis_manager = cast(Any, attached)
                     self._owns_redis_manager = False
                     logger.info("Reusing existing connected Redis manager for distributed system")
                 else:
                     # Connect to Redis using config
-                    self._redis_manager = RedisManager(config=self.config.settings.redis)
-                    await self._redis_manager.connect()
-                    attach_redis(self._redis_manager)
+                    redis_manager = RedisManager(config=self.config.settings.redis.to_usapi_redis())
+                    await redis_manager.connect()
+                    attach_redis(redis_manager)
                     self._owns_redis_manager = True
                     logger.info("Connected to Redis for distributed system")
+                self._redis_manager = redis_manager
 
                 # Register this backend
                 from .cluster import runtime_version
 
                 self._backend_registry = BackendRegistry(
-                    redis_manager=self._redis_manager,
+                    redis_manager=redis_manager,
                     max_workers=getattr(self.config.settings.worker_pool, "size", 10),
                     version=runtime_version(),
                     capabilities=["scraping", "downloading", "api_commands"],
@@ -1093,7 +1110,7 @@ class BackendManager(ContentPersistenceMixin):
     # Account management helpers
     # ------------------------------------------------------------------
     @contextlib.contextmanager
-    def _site_session(self, site: str):
+    def _site_session(self, site: str) -> Generator[Session]:
         """Create a session with ``search_path`` scoped to *site*.
 
         All site-specific tables (``users``, ``user_auths``, …) live in a
@@ -1108,7 +1125,9 @@ class BackendManager(ContentPersistenceMixin):
         # Transaction-pooled PgBouncer can hand each transaction a different
         # server connection, and a session-level SET would leak to other
         # clients; set search_path for every transaction this session begins.
-        def scope(_session, _transaction, connection):
+        def scope(
+            _session: Session, _transaction: SessionTransaction, connection: Connection
+        ) -> None:
             connection.exec_driver_sql(f"SET LOCAL search_path TO {schema}, public")
 
         with Session(self.engine) as session:
@@ -1219,12 +1238,12 @@ class BackendManager(ContentPersistenceMixin):
             return {
                 "__worker_bytes__": base64.b64encode(value).decode("ascii")
             }
-        if isinstance(value, Mapping):
+        if is_mapping(value):
             return {
                 str(key): BackendManager._serialize_worker_api_argument(item)
                 for key, item in value.items()
             }
-        if isinstance(value, (list, tuple, set, frozenset)):
+        if is_item_collection(value):
             return [BackendManager._serialize_worker_api_argument(item) for item in value]
         if type(value).__name__ == "DRMMedia":
             payload = {
@@ -1247,7 +1266,7 @@ class BackendManager(ContentPersistenceMixin):
                 "__worker_type__": "DRMMedia",
                 "value": BackendManager._serialize_worker_api_argument(payload),
             }
-        if dataclasses.is_dataclass(value):
+        if dataclasses.is_dataclass(value) and not isinstance(value, type):
             payload = dataclasses.asdict(value)
             return BackendManager._serialize_worker_api_argument(payload)
         if isinstance(value, datetime):
@@ -1353,7 +1372,7 @@ class BackendManager(ContentPersistenceMixin):
     ) -> Any:
         if value is None or kind is None:
             return value
-        if isinstance(value, list):
+        if is_json_array(value):
             return [
                 self._wrap_worker_api_result(
                     site,
@@ -1854,9 +1873,8 @@ class BackendManager(ContentPersistenceMixin):
             Dictionary with standardized content fields
         """
         # If already a dict, return as-is
-        if isinstance(item, dict):
-            item_dict = cast(dict[object, Any], item)
-            return {str(key): value for key, value in item_dict.items()}
+        if is_dict(item):
+            return {str(key): value for key, value in item.items()}
 
         # Extract common fields
         result: dict[str, Any] = {
@@ -1903,13 +1921,12 @@ class BackendManager(ContentPersistenceMixin):
 
         if value is None or isinstance(value, (str, int, float, bool)):
             return value
-        if isinstance(value, list):
+        if is_json_array(value):
             return [BackendManager._serialize_api_value(item) for item in value]
-        if isinstance(value, dict):
-            value_dict = cast(dict[object, Any], value)
+        if is_dict(value):
             return {
                 str(key): BackendManager._serialize_api_value(item)
-                for key, item in value_dict.items()
+                for key, item in value.items()
             }
 
         raw_value = cast(Any, getattr(value, "__raw__", None))

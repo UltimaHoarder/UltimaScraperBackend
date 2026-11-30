@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, SupportsInt, cast
 
 from sqlmodel import Session, select
 from ultima_scraper_api import content_types
 from ultima_scraper_db_archive import UserModel, utcnow
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_item_sequence,
+    is_json_array,
+    is_json_object,
+    is_mapping,
+)
 
 from .backend_result import BackendResult
 
@@ -21,6 +27,8 @@ logger = logging.getLogger("ultima_scraper_backend.manager")
 
 
 def _coerce_positive_media_size(value: object) -> int | None:
+    if value is not None and not isinstance(value, str | bytes | SupportsInt):
+        return None
     try:
         normalized = int(value) if value is not None else 0
     except (TypeError, ValueError):
@@ -32,7 +40,7 @@ def _resolve_usapi_media_size(media_item: object) -> int | None:
     """Return a positive media size from USAPI payloads, or ``None`` if unknown."""
 
     def _read_attr(value: object, key: str) -> object | None:
-        if isinstance(value, Mapping):
+        if is_mapping(value):
             return value.get(key)
         return getattr(value, key, None)
 
@@ -51,7 +59,7 @@ def _resolve_usapi_media_duration(media_item: object) -> float | None:
 
     raw_duration = (
         media_item.get("duration")
-        if isinstance(media_item, Mapping)
+        if is_mapping(media_item)
         else getattr(media_item, "duration", None)
     )
     try:
@@ -66,9 +74,11 @@ class ContentPersistenceMixin:
 
     if TYPE_CHECKING:
 
-        def _normalise_identifier(self, *args, **kwargs): ...
+        # Provided by BackendManager (manager.py).
+        @staticmethod
+        def _normalise_identifier(value: Any | None) -> int | None: ...
 
-        def _site_session(self, *args, **kwargs): ...
+        def _site_session(self, site: str) -> AbstractContextManager[Session]: ...
 
     @staticmethod
     def _extract_bought_content_links(content: object) -> tuple[int | None, int | None]:
@@ -113,7 +123,7 @@ class ContentPersistenceMixin:
         """Extract DRM manifest fields from parsed USAPI media objects."""
 
         queued_drm = getattr(media, "drm_payload", None)
-        if isinstance(queued_drm, Mapping):
+        if is_mapping(queued_drm):
             return bool(getattr(media, "drm", False)), {
                 str(key): str(value)
                 for key, value in queued_drm.items()
@@ -127,11 +137,11 @@ class ContentPersistenceMixin:
                     target[key] = normalized
 
         def _as_mapping(value: object) -> Mapping[str, Any] | None:
-            if isinstance(value, Mapping):
+            if is_mapping(value):
                 return cast(Mapping[str, Any], value)
             for attr_name in ("__raw__", "raw"):
                 raw_value = getattr(value, attr_name, None)
-                if isinstance(raw_value, Mapping):
+                if is_mapping(raw_value):
                     return cast(Mapping[str, Any], raw_value)
             return None
 
@@ -340,7 +350,7 @@ class ContentPersistenceMixin:
 
         raw_media_created_at = (
             media.get("created_at") or media.get("createdAt")
-            if isinstance(media, Mapping)
+            if is_mapping(media)
             else getattr(media, "created_at", None)
         )
         media_created_at = ContentPersistenceMixin._normalize_datetime(
@@ -357,7 +367,7 @@ class ContentPersistenceMixin:
         preview_media_ids: set[int] = set()
         for attr in ("preview", "preview_ids", "previews"):
             raw_ids = getattr(content, attr, None)
-            if not isinstance(raw_ids, list):
+            if not is_json_array(raw_ids):
                 continue
             for raw_id in raw_ids:
                 try:
@@ -421,7 +431,7 @@ class ContentPersistenceMixin:
             return can_view_media
 
         media_items = getattr(content, "media", None)
-        if isinstance(media_items, list) and media_items:
+        if is_json_array(media_items) and media_items:
             media_view_states = [
                 getattr(media_item, "canView", None) for media_item in media_items
             ]
@@ -489,7 +499,8 @@ class ContentPersistenceMixin:
         batch_size = _positive_int_env(
             "ULTIMA_MEDIA_WRITE_BATCH_SIZE", 100, value=batch_size
         )
-        medias = getattr(content, "media", [])
+        # USAPI media items differ per site (models, dataclasses, Fansly dicts).
+        medias: Iterable[Any] = getattr(content, "media", [])
         if not medias:
             return 0
         content_column = {
@@ -509,9 +520,9 @@ class ContentPersistenceMixin:
         )
         preview_media_ids = self._extract_preview_media_ids(content)
 
-        def save_batch(batch):
-            saved_ids = []
-            manifest_updates = {}
+        def save_batch(batch: Sequence[Any]) -> int:
+            saved_ids: list[int] = []
+            manifest_updates: dict[int, dict[str, str]] = {}
             with session.begin_nested():
                 ids = [media.id for media in batch if media.id]
                 # Repeated IDs must retain their original sequential merge
@@ -624,7 +635,7 @@ class ContentPersistenceMixin:
                     ).close()
             return len(saved_ids)
 
-        def save_one(media):
+        def save_one(media: Any) -> int:
             try:
                 return save_batch((media,))
             except Exception as exc:
@@ -730,13 +741,13 @@ class ContentPersistenceMixin:
                 source_content: object = content,
             ) -> None:
                 """Persist API-provided post mentions as content evidence."""
-                mentions = (
+                mentions: object = (
                     self._read_content_field(
                         source_content, "linkedUsers", "linked_users"
                     )
                     or []
                 )
-                if not isinstance(mentions, (list, tuple)):
+                if not is_item_sequence(mentions):
                     return
                 for mention in mentions:
                     mentioned_user_id = self._extract_nested_user_id(mention)
@@ -772,11 +783,11 @@ class ContentPersistenceMixin:
 
             def _save_linked_posts(session: Session, post_id: int) -> None:
                 """Persist linked post rows and their referentially required posts."""
-                linked_posts = (
+                linked_posts: object = (
                     self._read_content_field(content, "linkedPosts", "linked_posts")
                     or []
                 )
-                if not isinstance(linked_posts, (list, tuple)):
+                if not is_item_sequence(linked_posts):
                     return
 
                 for linked_content in linked_posts:
@@ -995,7 +1006,9 @@ class ContentPersistenceMixin:
                             existing.media_count = int(
                                 getattr(content, "media_count", 0) or 0
                             )
-                        existing.expires_at = expires_at
+                        # The column is NOT NULL; keep the stored value when unknown.
+                        if expires_at is not None:
+                            existing.expires_at = expires_at
                         session.add(existing)
                         _persist(session)
 

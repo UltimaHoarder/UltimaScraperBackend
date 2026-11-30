@@ -5,6 +5,7 @@ these guards narrow to the JSON shapes instead: objects have string keys and
 arbitrary values, arrays hold arbitrary values.
 """
 
+from collections.abc import Mapping
 from typing import Any, TypeIs
 
 
@@ -16,6 +17,28 @@ def is_json_object(value: object) -> TypeIs[dict[str, Any]]:
 def is_json_array(value: object) -> TypeIs[list[Any]]:
     """True when ``value`` is a decoded JSON array."""
     return isinstance(value, list)
+
+
+def is_mapping(value: object) -> TypeIs[Mapping[Any, Any]]:
+    """True for any mapping; its key and value types are unknown at runtime."""
+    return isinstance(value, Mapping)
+
+
+def is_dict(value: object) -> TypeIs[dict[Any, Any]]:
+    """True for any dict; unlike ``is_json_object`` its keys may be any type."""
+    return isinstance(value, dict)
+
+
+def is_item_collection(
+    value: object,
+) -> TypeIs[list[Any] | tuple[Any, ...] | set[Any] | frozenset[Any]]:
+    """True for a list, tuple, set or frozenset of items of unknown type."""
+    return isinstance(value, list | tuple | set | frozenset)
+
+
+def is_item_sequence(value: object) -> TypeIs[list[Any] | tuple[Any, ...]]:
+    """True for a list or tuple of payload items of unknown type."""
+    return isinstance(value, list | tuple)
 
 
 def json_object(value: object) -> dict[str, Any]:

@@ -19,6 +19,7 @@ import uvloop
 
 if TYPE_CHECKING:
     from ultima_scraper_backend.job_system.ledger import ExecutionLedger
+    from ultima_scraper_backend.redis.client import RedisManager
 
 
 logger = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ class _Stop(Exception):
     """Raised inside the task group when the process is asked to stop."""
 
 
-async def run_archiver(redis_manager, *, ledger: ExecutionLedger | None=None, stop: asyncio.Event | None = None) -> None:
+async def run_archiver(redis_manager: RedisManager | None, *, ledger: ExecutionLedger | None=None, stop: asyncio.Event | None = None) -> None:
     """Run archive loops until ``stop`` is set (or the task is cancelled)."""
     from .idle import SchedulingLease, listen_for_wakeups
     from .ledger import ExecutionLedger, archive_parallel_passes
@@ -92,7 +93,7 @@ def ledger_archiver_main() -> None:
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, stop.set)
         config = UltimaScraperCollectionConfig.load_or_create_default_config()
-        redis_manager = RedisManager(config=config.settings.redis)
+        redis_manager = RedisManager(config=config.settings.redis.to_usapi_redis())
         if not await redis_manager.connect():
             # Without Redis the lease falls back to bounded polling; archive
             # SQL stays correct either way (row locks own each batch).
