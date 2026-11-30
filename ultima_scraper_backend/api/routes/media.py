@@ -645,8 +645,8 @@ async def _resolve_drm_stream_candidate(
 
 @router.get("/", response_model=MediaResponse)
 def get_media(
-    site_name: str = Query(..., description="Site name"),
-    media_id: int = Query(..., description="Media ID"),
+    site_name: Annotated[str, Query(description="Site name")],
+    media_id: Annotated[int, Query(description="Media ID")],
 ) -> MediaResponse:
     db_manager = MultiSiteDatabaseManager()
     site_db = db_manager.get_or_create_manager(_normalized_site(site_name))
@@ -696,7 +696,7 @@ def get_bulk_media_by_content_id(
 @router.get("/{site_name}/by_url", response_model=MediaResponse)
 def get_media_by_url(
     site_name: str,
-    url: str = Query(..., description="Media URL"),
+    url: Annotated[str, Query(description="Media URL")],
 ) -> MediaResponse:
     if not url.strip():
         raise HTTPException(status_code=400, detail="Invalid URL format")
@@ -715,8 +715,8 @@ def get_media_by_url(
 @router.get("/{site_name}/by_id", response_model=FilenameLookupResponse)
 async def get_content_by_media_id(
     site_name: str,
-    media_id: int = Query(..., description="Stable archive media ID"),
-    backend_instance: BackendInstance = Depends(get_backend_instance),
+    media_id: Annotated[int, Query(description="Stable archive media ID")],
+    backend_instance: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> FilenameLookupResponse:
     """Resolve associated posts and messages from a stable media identifier."""
     site_name = _normalized_site(site_name)
@@ -744,8 +744,8 @@ async def get_content_by_media_id(
 @router.get("/{site_name}/by_filename", response_model=FilenameLookupResponse)
 async def get_media_by_filename(
     site_name: str,
-    filename: str = Query(..., description="Downloaded media filename"),
-    backend_instance: BackendInstance = Depends(get_backend_instance),
+    filename: Annotated[str, Query(description="Downloaded media filename")],
+    backend_instance: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> FilenameLookupResponse:
     """Find media and its associated content from a downloaded filename.
 
@@ -804,8 +804,8 @@ async def get_media_by_filename(
 @router.get("/{site_name}/by_filepath", response_model=FilenameLookupResponse)
 async def get_media_by_filepath(
     site_name: str,
-    filepath: str = Query(..., description="Exact downloaded media filepath"),
-    backend_instance: BackendInstance = Depends(get_backend_instance),
+    filepath: Annotated[str, Query(description="Exact downloaded media filepath")],
+    backend_instance: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> FilenameLookupResponse:
     """Resolve archive content from an exact local media filepath.
 
@@ -1156,8 +1156,8 @@ async def resolve_local_media_file(
 async def stream_local_media(
     site_name: str,
     media_id: int,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     local_only: Annotated[
         bool,
         Query(description="Serve only a file on disk; 404 instead of fetching it from the site"),
@@ -1368,10 +1368,10 @@ def _deferred_thumbnail_response() -> Response:
 async def get_media_thumbnail(
     site_name: str,
     media_id: int,
-    local_only: bool = Query(False),
-    remote_only: bool = Query(False),
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
+    local_only: Annotated[bool, Query()] = False,
+    remote_only: Annotated[bool, Query()] = False,
 ) -> FileResponse | Response:
     """Return a thumbnail for a media item, generating one if needed.
 
@@ -1752,10 +1752,10 @@ async def proxy_stream_url(
 
 @router.get("/proxy")
 async def proxy_media(
-    url: str = Query(..., description="CDN URL to proxy"),
-    site: str = Query("onlyfans", description="Site name"),
-    auth_id: int | None = Query(None, description="Auth ID for proxy/session lookup"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    url: Annotated[str, Query(description="CDN URL to proxy")],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
+    site: Annotated[str, Query(description="Site name")] = "onlyfans",
+    auth_id: Annotated[int | None, Query(description="Auth ID for proxy/session lookup")] = None,
 ) -> StreamingResponse:
     """Stream media content through the backend's authenticated session.
 
@@ -1973,7 +1973,7 @@ async def get_drm_manifest(
     site_name: str,
     media_id: int,
     request: Request,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> Response:
     """Return a rewritten DASH manifest safe for browser playback.
 
@@ -2026,7 +2026,7 @@ async def proxy_drm_segment(
     media_id: int,
     filename: str,
     request: Request,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> StreamingResponse:
     """Proxy a DRM media segment (encrypted MP4 range) through the auth session."""
     if not _DRM_SEGMENT_FILENAME_RE.match(filename):
@@ -2110,7 +2110,7 @@ async def proxy_drm_license(
     site_name: str,
     media_id: int,
     request: Request,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> Response:
     """Forward a Widevine license challenge from the browser CDM to OF."""
     site = _normalized_site(site_name)

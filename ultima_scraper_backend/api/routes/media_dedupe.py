@@ -17,7 +17,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Coroutine, Iterable
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -268,7 +268,7 @@ def _report(state: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/scan", status_code=202)
 async def scan(
-    site_name: str = "OnlyFans", backend: BackendInstance = Depends(get_backend_instance)
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)], site_name: str = "OnlyFans"
 ) -> dict[str, Any]:
     """Look for media saved under more than one path; reads the files, so it can take hours."""
     key = _scan_key(backend, site_name)
@@ -294,7 +294,7 @@ async def _command(backend: BackendInstance, key: str, command: str | None, what
 
 @router.post("/scan/{command}")
 async def command_scan(
-    command: str, site_name: str = "OnlyFans", backend: BackendInstance = Depends(get_backend_instance)
+    command: str, backend: Annotated[BackendInstance, Depends(get_backend_instance)], site_name: str = "OnlyFans"
 ) -> dict[str, Any]:
     """Pause, resume or cancel the running scan; a cancelled scan keeps the last finished result."""
     if command not in {"pause", "resume", "cancel"}:
@@ -304,7 +304,7 @@ async def command_scan(
 
 @router.get("/scan")
 async def get_scan(
-    site_name: str = "OnlyFans", backend: BackendInstance = Depends(get_backend_instance)
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)], site_name: str = "OnlyFans"
 ) -> dict[str, Any]:
     """The running scan's progress and the last finished scan's result."""
     state = await _load(backend, _scan_key(backend, site_name)) or {"site_name": site_name, "running": False}
@@ -312,7 +312,7 @@ async def get_scan(
 
 
 @router.post("/apply", status_code=202)
-async def apply(request: ApplyRequest, backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+async def apply(request: ApplyRequest, backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> dict[str, Any]:
     """Hardlink the duplicates of the chosen media ids (all of them when none are given)."""
     if request.media_ids is not None and not request.media_ids:
         raise HTTPException(status_code=400, detail="Choose at least one media item")
@@ -329,7 +329,7 @@ async def apply(request: ApplyRequest, backend: BackendInstance = Depends(get_ba
 
 
 @router.post("/apply/{command}")
-async def command_apply(command: str, backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+async def command_apply(command: str, backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> dict[str, Any]:
     """Pause, resume or cancel the running link run; files already linked stay linked."""
     if command not in {"pause", "resume", "cancel"}:
         raise HTTPException(status_code=404, detail="Unknown command")
@@ -337,13 +337,13 @@ async def command_apply(command: str, backend: BackendInstance = Depends(get_bac
 
 
 @router.get("/status")
-async def status(backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+async def status(backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> dict[str, Any]:
     """The current or last link run on this backend."""
     return _report(await _load(backend, _run_key(backend)))
 
 
 @router.get("/mounts")
-async def mounts(backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+async def mounts(backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> dict[str, Any]:
     """The filesystems this backend sees, and which mounts or folders are ignored."""
     ignored = await _ignored(backend)
     return {
@@ -362,7 +362,7 @@ async def mounts(backend: BackendInstance = Depends(get_backend_instance)) -> di
 
 @router.put("/ignored-mounts")
 async def set_ignored_mounts(
-    request: IgnoredMounts, backend: BackendInstance = Depends(get_backend_instance)
+    request: IgnoredMounts, backend: Annotated[BackendInstance, Depends(get_backend_instance)]
 ) -> dict[str, Any]:
     """Replace the ignore list; it applies to the next scan or run, not one already going."""
     ignored = media_dedupe.normalise_ignored(request.paths)

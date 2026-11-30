@@ -12,7 +12,7 @@ import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
-from typing import Literal, cast
+from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, model_validator
@@ -257,7 +257,7 @@ async def _quote_purchase(
 @router.post("/quote", response_model=AccountPurchaseQuoteResponse)
 async def quote_account_purchase(
     payload: AccountPurchaseRequest,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> AccountPurchaseQuoteResponse:
     authed, error = await _resolve_authed_account(payload, backend_manager)
     if not authed:
@@ -287,7 +287,7 @@ async def quote_account_purchase(
 async def execute_account_purchase(
     payload: AccountPurchaseRequest,
     request: Request,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> AccountPurchaseResponse:
     idempotency_key = request.headers.get("idempotency-key", "").strip()
     if not 8 <= len(idempotency_key) <= 200:

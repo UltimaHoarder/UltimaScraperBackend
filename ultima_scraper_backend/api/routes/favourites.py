@@ -1,5 +1,5 @@
 """Local archive favourites; no upstream platform like/favourite actions."""
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -47,8 +47,8 @@ def status() -> dict[str, bool]:
 
 @router.get("")
 def list_favourites(background_tasks: BackgroundTasks = None, site: str | None = None, entity_type: EntityType | None = None,
-                    search: str = Query("", max_length=512), order: Literal["asc","desc"] = "desc",
-                    limit: int = Query(50,ge=1,le=100), cursor: str | None = Query(None,max_length=4096), advanced: dict[str, Any] = Depends(favourite_filters)) -> dict[str, Any]:
+                    search: Annotated[str, Query(max_length=512)] = "", order: Literal["asc","desc"] = "desc",
+                    limit: Annotated[int, Query(ge=1, le=100)] = 50, cursor: Annotated[str | None, Query(max_length=4096)] = None, advanced: dict[str, Any] = Depends(favourite_filters)) -> dict[str, Any]:
     with global_session() as session:
         service.ensure_active(session, site)
         result = service.list_favourites(session,site,entity_type,search,order,limit,cursor,
@@ -59,7 +59,7 @@ def list_favourites(background_tasks: BackgroundTasks = None, site: str | None =
 
 
 @router.get("/counts")
-def counts(site: str | None = None, entity_type: EntityType | None = None, search: str = Query("",max_length=512), advanced: dict[str, Any] = Depends(favourite_filters)) -> dict[str, Any]:
+def counts(site: str | None = None, entity_type: EntityType | None = None, search: Annotated[str, Query(max_length=512)] = "", *, advanced: Annotated[dict[str, Any], Depends(favourite_filters)]) -> dict[str, Any]:
     with global_session() as session:
         service.ensure_active(session,site)
         return service.counts(session,site,entity_type,search,advanced if is_json_object(advanced) else None)
@@ -99,15 +99,15 @@ async def mutate(
 
 
 @router.put("/{site}/{entity_type}/{entity_id}")
-async def add(site: str, entity_type: EntityType, entity_id: int, backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+async def add(site: str, entity_type: EntityType, entity_id: int, backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> dict[str, Any]:
     return await mutate(site,entity_type,entity_id,True,backend)
 
 
 @router.delete("/{site}/{entity_type}/{entity_id}")
-async def remove(site: str, entity_type: EntityType, entity_id: int, backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+async def remove(site: str, entity_type: EntityType, entity_id: int, backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> dict[str, Any]:
     return await mutate(site,entity_type,entity_id,False,backend)
 
 
 @router.post("/{site}/{entity_type}/{entity_id}/toggle")
-async def toggle(site: str, entity_type: EntityType, entity_id: int, payload: ToggleRequest, backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+async def toggle(site: str, entity_type: EntityType, entity_id: int, payload: ToggleRequest, backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> dict[str, Any]:
     return await mutate(site,entity_type,entity_id,not payload.expected,backend,payload.expected)

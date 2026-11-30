@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -87,10 +88,10 @@ class IgnoreToggleResponse(BaseModel):
 
 @router.get("/", response_model=WatchListResponse)
 async def get_watch_list(
-    site: str | None = Query(None, description="Filter by site"),
-    search: str | None = Query(None, description="Search by username"),
-    limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    site: Annotated[str | None, Query(description="Filter by site")] = None,
+    search: Annotated[str | None, Query(description="Search by username")] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> WatchListResponse:
     """Return all users whose ``watched`` flag is True."""
     db_manager = MultiSiteDatabaseManager()
@@ -133,7 +134,7 @@ async def get_watch_list(
 
 @router.get("/stats", response_model=WatchStatsResponse)
 async def get_watch_stats(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> WatchStatsResponse:
     """Return aggregate watch-list counts per site and global pause state."""
     db_manager = MultiSiteDatabaseManager()
@@ -165,7 +166,7 @@ async def get_watch_stats(
 @router.put("/{user_id}", response_model=WatchToggleResponse)
 async def add_to_watch_list(
     user_id: int,
-    site: str = Query(..., description="Site name (onlyfans or fansly)"),
+    site: Annotated[str, Query(description="Site name (onlyfans or fansly)")],
 ) -> WatchToggleResponse:
     """Mark a performer as watched."""
     db_manager = MultiSiteDatabaseManager()
@@ -197,7 +198,7 @@ async def add_to_watch_list(
 @router.delete("/{user_id}", response_model=WatchToggleResponse)
 async def remove_from_watch_list(
     user_id: int,
-    site: str = Query(..., description="Site name (onlyfans or fansly)"),
+    site: Annotated[str, Query(description="Site name (onlyfans or fansly)")],
 ) -> WatchToggleResponse:
     """Remove a performer from the watch list."""
     db_manager = MultiSiteDatabaseManager()
@@ -236,7 +237,7 @@ async def remove_from_watch_list(
 
 @router.post("/pause", response_model=WatchPauseResponse)
 async def pause_watches(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> WatchPauseResponse:
     """Globally pause all watch-triggered task creation.
 
@@ -254,7 +255,7 @@ async def pause_watches(
 
 @router.post("/resume", response_model=WatchPauseResponse)
 async def resume_watches(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> WatchPauseResponse:
     """Resume watch-triggered task creation after a pause."""
     if not backend.redis or not backend.redis.is_connected:
@@ -274,7 +275,7 @@ async def resume_watches(
 @router.put("/ignore/{user_id}", response_model=IgnoreToggleResponse)
 async def ignore_user(
     user_id: int,
-    site: str = Query(..., description="Site name (onlyfans or fansly)"),
+    site: Annotated[str, Query(description="Site name (onlyfans or fansly)")],
 ) -> IgnoreToggleResponse:
     """Mark a performer as ignored so they are skipped when scraping."""
     db_manager = MultiSiteDatabaseManager()
@@ -305,7 +306,7 @@ async def ignore_user(
 @router.delete("/ignore/{user_id}", response_model=IgnoreToggleResponse)
 async def unignore_user(
     user_id: int,
-    site: str = Query(..., description="Site name (onlyfans or fansly)"),
+    site: Annotated[str, Query(description="Site name (onlyfans or fansly)")],
 ) -> IgnoreToggleResponse:
     """Remove a performer from the ignore list."""
     db_manager = MultiSiteDatabaseManager()

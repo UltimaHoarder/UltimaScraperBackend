@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -118,7 +119,7 @@ async def ensure_api_runtime_dependencies(backend: BackendInstance) -> None:
 @router.post("/distributed-mode", response_model=ModeToggleResponse)
 async def toggle_distributed_mode(
     request: ModeToggleRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> ModeToggleResponse:
     """Toggle distributed mode on/off.
 
@@ -171,7 +172,7 @@ async def toggle_distributed_mode(
 
 @router.get("/queue-stats", response_model=QueueStatsResponse)
 async def get_queue_stats(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> QueueStatsResponse:
     """Get current queue statistics.
 
@@ -202,7 +203,7 @@ async def get_queue_stats(
 
 @router.get("/health", response_model=HealthResponse)
 async def health_check(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> HealthResponse:
     """Health check endpoint.
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import Any, cast
+from typing import Annotated, Any, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -598,7 +598,7 @@ def _apply_settings_update_to_config(
 @router.put("/", response_model=SettingsResponse)
 async def update_settings(
     update: SettingsUpdateRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> SettingsResponse:
     """Update application settings.
 
@@ -917,11 +917,9 @@ def _serialize_db_setting(row: object, include_secrets: bool) -> DBSettingRecord
 
 @router.get("/db", response_model=list[DBSettingRecord])
 async def list_db_settings(
-    backend: str | None = Query(None, description="Filter by backend namespace"),
-    key: str | None = Query(None, description="Filter by key"),
-    include_secrets: bool = Query(
-        False, description="Return unmasked values for secret entries"
-    ),
+    backend: Annotated[str | None, Query(description="Filter by backend namespace")] = None,
+    key: Annotated[str | None, Query(description="Filter by key")] = None,
+    include_secrets: Annotated[bool, Query(description="Return unmasked values for secret entries")] = False,
 ) -> list[DBSettingRecord]:
     """List raw settings table rows for direct DB inspection/editing."""
     from sqlmodel import select
@@ -952,7 +950,7 @@ def _ensure_raw_setting_editable(key: str) -> None:
 @router.put("/db", response_model=DBSettingRecord)
 async def upsert_db_setting(
     request: DBSettingUpsertRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> DBSettingRecord:
     """Create or update any setting row in the DB by backend+key."""
     from ultima_scraper_db_archive.global_db import (
@@ -1062,7 +1060,7 @@ async def upsert_db_setting(
 async def patch_db_setting(
     setting_id: int,
     request: DBSettingPatchRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> DBSettingRecord:
     """Patch a setting row by primary key (supports backend/key rename)."""
     from sqlmodel import select
@@ -1171,7 +1169,7 @@ async def patch_db_setting(
 @router.delete("/db/{setting_id}")
 async def delete_db_setting(
     setting_id: int,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> dict[str, bool | int]:
     """Delete a setting row by primary key."""
     from sqlmodel import select
@@ -1298,7 +1296,7 @@ def _serialize_backend_inventory(
 
 @router.get("/db/backends", response_model=list[BackendInventoryRecord])
 async def list_backend_inventory(
-    hostname: str | None = Query(None, description="Filter by hostname"),
+    hostname: Annotated[str | None, Query(description="Filter by hostname")] = None,
 ) -> list[BackendInventoryRecord]:
     from ultima_scraper_db_archive.global_db import (
         BackendInventoryModel,
@@ -1543,7 +1541,7 @@ def _load_backend_config(
 @router.get("/{backend_id}", response_model=RemoteSettingsResponse)
 async def get_remote_settings(
     backend_id: str,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> RemoteSettingsResponse:
     """Get settings for a remote backend.
 
@@ -1639,7 +1637,7 @@ def _http_exception_message(exc: HTTPException) -> str:
 async def update_remote_settings(
     backend_id: str,
     update: SettingsUpdateRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> RemoteUpdateResponse:
     """Update settings for a remote backend.
 
@@ -1821,7 +1819,7 @@ async def update_remote_settings(
 @router.put("/sync-all", response_model=SyncAllResponse)
 async def sync_settings_to_all(
     update: SettingsUpdateRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> SyncAllResponse:
     """Sync settings to all registered backends.
 

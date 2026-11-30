@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 from heapq import merge
 from itertools import groupby
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -2954,7 +2954,7 @@ def _resolve_mps_proxies(
 @router.post("/analyze", response_model=MPSAnalyzeResponse)
 async def analyze_mps(
     request: MPSAnalyzeRequest,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> MPSAnalyzeResponse:
     return await _compute_analysis_summary(request, backend_manager)
 
@@ -2962,8 +2962,8 @@ async def analyze_mps(
 @router.post("/create-job", response_model=MPSCreateJobResponse)
 async def create_mps_job(
     request: MPSCreateJobRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     config: UltimaScraperCollectionConfig = Depends(get_config),
 ) -> MPSCreateJobResponse:
     if backend.redis is None or not getattr(backend.redis, "is_connected", False):
@@ -2976,8 +2976,8 @@ async def create_mps_job(
 @router.post("/proxy-preview", response_model=MPSProxyPreviewResponse)
 async def preview_mps_proxies(
     request: MPSProxyPreviewRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> MPSProxyPreviewResponse:
     site_display, _ = _normalize_site_name(request.site)
     normalized_request = MPSCreateJobRequest(
@@ -3041,7 +3041,7 @@ async def get_site_bounds_endpoint(
 @router.post("/discover-bounds", response_model=MPSBoundaryDiscoveryResponse)
 async def discover_bounds_endpoint(
     request: MPSBoundaryDiscoveryRequest,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> MPSBoundaryDiscoveryResponse:
     site_display, site_key = _normalize_site_name(request.site)
     db_manager = (
@@ -3114,6 +3114,7 @@ async def discover_bounds_endpoint(
 
 @router.get("/discover-bounds/stream")
 async def discover_bounds_stream(
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     site: str = "OnlyFans",
     min_id: int | None = None,
     max_id_ceiling: int = 100_000_000_000,
@@ -3123,7 +3124,6 @@ async def discover_bounds_stream(
     refinement_steps: int = 6,
     confidence_level: float = 0.95,
     target_margin_of_error: float = 0.05,
-    backend_manager: BackendManager = Depends(get_backend_manager),
 ) -> StreamingResponse:
     site_display, site_key = _normalize_site_name(site)
     db_manager = (

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from enum import Enum
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -294,7 +294,7 @@ def _migrate_legacy_if_needed(session: Any) -> None:
 
 @router.get("/", response_model=SearchLoadoutsResponse)
 async def list_search_loadouts(
-    loadout_type: LoadoutType = Query(LoadoutType.users, alias="type"),
+    loadout_type: Annotated[LoadoutType, Query(alias="type")] = LoadoutType.users,
 ) -> SearchLoadoutsResponse:
     with get_global_session() as session:
         _migrate_legacy_if_needed(session)
@@ -332,7 +332,7 @@ async def list_search_loadouts(
 async def upsert_search_loadout(
     name: str,
     payload: SearchLoadoutUpsertRequest,
-    loadout_type: LoadoutType = Query(LoadoutType.users, alias="type"),
+    loadout_type: Annotated[LoadoutType, Query(alias="type")] = LoadoutType.users,
 ) -> SearchLoadoutMutationResponse:
     clean_name = _validate_name(name)
 
@@ -355,7 +355,7 @@ async def upsert_search_loadout(
 @router.put("/{name}/default", response_model=SearchLoadoutMutationResponse)
 async def set_default_search_loadout(
     name: str,
-    loadout_type: LoadoutType = Query(LoadoutType.users, alias="type"),
+    loadout_type: Annotated[LoadoutType, Query(alias="type")] = LoadoutType.users,
 ) -> SearchLoadoutMutationResponse:
     clean_name = _validate_name(name)
     with get_global_session() as session:
@@ -381,7 +381,7 @@ async def set_default_search_loadout(
 
 @router.delete("/default", response_model=SearchLoadoutMutationResponse)
 async def clear_default_search_loadout(
-    loadout_type: LoadoutType = Query(LoadoutType.users, alias="type"),
+    loadout_type: Annotated[LoadoutType, Query(alias="type")] = LoadoutType.users,
 ) -> SearchLoadoutMutationResponse:
     with get_global_session() as session:
         _migrate_legacy_if_needed(session)
@@ -399,7 +399,7 @@ async def clear_default_search_loadout(
 @router.delete("/{name}", response_model=SearchLoadoutMutationResponse)
 async def delete_search_loadout(
     name: str,
-    loadout_type: LoadoutType = Query(LoadoutType.users, alias="type"),
+    loadout_type: Annotated[LoadoutType, Query(alias="type")] = LoadoutType.users,
 ) -> SearchLoadoutMutationResponse:
     clean_name = _validate_name(name)
     with get_global_session() as session:

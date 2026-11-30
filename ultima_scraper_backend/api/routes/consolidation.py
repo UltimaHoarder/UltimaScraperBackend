@@ -16,7 +16,7 @@ import os
 import time
 from collections.abc import Coroutine
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -301,9 +301,9 @@ def _start(coroutine: Coroutine[Any, Any, None]) -> None:
 
 @router.post("/scan", status_code=202)
 async def scan(
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
     site_name: str = "OnlyFans",
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend: BackendInstance = Depends(get_backend_instance),
 ) -> dict[str, Any]:
     """Look for performers split across this backend's drives; this can take minutes."""
     if _scan_active(await _load(backend, _scan_key(backend, site_name))):
@@ -322,7 +322,7 @@ async def _command_scan(backend: BackendInstance, site_name: str, command: str |
 
 @router.post("/scan/pause")
 async def pause_scan(
-    site_name: str = "OnlyFans", backend: BackendInstance = Depends(get_backend_instance)
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)], site_name: str = "OnlyFans"
 ) -> dict[str, Any]:
     """Hold the running scan at its next folder; resume carries on from there."""
     return await _command_scan(backend, site_name, "pause")
@@ -330,14 +330,14 @@ async def pause_scan(
 
 @router.post("/scan/resume")
 async def resume_scan(
-    site_name: str = "OnlyFans", backend: BackendInstance = Depends(get_backend_instance)
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)], site_name: str = "OnlyFans"
 ) -> dict[str, Any]:
     return await _command_scan(backend, site_name, None)
 
 
 @router.post("/scan/cancel")
 async def cancel_scan(
-    site_name: str = "OnlyFans", backend: BackendInstance = Depends(get_backend_instance)
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)], site_name: str = "OnlyFans"
 ) -> dict[str, Any]:
     """Stop the running scan; the last finished scan's list stays."""
     key = _scan_key(backend, site_name)
@@ -352,8 +352,8 @@ async def cancel_scan(
 
 @router.get("/split")
 async def list_split_performers(
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
     site_name: str = "OnlyFans",
-    backend: BackendInstance = Depends(get_backend_instance),
 ) -> dict[str, Any]:
     """The last scan's split performers (empty until a scan has run)."""
     scan = await _load(backend, _scan_key(backend, site_name)) or {
@@ -371,8 +371,8 @@ async def list_split_performers(
 @router.post("/preview", response_model=PreviewResponse)
 async def preview(
     request: PreviewRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend: BackendInstance = Depends(get_backend_instance),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> PreviewResponse:
     """Where a split performer's files would go, without moving anything."""
     performer = await _find(backend, _setup(config), request.site_name, request.relative_path)
@@ -485,8 +485,8 @@ async def _run(
 @router.post("/run", status_code=202)
 async def run(
     request: RunRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend: BackendInstance = Depends(get_backend_instance),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> dict[str, Any]:
     """Consolidate the chosen performers in the background; one run at a time."""
     if not request.relative_paths:
@@ -512,6 +512,6 @@ async def run(
 
 
 @router.get("/status")
-async def status(backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+async def status(backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> dict[str, Any]:
     """The current or last consolidation run on this backend."""
     return await _load(backend, _status_key(backend))

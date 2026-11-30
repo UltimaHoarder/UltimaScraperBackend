@@ -11,7 +11,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -143,7 +143,7 @@ def _requester(request: Request) -> str:
 
 
 @router.get("", response_model=ClusterInfo)
-async def get_cluster(backend: BackendInstance = Depends(get_backend_instance)) -> ClusterInfo:
+async def get_cluster(backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> ClusterInfo:
     cluster_id, members = await _members(backend)
     name = await run_database_call(cluster_clients.cluster_name) if cluster_id else None
     return ClusterInfo(cluster_id=cluster_id, name=name, members=members)
@@ -161,7 +161,7 @@ async def create_invite(body: InviteIn, request: Request) -> InviteOut:
 
 
 @router.post("/join", response_model=JoinOut)
-async def join(body: JoinIn, request: Request, backend: BackendInstance = Depends(get_backend_instance)) -> JoinOut:
+async def join(body: JoinIn, request: Request, backend: Annotated[BackendInstance, Depends(get_backend_instance)]) -> JoinOut:
     """Redeem an invite: no token needed, the code is the credential."""
     if not _over_tls_or_local(request):
         raise HTTPException(status_code=400, detail="Join over HTTPS: the reply carries a credential.")

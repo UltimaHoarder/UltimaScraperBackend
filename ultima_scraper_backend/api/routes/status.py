@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Mapping
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends
 
@@ -67,7 +67,7 @@ async def _redis_zcard(redis: Any, key: str) -> int:
 
 @router.get("/status/jobs")
 async def get_job_status(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> dict[str, Any]:
     """Get current status of all jobs and tasks."""
 
@@ -159,7 +159,7 @@ async def get_job_status(
 
 @router.get("/status/workers")
 async def get_worker_status(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> dict[str, Any]:
     """Get current status of all workers."""
 

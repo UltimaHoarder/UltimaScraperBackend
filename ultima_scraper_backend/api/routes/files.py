@@ -13,6 +13,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 import aiofiles
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -727,10 +728,10 @@ def find_performer_media_file(
 
 @router.get("/users/search", response_model=UsernameDirectorySearchResponse)
 async def search_username_directories(
-    username: str | None = Query(None, description="Username to find in directories"),
-    user_id: int | None = Query(None, description="User ID to find in directories"),
-    site: str = Query("onlyfans", description="Site key (e.g., onlyfans, fansly)"),
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    username: Annotated[str | None, Query(description="Username to find in directories")] = None,
+    user_id: Annotated[int | None, Query(description="User ID to find in directories")] = None,
+    site: Annotated[str, Query(description="Site key (e.g., onlyfans, fansly)")] = "onlyfans",
 ) -> UsernameDirectorySearchResponse:
     normalized_username: str | None = username.strip().lstrip("@") if username else None
     if not normalized_username and user_id is None:
@@ -769,10 +770,10 @@ async def search_username_directories(
 @router.head("/")
 async def get_file(
     request: Request,
-    site_name: str = Query(..., description="Site name"),
-    media_id: int = Query(..., description="Media ID"),
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    site_name: Annotated[str, Query(description="Site name")],
+    media_id: Annotated[int, Query(description="Media ID")],
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ):
     db_manager = MultiSiteDatabaseManager()
     site_db = db_manager.get_or_create_manager(site_name.lower())

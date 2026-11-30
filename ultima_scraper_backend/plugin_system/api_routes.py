@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -91,7 +91,9 @@ class PluginActivationRequest(BaseModel):
     approve_permissions: bool = False
 
 
-def _get_runtime_identity(request: Request, platform: PluginPlatform = Depends(_get_platform)) -> str:
+def _get_runtime_identity(
+    request: Request, platform: Annotated[PluginPlatform, Depends(_get_platform)]
+) -> str:
     authorization = request.headers.get("authorization", "")
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Plugin token required")
@@ -130,12 +132,12 @@ def _installation_error(error: Exception) -> HTTPException:
 
 
 @router.get('/sources')
-async def plugin_sources(platform: PluginPlatform = Depends(_get_platform)):
+async def plugin_sources(platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     return await run_database_call(platform.list_plugin_sources)
 
 
 @router.post('/install/prepare')
-async def prepare_plugin_install(request: PluginInstallSource, platform: PluginPlatform = Depends(_get_platform)):
+async def prepare_plugin_install(request: PluginInstallSource, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return await run_database_call(platform.prepare_plugin_install, request.model_dump(exclude_none=True))
     except (ValueError, OSError) as error:
@@ -143,7 +145,7 @@ async def prepare_plugin_install(request: PluginInstallSource, platform: PluginP
 
 
 @router.post('/install/confirm', status_code=201)
-async def confirm_plugin_install(request: PluginInstallConfirmation, platform: PluginPlatform = Depends(_get_platform)):
+async def confirm_plugin_install(request: PluginInstallConfirmation, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return await run_database_call(platform.confirm_plugin_install, request.plugin_id, request.preview_token)
     except (ValueError, OSError) as error:
@@ -151,7 +153,7 @@ async def confirm_plugin_install(request: PluginInstallConfirmation, platform: P
 
 
 @router.post('/install/cancel')
-async def cancel_plugin_install(request: PluginInstallConfirmation, platform: PluginPlatform = Depends(_get_platform)):
+async def cancel_plugin_install(request: PluginInstallConfirmation, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         await run_database_call(platform.cancel_plugin_install, request.plugin_id, request.preview_token)
         return {'status': 'canceled'}
@@ -160,7 +162,7 @@ async def cancel_plugin_install(request: PluginInstallConfirmation, platform: Pl
 
 
 @router.post('/{plugin_id}/uninstall')
-async def uninstall_plugin(plugin_id: str, request: PluginUninstallRequest, platform: PluginPlatform = Depends(_get_platform)):
+async def uninstall_plugin(plugin_id: str, request: PluginUninstallRequest, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         result = await run_database_call(platform.uninstall_plugin, plugin_id, delete_data=request.delete_data, confirmation=request.confirmation)
         await platform._stop_plugin_supervisors(plugin_id)
@@ -174,7 +176,7 @@ class PluginHTTPQuery(BaseModel):
 
 
 @router.post("/runtime/http/{service_id}")
-async def runtime_http_get(service_id: str, request: PluginHTTPQuery, plugin_id: str = Depends(_get_runtime_identity), platform: PluginPlatform = Depends(_get_platform)):
+async def runtime_http_get(service_id: str, request: PluginHTTPQuery, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return await platform.scoped_http_get(plugin_id, service_id, request.query)
     except (PermissionError, ValueError) as error:
@@ -182,7 +184,7 @@ async def runtime_http_get(service_id: str, request: PluginHTTPQuery, plugin_id:
 
 
 @router.post("/runtime/proxies/sync")
-async def runtime_sync_proxies(request: Request, plugin_id: str = Depends(_get_runtime_identity), platform: PluginPlatform = Depends(_get_platform)):
+async def runtime_sync_proxies(request: Request, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     from ..api.routes._auth_event_utils import publish_auth_updated
     from ..api.routes.settings import _publish_settings_updated_event
     from ..database.threads import run_database_call
@@ -218,12 +220,12 @@ async def runtime_sync_proxies(request: Request, plugin_id: str = Depends(_get_r
 
 
 @router.get("/{plugin_id}/setup")
-def get_plugin_setup(plugin_id: str, platform: PluginPlatform = Depends(_get_platform)):
+def get_plugin_setup(plugin_id: str, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     return platform.setup_description(plugin_id)
 
 
 @router.post("/{plugin_id}/setup")
-async def save_plugin_setup(plugin_id: str, request: Request, platform: PluginPlatform = Depends(_get_platform)):
+async def save_plugin_setup(plugin_id: str, request: Request, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         raw = await _read_bounded_callback_body(request)
         try:
@@ -237,7 +239,7 @@ async def save_plugin_setup(plugin_id: str, request: Request, platform: PluginPl
 
 
 @router.post("/{plugin_id}/schedules/{schedule_id}/run")
-async def run_plugin_schedule(plugin_id: str, schedule_id: str, platform: PluginPlatform = Depends(_get_platform)):
+async def run_plugin_schedule(plugin_id: str, schedule_id: str, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     from ..database.threads import run_database_call
     try:
         return await run_database_call(platform.submit_schedule, plugin_id, schedule_id, force=True)
@@ -246,7 +248,7 @@ async def run_plugin_schedule(plugin_id: str, schedule_id: str, platform: Plugin
 
 
 @router.post("/runtime/invoke")
-async def invoke_runtime_operation(request: PluginJobSubmitRequest, plugin_id: str = Depends(_get_runtime_identity), platform: PluginPlatform = Depends(_get_platform)):
+async def invoke_runtime_operation(request: PluginJobSubmitRequest, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     if request.plugin_id is not None and request.plugin_id != plugin_id:
         raise HTTPException(status_code=403, detail="Plugin identity does not match its token")
     try:
@@ -260,7 +262,7 @@ async def invoke_runtime_operation(request: PluginJobSubmitRequest, plugin_id: s
 
 
 @router.post("/runtime/jobs")
-async def submit_runtime_job(request: PluginJobSubmitRequest, plugin_id: str = Depends(_get_runtime_identity), platform: PluginPlatform = Depends(_get_platform)):
+async def submit_runtime_job(request: PluginJobSubmitRequest, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     from ..database.threads import run_database_call
     if request.plugin_id is not None and request.plugin_id != plugin_id:
         raise HTTPException(status_code=403, detail="Plugin identity does not match its token")
@@ -271,7 +273,7 @@ async def submit_runtime_job(request: PluginJobSubmitRequest, plugin_id: str = D
 
 
 @router.get("/runtime/state/{key}")
-def read_runtime_state(key: str, plugin_id: str = Depends(_get_runtime_identity), platform: PluginPlatform = Depends(_get_platform)):
+def read_runtime_state(key: str, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return platform.scoped_state(plugin_id, key)
     except (PermissionError, ValueError) as exc:
@@ -279,7 +281,7 @@ def read_runtime_state(key: str, plugin_id: str = Depends(_get_runtime_identity)
 
 
 @router.put("/runtime/state")
-def write_runtime_state(request: PluginStateSetRequest, plugin_id: str = Depends(_get_runtime_identity), platform: PluginPlatform = Depends(_get_platform)):
+def write_runtime_state(request: PluginStateSetRequest, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         if len(json.dumps(request.value).encode()) > 65536:
             raise ValueError("State value exceeds 64 KiB")
@@ -289,7 +291,7 @@ def write_runtime_state(request: PluginStateSetRequest, plugin_id: str = Depends
 
 
 @router.get("/runtime/profiles/{site}/{user_id}")
-def read_runtime_profile(site: str, user_id: int, plugin_id: str = Depends(_get_runtime_identity), platform: PluginPlatform = Depends(_get_platform)):
+def read_runtime_profile(site: str, user_id: int, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return platform.scoped_profile(plugin_id, site, user_id)
     except (KeyError, PermissionError, ValueError) as exc:
@@ -379,7 +381,7 @@ class SetExternalJobIdRequest(BaseModel):
 
 @router.get("")
 async def list_plugins(
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> list[dict[str, Any]]:
     return platform.list_plugins()
 
@@ -387,7 +389,7 @@ async def list_plugins(
 @router.post("", status_code=201)
 async def create_plugin(
     request: PluginCreateRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     manifest_data = request.model_dump(exclude_none=True)
     try:
@@ -411,7 +413,7 @@ async def get_plugin_metadata() -> dict[str, Any]:
 
 @router.get("/remote-status")
 async def get_remote_delegation_overview(
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     """Aggregate status across all remote delegation activity."""
     return platform.get_remote_delegation_overview()
@@ -419,7 +421,7 @@ async def get_remote_delegation_overview(
 
 @router.get("/active-webui")
 async def list_active_webui(
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> list[dict[str, Any]]:
     """Return active plugins providing WebUI extensions."""
     return platform.list_active_webui()
@@ -429,8 +431,8 @@ async def list_active_webui(
 async def get_plugin_asset(
     plugin_id: str,
     asset_path: str,
-    platform: PluginPlatform = Depends(_get_platform),
-    package: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
+    package: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
 ) -> FileResponse:
     """Serve a static WebUI asset from a plugin directory."""
     import mimetypes
@@ -459,7 +461,7 @@ async def get_plugin_asset(
 @router.get("/{plugin_id}")
 async def get_plugin(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     result = platform.get_plugin(plugin_id)
     if result is None:
@@ -470,7 +472,7 @@ async def get_plugin(
 @router.get("/{plugin_id}/manifest")
 async def get_plugin_manifest(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return platform.get_plugin_manifest_yaml(plugin_id)
@@ -482,7 +484,7 @@ async def get_plugin_manifest(
 async def update_plugin_manifest(
     plugin_id: str,
     request: PluginManifestUpdateRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return platform.update_plugin_manifest_yaml(plugin_id, request.manifest_yaml)
@@ -498,7 +500,7 @@ async def update_plugin_manifest(
 @router.post("/{plugin_id}/enable")
 async def enable_plugin(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return platform.enable_plugin(plugin_id)
@@ -509,7 +511,7 @@ async def enable_plugin(
 @router.get("/{plugin_id}/preflight")
 async def preflight_plugin(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return platform.preflight_plugin(plugin_id)
@@ -520,7 +522,7 @@ async def preflight_plugin(
 @router.post("/{plugin_id}/capabilities/approve")
 async def approve_plugin_capabilities(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return platform.approve_capabilities(plugin_id)
@@ -533,7 +535,7 @@ async def approve_plugin_capabilities(
 @router.post("/{plugin_id}/disable")
 async def disable_plugin(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return platform.disable_plugin(plugin_id)
@@ -545,7 +547,7 @@ async def disable_plugin(
 async def purge_plugin_data(
     plugin_id: str,
     request: PluginPurgeRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return platform.purge_plugin_data(plugin_id, request.confirmation)
@@ -558,7 +560,7 @@ async def purge_plugin_data(
 @router.post("/{plugin_id}/reload")
 async def reload_plugin(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     return platform.reload_plugin(plugin_id)
 
@@ -570,7 +572,7 @@ async def reload_plugin(
 async def submit_job(
     plugin_id: str,
     request: PluginJobSubmitRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         from ..database.threads import run_database_call
@@ -581,13 +583,13 @@ async def submit_job(
 
 
 @router.post("/{plugin_id}/token")
-async def create_plugin_token(plugin_id: str, platform: PluginPlatform = Depends(_get_platform)):
+async def create_plugin_token(plugin_id: str, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     platform._require_enabled(plugin_id)
     return {"token": platform.repository.issue_api_token(plugin_id), "expires_in": 300}
 
 
 @router.put("/{plugin_id}/configuration")
-async def configure_plugin(plugin_id: str, configuration: dict[str, Any], platform: PluginPlatform = Depends(_get_platform)):
+async def configure_plugin(plugin_id: str, configuration: dict[str, Any], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return platform.set_configuration(plugin_id, configuration)
     except (ValueError, KeyError) as exc:
@@ -595,13 +597,13 @@ async def configure_plugin(plugin_id: str, configuration: dict[str, Any], platfo
 
 
 @router.get("/{plugin_id}/configuration")
-async def read_plugin_configuration(plugin_id: str, platform: PluginPlatform = Depends(_get_platform)) -> dict[str, Any]:
+async def read_plugin_configuration(plugin_id: str, platform: Annotated[PluginPlatform, Depends(_get_platform)]) -> dict[str, Any]:
     record = platform._require_known(plugin_id)
     return platform.configuration(record.manifest) if record.manifest else {}
 
 
 @router.get("/{plugin_id}/settings")
-async def read_plugin_settings(plugin_id: str, platform: PluginPlatform = Depends(_get_platform)):
+async def read_plugin_settings(plugin_id: str, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return platform.plugin_settings(plugin_id)
     except (ValueError, KeyError) as exc:
@@ -614,7 +616,7 @@ class PluginConnectionTestRequest(BaseModel):
 
 
 @router.post("/{plugin_id}/settings/test")
-async def test_plugin_connection(plugin_id: str, request: PluginConnectionTestRequest, platform: PluginPlatform = Depends(_get_platform)):
+async def test_plugin_connection(plugin_id: str, request: PluginConnectionTestRequest, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return await platform.test_plugin_connection(plugin_id, request.target, request.configuration)
     except Exception as exc:
@@ -625,7 +627,7 @@ async def test_plugin_connection(plugin_id: str, request: PluginConnectionTestRe
 
 
 @router.post("/{plugin_id}/packages/stage")
-async def stage_plugin_package(plugin_id: str, request: PluginManifestUpdateRequest, platform: PluginPlatform = Depends(_get_platform)):
+async def stage_plugin_package(plugin_id: str, request: PluginManifestUpdateRequest, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     import yaml
     try:
         manifest = yaml.safe_load(request.manifest_yaml)
@@ -637,7 +639,7 @@ async def stage_plugin_package(plugin_id: str, request: PluginManifestUpdateRequ
 
 
 @router.post("/{plugin_id}/packages/activate")
-async def activate_plugin_package(plugin_id: str, request: PluginActivationRequest, platform: PluginPlatform = Depends(_get_platform)):
+async def activate_plugin_package(plugin_id: str, request: PluginActivationRequest, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return platform.activate_upgrade(plugin_id, request.package_digest, approve_permissions=request.approve_permissions)
     except (PermissionError, ValueError) as exc:
@@ -645,7 +647,7 @@ async def activate_plugin_package(plugin_id: str, request: PluginActivationReque
 
 
 @router.post("/{plugin_id}/packages/rollback")
-async def rollback_plugin_package(plugin_id: str, platform: PluginPlatform = Depends(_get_platform)):
+async def rollback_plugin_package(plugin_id: str, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return platform.rollback_package(plugin_id)
     except (PermissionError, ValueError) as exc:
@@ -658,7 +660,7 @@ async def rollback_plugin_package(plugin_id: str, platform: PluginPlatform = Dep
 @router.get("/{plugin_id}/secrets")
 async def list_secrets(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> list[dict[str, Any]]:
     return platform.list_secrets(plugin_id)
 
@@ -667,7 +669,7 @@ async def list_secrets(
 async def create_secret(
     plugin_id: str,
     request: SecretCreateRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, str]:
     try:
         raw = platform.create_secret(plugin_id, request.scope_kind, request.scope_name)
@@ -680,7 +682,7 @@ async def create_secret(
 async def rotate_secret(
     plugin_id: str,
     request: SecretRotateRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, str]:
     try:
         raw = platform.rotate_secret(plugin_id, request.scope_kind, request.scope_name)
@@ -693,7 +695,7 @@ async def rotate_secret(
 async def set_secret(
     plugin_id: str,
     request: SecretSetRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, str]:
     try:
         platform.set_secret(
@@ -715,7 +717,7 @@ async def set_secret(
 @router.get("/{plugin_id}/state")
 async def list_state(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> list[dict[str, Any]]:
     return platform.list_state(plugin_id)
 
@@ -724,7 +726,7 @@ async def list_state(
 async def get_state(
     plugin_id: str,
     key: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     value = platform.get_state(plugin_id, key)
     if value is None:
@@ -736,7 +738,7 @@ async def get_state(
 async def set_state(
     plugin_id: str,
     request: PluginStateSetRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, str]:
     try:
         platform.set_state(
@@ -756,8 +758,8 @@ async def set_state(
 async def delete_state(
     plugin_id: str,
     key: str,
-    reason: str = Query(default=""),
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
+    reason: Annotated[str, Query()] = "",
 ) -> dict[str, str]:
     try:
         deleted = platform.delete_state(plugin_id, key, actor="operator", reason=reason)
@@ -771,8 +773,8 @@ async def delete_state(
 @router.get("/{plugin_id}/state-audit")
 async def state_audit(
     plugin_id: str,
-    limit: int = Query(default=100, ge=1, le=1000),
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> list[dict[str, Any]]:
     return platform.get_state_audit(plugin_id, limit=limit)
 
@@ -783,7 +785,7 @@ async def state_audit(
 @router.get("/{plugin_id}/delivery-status")
 async def delivery_status(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> list[dict[str, Any]]:
     return platform.delivery_statuses(plugin_id)
 
@@ -791,8 +793,8 @@ async def delivery_status(
 @router.get("/{plugin_id}/deliveries")
 async def recent_deliveries(
     plugin_id: str,
-    limit: int = Query(default=50, ge=1, le=500),
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
 ) -> list[dict[str, Any]]:
     return platform.recent_deliveries(plugin_id, limit=limit)
 
@@ -803,7 +805,7 @@ async def recent_deliveries(
 @router.get("/{plugin_id}/workers")
 async def read_worker_status(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return platform.read_worker_status(plugin_id)
@@ -819,7 +821,7 @@ async def read_worker_status(
 @router.get("/{plugin_id}/remote-delegation")
 async def get_remote_delegation(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     info = platform.get_remote_delegation_info(plugin_id)
     if info is None:
@@ -834,7 +836,7 @@ async def get_remote_delegation(
 async def submit_delegated_job(
     plugin_id: str,
     request: DelegatedJobSubmitRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     """Validate and execute a delegated job submission to the remote system."""
     try:
@@ -856,7 +858,7 @@ async def receive_remote_callback(
     plugin_id: str,
     handler_id: str,
     request: Request,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         content_length = request.headers.get("content-length")
@@ -907,7 +909,7 @@ async def receive_remote_callback(
 async def execute_remote_action(
     plugin_id: str,
     request: RemoteExecutorActionRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     """Execute a worker action (claim/heartbeat/progress/complete/fail) on the remote control plane."""
     try:
@@ -929,7 +931,7 @@ async def set_external_job_id(
     plugin_id: str,
     correlation_id: str,
     request: SetExternalJobIdRequest,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, str]:
     """Associate an external job ID (from the control plane) with a tracked submission."""
     try:
@@ -953,7 +955,7 @@ async def set_external_job_id(
 async def poll_remote_status(
     plugin_id: str,
     correlation_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     """Poll the remote control plane for the current status of a submitted job."""
     try:
@@ -971,8 +973,8 @@ async def poll_remote_status(
 @router.get("/{plugin_id}/remote-delegation/submissions")
 async def list_remote_submissions(
     plugin_id: str,
-    limit: int = Query(default=100, ge=1, le=1000),
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> list[dict[str, Any]]:
     """List all tracked remote submissions for a plugin."""
     return platform.list_remote_submissions(plugin_id, limit=limit)
@@ -982,7 +984,7 @@ async def list_remote_submissions(
 async def get_remote_submission(
     plugin_id: str,
     correlation_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     """Get details for a single remote submission by correlation ID."""
     result = platform.get_remote_submission(correlation_id)
@@ -997,8 +999,8 @@ async def get_remote_submission(
 @router.get("/{plugin_id}/remote-delegation/runtime/correlations")
 async def list_runtime_correlations(
     plugin_id: str,
-    limit: int = Query(default=100, ge=1, le=1000),
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
 ) -> list[dict[str, Any]]:
     return platform.list_runtime_correlations(plugin_id, limit=limit)
 
@@ -1007,7 +1009,7 @@ async def list_runtime_correlations(
 async def get_runtime_correlation(
     plugin_id: str,
     correlation_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     result = platform.get_runtime_correlation(correlation_id)
     if result is None or result.get("plugin_id") != plugin_id:
@@ -1021,7 +1023,7 @@ async def get_runtime_correlation(
 @router.get("/{plugin_id}/remote-delegation/runtime/health")
 async def get_runtime_health(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     return platform.get_supervisor_health(plugin_id)
 
@@ -1029,7 +1031,7 @@ async def get_runtime_health(
 @router.get("/{plugin_id}/remote-delegation/runtime/websocket")
 async def get_websocket_session(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     result = platform.get_websocket_session(plugin_id)
     if result is None:
@@ -1040,7 +1042,7 @@ async def get_websocket_session(
 @router.get("/{plugin_id}/remote-delegation/runtime/callback-registration")
 async def get_callback_registration(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     result = platform.get_callback_registration_status(plugin_id)
     if result is None:
@@ -1053,7 +1055,7 @@ async def get_callback_registration(
 @router.post("/{plugin_id}/remote-delegation/runtime/callback-registration/re-register")
 async def re_register_callback_registration(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return await platform.re_register_callbacks(plugin_id)
@@ -1070,7 +1072,7 @@ async def re_register_callback_registration(
 async def resync_runtime_correlation(
     plugin_id: str,
     correlation_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return await platform.resync_runtime_correlation(plugin_id, correlation_id)
@@ -1084,7 +1086,7 @@ async def resync_runtime_correlation(
 @router.post("/{plugin_id}/remote-delegation/runtime/websocket/replay")
 async def replay_websocket_backlog(
     plugin_id: str,
-    platform: PluginPlatform = Depends(_get_platform),
+    platform: Annotated[PluginPlatform, Depends(_get_platform)],
 ) -> dict[str, Any]:
     try:
         return await platform.replay_websocket_backlog(plugin_id)

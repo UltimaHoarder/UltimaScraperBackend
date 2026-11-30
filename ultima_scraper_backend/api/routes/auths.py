@@ -11,7 +11,7 @@ import socket
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
-from typing import Any, SupportsFloat, cast
+from typing import Annotated, Any, SupportsFloat, cast
 
 import aiohttp
 from aiohttp_socks import ProxyConnector
@@ -307,18 +307,14 @@ async def _fetch_return_ip(proxy_url: str | None) -> str | None:
 
 @router.get("/", response_model=AuthListResponse)
 def list_auths(
-    site: str | None = Query(None, description="Filter by site (onlyfans, fansly)"),
+    site: Annotated[str | None, Query(description="Filter by site (onlyfans, fansly)")] = None,
     # default to true so UI and other clients see active credentials by default
-    active_only: bool = Query(True, description="Only show active credentials"),
-    status_filter: str | None = Query(
-        None, description="Filter by auth validity (valid or invalid)"
-    ),
-    username: str | None = Query(
-        None, description="Search by username (partial match)"
-    ),
-    user_id: int | None = Query(None, description="Search by user ID (exact match)"),
-    limit: int | None = Query(None, ge=1, le=500, description="Max results to return"),
-    offset: int = Query(0, ge=0, description="Offset for pagination"),
+    active_only: Annotated[bool, Query(description="Only show active credentials")] = True,
+    status_filter: Annotated[str | None, Query(description="Filter by auth validity (valid or invalid)")] = None,
+    username: Annotated[str | None, Query(description="Search by username (partial match)")] = None,
+    user_id: Annotated[int | None, Query(description="Search by user ID (exact match)")] = None,
+    limit: Annotated[int | None, Query(ge=1, le=500, description="Max results to return")] = None,
+    offset: Annotated[int, Query(ge=0, description="Offset for pagination")] = 0,
 ) -> AuthListResponse:
     """List all stored authentication credentials.
 
@@ -448,7 +444,7 @@ def list_auths(
 
 @router.get("/{auth_id}", response_model=AuthCredential)
 def get_auth(
-    auth_id: int, site: str = Query(..., description="Site name")
+    auth_id: int, site: Annotated[str, Query(description="Site name")]
 ) -> AuthCredential:
     """Get a specific auth credential by ID."""
     try:
@@ -509,8 +505,8 @@ def get_auth(
 @router.get("/{auth_id}/balance", response_model=AuthBalanceResponse)
 async def get_auth_balance(
     auth_id: int,
-    site: str = Query(..., description="Site name"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    site: Annotated[str, Query(description="Site name")],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> AuthBalanceResponse:
     """Get account balance for a specific auth credential."""
     try:
@@ -605,8 +601,8 @@ async def get_auth_balance(
 async def update_auth_status(
     auth_id: int,
     update: AuthStatusUpdate,
-    site: str = Query(..., description="Site name"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    site: Annotated[str, Query(description="Site name")],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> dict[str, object]:
     """Enable or disable an auth credential."""
     try:
@@ -651,8 +647,8 @@ async def update_auth_status(
 async def update_auth(
     auth_id: int,
     update: AuthEditRequest,
-    site: str = Query(..., description="Site name"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    site: Annotated[str, Query(description="Site name")],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> dict[str, object]:
     """Update an auth credential's fields.
 
@@ -850,12 +846,9 @@ async def _refresh_stored_account(
 @router.post("/{auth_id}/test", response_model=AuthTestResult)
 async def test_auth(
     auth_id: int,
-    site: str = Query(..., description="Site name"),
-    refresh: bool = Query(
-        False,
-        description="Also update the stored profile and sign-in when it works",
-    ),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    site: Annotated[str, Query(description="Site name")],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
+    refresh: Annotated[bool, Query(description="Also update the stored profile and sign-in when it works")] = False,
 ) -> AuthTestResult:
     """Test if an auth credential is still valid; with ``refresh``, also
     update the stored account from the sign-in."""
@@ -1137,8 +1130,8 @@ async def test_auth(
 @router.post("/{auth_id}/verify-age", response_model=AgeVerificationResponse)
 async def get_age_verification_url(
     auth_id: int,
-    site: str = Query(..., description="Site name"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    site: Annotated[str, Query(description="Site name")],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> AgeVerificationResponse:
     """Get age verification URL for an auth credential.
 
@@ -1261,8 +1254,8 @@ async def get_age_verification_url(
 @router.post("/{auth_id}/verify-identity", response_model=AgeVerificationResponse)
 async def get_identity_verification_url(
     auth_id: int,
-    site: str = Query(..., description="Site name"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    site: Annotated[str, Query(description="Site name")],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> AgeVerificationResponse:
     """Get identity verification URL for an auth credential.
 
@@ -1345,7 +1338,7 @@ async def get_identity_verification_url(
 @router.post("/{auth_id}/proxy-test", response_model=AuthProxyTestResult)
 async def test_auth_proxy(
     auth_id: int,
-    site: str = Query(..., description="Site name"),
+    site: Annotated[str, Query(description="Site name")],
 ) -> AuthProxyTestResult:
     """Test the assigned proxy for an auth credential."""
     try:
@@ -1408,7 +1401,7 @@ async def test_auth_proxy(
 @router.delete("/{auth_id}")
 def delete_auth(
     auth_id: int,
-    site: str = Query(..., description="Site name"),
+    site: Annotated[str, Query(description="Site name")],
 ) -> dict[str, object]:
     """Delete an auth credential."""
     try:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, Field
@@ -79,8 +79,8 @@ class UploadResponse(BaseModel):
 @router.post("/targets/{name}/uploads", response_model=UploadResponse)
 async def upload_media(
     request: UploadRequest,
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
     name: str = TargetName,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
 ) -> UploadResponse:
     """Upload one downloaded media file (and optionally its thumbnail). Waits until done."""
     target = await asyncio.to_thread(_target, name)

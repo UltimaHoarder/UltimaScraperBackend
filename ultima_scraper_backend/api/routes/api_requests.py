@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -94,7 +94,7 @@ async def list_methods() -> dict[str, Any]:
 @router.post("/execute", response_model=APIRequestResponse)
 async def execute_api_method(
     request: APIRequestExecute,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> APIRequestResponse:
     """Execute an API method on an authenticated session."""
 

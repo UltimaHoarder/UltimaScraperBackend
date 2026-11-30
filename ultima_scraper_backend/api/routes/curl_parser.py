@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, cast
+from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -665,7 +665,7 @@ class AddAuthFromCurlResponse(BaseModel):
 @router.post("/add-auth", response_model=AddAuthFromCurlResponse, dependencies=[Depends(guard_proxy_assignment)])
 async def add_auth_from_curl(
     request: AddAuthFromCurlRequest,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> AddAuthFromCurlResponse:
     """Parse cURL and add authentication to the database.
 
