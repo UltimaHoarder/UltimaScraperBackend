@@ -108,7 +108,7 @@ def _insert(table: Any, columns: tuple[str, ...]) -> Any:
     """INSERT … SELECT from arrays; a NULL takes the server default, as the ORM omits it."""
     dialect = _dialect()
     quote = dialect.identifier_preparer.quote
-    values = []
+    values: list[str] = []
     for column in columns:
         default = table.c[column].server_default
         value = f"v.{quote(column)}"
@@ -172,7 +172,7 @@ async def plan_bulk_profiles(
         existing = cache.users.get(user_id)
         username = fields.username
         rename = existing is not None and bool(username) and existing.username != username
-        if rename and _alias_candidate(existing.username, username) is not None:
+        if rename and existing is not None and _alias_candidate(existing.username, username) is not None:
             continue
         canonical = username if existing is None or rename else existing.username
         aliases = tuple(

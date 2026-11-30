@@ -262,7 +262,7 @@ def record_user_alias(
                     session.flush([pending])
                     break
             inserted = session.execute(
-                pg_insert(UserAliasModel.__table__)
+                pg_insert(UserAliasModel)
                 .values(user_id=user_id, username=candidate)
                 .on_conflict_do_nothing(index_elements=["user_id", "username"])
                 .returning(UserAliasModel.id)
@@ -314,7 +314,14 @@ class _ProfileFields:
     join_date: datetime | None
 
 
-async def _read_profile_fields(user: object) -> _ProfileFields:
+class ProfileSource(Protocol):
+    """A site API user, or a queued payload carrying the same fields."""
+
+    @property
+    def id(self) -> int | str: ...
+
+
+async def _read_profile_fields(user: ProfileSource) -> _ProfileFields:
     """Coerce one API user's profile values exactly as ``sync_user_from_api`` stores them."""
     user_id = int(user.id)
     # Sites with string ids (LoyalFans) expose the hashed key as ``id`` and
@@ -348,7 +355,7 @@ async def _read_profile_fields(user: object) -> _ProfileFields:
     )
     performer = _coerce_bool(await _get_value(user, "is_performer", "performer"))
     if performer is None and hasattr(user, "is_performer"):
-        performer_value = user.is_performer
+        performer_value: object = getattr(user, "is_performer", None)
         if callable(performer_value):
             performer_result = performer_value()
             if isinstance(performer_result, bool):
@@ -688,7 +695,7 @@ async def sync_authed_user_from_api(
                     break
 
     if user_obj is None and hasattr(auth, "user"):
-        user_obj = auth.user
+        user_obj = getattr(auth, "user", None)
 
     if user_obj is None or getattr(user_obj, "id", None) is None:
         logger.debug("Authenticated session did not expose a syncable user")

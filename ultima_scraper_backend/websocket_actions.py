@@ -27,7 +27,7 @@ from ultima_scraper_api.apis.onlyfans.classes.websocket.messages.toast import (
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
-    from ultima_scraper_api import UltimaScraperAPI
+    from ultima_scraper_api import UltimaScraperAPI, auth_types
 
     from ultima_scraper_backend.workers.worker_pool import Worker
 
@@ -713,7 +713,7 @@ class WebSocketActionHandler:
 
     async def _get_authed_for_account(
         self, account_id: int | str | None, site_name: str
-    ) -> Any | None:  # Returns auth_types (OnlyFansAuthModel | FanslyAuthModel | etc)
+    ) -> auth_types | None:
         """Get the authenticated API instance for an account on a specific site.
 
         Args:
