@@ -438,6 +438,6 @@ class RedisManager(BaseRedisManager):
                 return False
             await cast(Any, self.client).ping()
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Redis health check failed")
             return False

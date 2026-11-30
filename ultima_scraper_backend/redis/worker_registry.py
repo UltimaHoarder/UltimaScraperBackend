@@ -363,7 +363,7 @@ class WorkerRegistry:
                 f"Worker {self.worker_id} registered to backend {self.backend_id}"
             )
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to register worker")
             return False
 
@@ -391,7 +391,7 @@ class WorkerRegistry:
 
             logger.info(f"Worker {self.worker_id} unregistered successfully")
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to unregister worker")
             return False
 
@@ -428,7 +428,7 @@ class WorkerRegistry:
 
             logger.debug(f"Worker {self.worker_id} status updated: {status.value}")
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to update worker status")
             return False
 
@@ -439,7 +439,7 @@ class WorkerRegistry:
             await self.redis.set(
                 self._worker_key(), self._get_worker_info().to_json(), ex=self.ttl
             )
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to update worker status")
 
     def update_metadata(self, values: dict[str, Any]) -> None:
@@ -602,7 +602,7 @@ class WorkerRegistry:
                 r.sadd(self.ALL_WORKERS_SET, self.worker_id)
 
                 logger.debug(f"Worker {self.worker_id} threaded heartbeat sent")
-            except Exception as exc:
+            except Exception:
                 logger.exception(f"Threaded heartbeat error for {self.worker_id}")
 
             # Sleep in small increments so stop_heartbeat() doesn't block
@@ -629,7 +629,7 @@ class WorkerRegistry:
             workers_set = f"{WorkerRegistry.WORKERS_SET_PREFIX}{backend_id}:workers"
             worker_ids = await redis_manager.smembers(workers_set)
             return _decode_members(worker_ids)
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to list workers for backend {backend_id}")
             return []
 
@@ -646,7 +646,7 @@ class WorkerRegistry:
         try:
             worker_ids = await redis_manager.smembers(WorkerRegistry.ALL_WORKERS_SET)
             return _decode_members(worker_ids)
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to list all workers")
             return []
 
@@ -670,7 +670,7 @@ class WorkerRegistry:
             if data:
                 return WorkerInfo.from_json(data)
             return None
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to get worker info for {worker_id}")
             return None
 
@@ -697,7 +697,7 @@ class WorkerRegistry:
                 info = await WorkerRegistry.get_worker_info(redis_manager, worker_id)
                 if info:
                     workers[worker_id] = info
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to get workers info for backend {backend_id}")
         return workers
 
@@ -720,7 +720,7 @@ class WorkerRegistry:
                 info = await WorkerRegistry.get_worker_info(redis_manager, worker_id)
                 if info:
                     workers[worker_id] = info
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to get all workers info")
         return workers
 
@@ -760,6 +760,6 @@ class WorkerRegistry:
                     await redis_manager.srem(WorkerRegistry.ALL_WORKERS_SET, worker_id)
                     cleanup_count += 1
                     logger.info(f"Cleaned up dead worker: {worker_id}")
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to cleanup dead workers")
         return cleanup_count

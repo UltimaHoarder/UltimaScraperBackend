@@ -40,6 +40,7 @@ from ultima_scraper_db_archive import (
 from ultima_scraper_db_archive import UserInfoModel, UserModel
 
 if TYPE_CHECKING:
+    from ultima_scraper_backend.config import UltimaScraperCollectionConfig
     from ultima_scraper_backend.redis.client import RedisManager
     from ultima_scraper_backend.websocket_actions import WebSocketActionHandler
 
@@ -50,7 +51,9 @@ class AssignedProxyResolutionError(ValueError):
     """Raised when an assigned proxy identifier cannot be resolved."""
 
 
-def resolve_proxy_url(proxy_id: str | None, *, config=None) -> str | None:
+def resolve_proxy_url(
+    proxy_id: str | None, *, config: UltimaScraperCollectionConfig | None = None
+) -> str | None:
     """Resolve a configured proxy identifier to a usable proxy URL.
 
     The current config stores proxies under ``settings.network.proxies`` and the
@@ -298,7 +301,7 @@ class USAPIInitializer:
                                 await ws_action_handler.process_message(
                                     enriched_message
                                 )
-                            except Exception as exc:
+                            except Exception:
                                 logger.exception(
                                     f"Error processing WebSocket message",
                                 )
@@ -464,7 +467,7 @@ class USAPIInitializer:
 
                 return api_subscription
 
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to convert subscription {db_sub.id}")
             return None
 
@@ -561,7 +564,7 @@ class USAPIInitializer:
             )
             return authed
 
-        except Exception as exc:
+        except Exception:
             logger.exception(
                 f"Failed to create cookie auth for account {account_id}",
             )
@@ -903,7 +906,7 @@ async def load_all_accounts_to_api(
                     f"Failed to initialize account: {account.username or account.id}"
                 )
 
-        except Exception as exc:
+        except Exception:
             logger.exception(
                 f"Error initializing account {account.username or account.id}",
             )

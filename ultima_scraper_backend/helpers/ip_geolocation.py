@@ -204,7 +204,7 @@ class IPGeolocationService:
                 if row is None:
                     return None
                 return cast(GeolocationData, cast(Any, row).to_geolocation_dict())
-        except Exception as exc:
+        except Exception:
             _logger.exception(
                 f"[Geolocation] Error loading by proxy_url {proxy_url}",
             )
@@ -241,7 +241,7 @@ class IPGeolocationService:
                     return None
 
                 return cast(GeolocationData, cast(Any, row).to_geolocation_dict())
-        except Exception as exc:
+        except Exception:
             _logger.exception(f"[Geolocation] Error loading from DB for {ip}")
             return None
 
@@ -308,7 +308,7 @@ class IPGeolocationService:
                     f"[Geolocation] Saved to DB: {data.get('ip')} → "
                     f"{data.get('city')}, {data.get('country')}"
                 )
-        except Exception as exc:
+        except Exception:
             _logger.exception(f"[Geolocation] Error saving to DB")
 
     # ------------------------------------------------------------------ #
@@ -360,7 +360,7 @@ class IPGeolocationService:
             except TimeoutError:
                 _logger.error(f"[Geolocation] Timeout for {ip}")
                 return None
-            except Exception as exc:
+            except Exception:
                 _logger.exception(f"[Geolocation] Error for {ip}")
                 if attempt < self.max_retries:
                     await asyncio.sleep(1)

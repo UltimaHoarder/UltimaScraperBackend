@@ -17,6 +17,8 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from pydantic import BaseModel
+
 from ..config import ExecutionMode, ProcessRole
 from ..ultima_control.system_stats_reporter import SystemStatsReporter
 from .event_bus import EventBus, InMemoryEventBus, RedisEventBus
@@ -365,12 +367,12 @@ class BackendInstance:
 
                 except json.JSONDecodeError:
                     logger.warning("Invalid JSON in config event")
-                except Exception as e:
+                except Exception:
                     logger.exception(f"Error handling config event")
 
         except asyncio.CancelledError:
             raise
-        except Exception as e:
+        except Exception:
             logger.exception(f"Config subscriber error")
 
     def _get_local_settings_scope(self) -> str:
@@ -473,6 +475,7 @@ class BackendInstance:
             settings = config.settings
 
             from ..job_system import mps_state
+            assert self.redis is not None, "config broadcasts arrive over Redis"
             await mps_state.sync_runtime_settings(self.redis.client, settings)
 
             from ..api.routes.settings import SettingsUpdateRequest, _merge_model_update
@@ -482,7 +485,7 @@ class BackendInstance:
             old_worker_pool_size = settings.worker_pool.size
             for field in ("worker_pool", "backend", "network", "download_setup", "metadata_setup", "drm"):
                 if field in updates and updates[field] is not None:
-                    current = getattr(settings, field)
+                    current: BaseModel = getattr(settings, field)
                     parsed = type(current).model_validate(updates[field])
                     _merge_model_update(current, parsed, updates[field])
             if patch.sites is not None:
@@ -511,27 +514,17 @@ class BackendInstance:
             # Republish config to Redis
             await self._publish_config_to_redis()
 
-            if (
-                old_worker_pool_size is not None
-                and new_worker_pool_size is not None
-                and old_max_claimed_jobs is not None
-                and new_max_claimed_jobs is not None
-            ):
-                await _publish_worker_pool_runtime_events(
-                    self.redis,
-                    backend_id=self.instance_id,
-                    settings_scope=target_scope,
-                    old_size=old_worker_pool_size,
-                    new_size=new_worker_pool_size,
-                    old_max_claimed_jobs=old_max_claimed_jobs,
-                    new_max_claimed_jobs=new_max_claimed_jobs,
-                )
+            await _publish_worker_pool_runtime_events(
+                self.redis,
+                backend_id=self.instance_id,
+                settings_scope=target_scope,
+                old_size=old_worker_pool_size,
+                new_size=new_worker_pool_size,
+                old_max_claimed_jobs=old_max_claimed_jobs,
+                new_max_claimed_jobs=new_max_claimed_jobs,
+            )
 
-            if (
-                self.redis
-                and persisted_settings_id is not None
-                and persisted_version is not None
-            ):
+            if self.redis:
                 from ..redis_channels import CONFIG_EVENTS_CHANNEL
 
                 settings_updated = {
@@ -600,7 +593,7 @@ class BackendInstance:
             await self.redis.set(key, json.dumps(config_data), ex=120)
             logger.debug(f"Published config to Redis: {key}")
 
-        except Exception as e:
+        except Exception:
             logger.exception(f"Failed to publish config to Redis")
 
     async def _setup_registry(self) -> None:
@@ -810,7 +803,7 @@ class BackendInstance:
                 f"(migrated {migrated} jobs to Redis)"
             )
 
-        except Exception as e:
+        except Exception:
             logger.exception(
                 f"[{self.instance_id}] Failed to enable distributed mode",
             )
@@ -855,7 +848,7 @@ class BackendInstance:
                 f"(left {redis_jobs} jobs in Redis for other backends)"
             )
 
-        except Exception as e:
+        except Exception:
             logger.exception(
                 f"[{self.instance_id}] Failed to disable distributed mode",
             )

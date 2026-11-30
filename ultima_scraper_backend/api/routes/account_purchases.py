@@ -328,14 +328,14 @@ async def execute_account_purchase(
                 )
             execution_started = True
             if payload.purchase_type == "subscription":
-                ok, error, actual = await _execute_subscription(
+                ok, _error, actual = await _execute_subscription(
                     authed,
                     int(payload.creator_id),
                     payload.creator_username,
                     payload.site,
                 )
             else:
-                ok, error, actual, _username = await _execute_ppv(
+                ok, _error, actual, _username = await _execute_ppv(
                     authed,
                     int(payload.creator_id),
                     int(payload.post_id or 0),

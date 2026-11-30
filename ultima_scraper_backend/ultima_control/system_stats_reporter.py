@@ -314,7 +314,7 @@ class SystemStatsReporter:
             # Network stats (optional)
             stats.network = self._collect_network_stats()
 
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Error collecting system stats")
 
         return stats
@@ -353,7 +353,7 @@ class SystemStatsReporter:
                         f"Disks={len(stats.disks)}"
                     )
 
-                except Exception as exc:
+                except Exception:
                     logger.exception(f"Error in stats reporting loop")
 
                 # Wait for next interval or stop signal
@@ -455,6 +455,6 @@ class SystemStatsReporter:
             data = await redis_manager.get(key)
             if data:
                 return SystemStats.from_json(data)
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Error fetching stats for {backend_id}")
         return None

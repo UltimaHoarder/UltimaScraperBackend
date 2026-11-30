@@ -334,7 +334,7 @@ class BackendRegistry:
 
             logger.info(f"Backend {self.backend_id} registered successfully")
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to register backend")
             return False
 
@@ -354,7 +354,7 @@ class BackendRegistry:
 
             logger.info(f"Backend {self.backend_id} unregistered successfully")
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to unregister backend")
             return False
 
@@ -386,7 +386,7 @@ class BackendRegistry:
 
             logger.debug(f"Backend {self.backend_id} status updated: {status}")
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to update backend status")
             return False
 
@@ -411,7 +411,7 @@ class BackendRegistry:
                 f"Backend {self.backend_id} max_workers updated to {max_workers}"
             )
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to update max workers")
             return False
 
@@ -442,7 +442,7 @@ class BackendRegistry:
 
             logger.debug(f"Backend {self.backend_id} heartbeat sent")
             return True
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to send heartbeat")
             return False
 
@@ -476,7 +476,7 @@ class BackendRegistry:
                 await asyncio.sleep(self.heartbeat_interval)
             except asyncio.CancelledError:
                 break
-            except Exception as exc:
+            except Exception:
                 logger.exception(f"Heartbeat loop error")
                 await asyncio.sleep(self.heartbeat_interval)
 
@@ -493,7 +493,7 @@ class BackendRegistry:
         try:
             backend_ids = await redis_manager.smembers(BackendRegistry.BACKENDS_SET)
             return sorted(backend_ids)
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to list backends")
             return []
 
@@ -517,7 +517,7 @@ class BackendRegistry:
             if data:
                 return BackendInfo.from_json(data)
             return None
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to get backend info for {backend_id}")
             return None
 
@@ -540,7 +540,7 @@ class BackendRegistry:
                 info = await BackendRegistry.get_backend_info(redis_manager, backend_id)
                 if info:
                     backends[backend_id] = info
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to get all backends")
         return backends
 
@@ -565,6 +565,6 @@ class BackendRegistry:
                     await redis_manager.srem(BackendRegistry.BACKENDS_SET, backend_id)
                     cleanup_count += 1
                     logger.info(f"Cleaned up dead backend: {backend_id}")
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to cleanup dead backends")
         return cleanup_count

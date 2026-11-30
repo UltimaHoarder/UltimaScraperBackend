@@ -94,7 +94,7 @@ async def resolve_user_identifier(
             f"Please ensure the user has been scraped/added to the database first."
         )
         return None
-    except Exception as exc:
+    except Exception:
         logger.exception(f"Error looking up username '{identifier}' in database")
         return None
 

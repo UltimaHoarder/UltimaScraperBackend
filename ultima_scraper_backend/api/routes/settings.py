@@ -1564,7 +1564,7 @@ async def get_remote_settings(
 
     try:
         # 1. Canonical source of truth: PostgreSQL database
-        config, row, _ = _load_backend_config(backend_id)
+        config, _row, _ = _load_backend_config(backend_id)
         if config is not None:
             settings = _config_to_response(config)
             if settings.redis.password:

@@ -9,6 +9,7 @@ import time
 from datetime import date, datetime
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
+from types import TracebackType
 
 DEFAULT_LOG_ROOT = "logs"
 DEFAULT_LOG_RETENTION_DAYS = 7
@@ -122,16 +123,21 @@ def _capture_unhandled_exceptions() -> None:
     previous = sys.excepthook
     previous_thread = threading.excepthook
 
-    def exception_hook(kind, value, traceback):
+    def exception_hook(
+        kind: type[BaseException],
+        value: BaseException,
+        traceback: TracebackType | None,
+    ) -> None:
         if not issubclass(kind, KeyboardInterrupt):
             logging.getLogger(__name__).critical("Unhandled exception", exc_info=(kind, value, traceback))
         previous(kind, value, traceback)
 
-    def thread_hook(args):
+    def thread_hook(args: threading.ExceptHookArgs) -> None:
         if not issubclass(args.exc_type, (KeyboardInterrupt, SystemExit)):
             logging.getLogger(__name__).critical(
                 "Unhandled exception in thread %s", args.thread.name if args.thread else "unknown",
-                exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+                # The exception carries its own traceback (args.exc_traceback).
+                exc_info=args.exc_value if args.exc_value is not None else True,
             )
         previous_thread(args)
 

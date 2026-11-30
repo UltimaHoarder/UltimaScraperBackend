@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +181,7 @@ def client_for_token(token: str) -> str | None:
 def record_heartbeat(token: str, *, name: str | None, version: str | None, address: str | None) -> bool:
     """A client says it is still here; False for an unknown or revoked token."""
     with _session() as session:
-        updated = session.execute(
+        result = session.execute(
             text(
                 "UPDATE management.cluster_clients SET last_seen_at = now(), "
                 "name = COALESCE(:name, name), version = COALESCE(:version, version), "
@@ -189,7 +189,10 @@ def record_heartbeat(token: str, *, name: str | None, version: str | None, addre
                 "WHERE token_hash = :h AND revoked_at IS NULL"
             ),
             {"h": hash_secret(token), "name": (name or "").strip()[:120] or None, "version": version, "address": address},
-        ).rowcount
+        )
+        # An UPDATE statement's result is always a CursorResult.
+        assert isinstance(result, CursorResult)
+        updated = result.rowcount
         session.commit()
     return bool(updated)
 

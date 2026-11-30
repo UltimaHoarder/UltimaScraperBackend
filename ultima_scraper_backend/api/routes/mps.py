@@ -3066,17 +3066,14 @@ async def discover_bounds_endpoint(
 
     if request.min_id is not None and request.min_id > (db_min_id or 1):
         if db_max_id is not None and request.min_id >= db_max_id:
-            starting_id = request.min_id
             known_max = request.min_id
             known_min = db_min_id
             search_min_id = db_min_id or 1
         else:
-            starting_id = request.min_id
             known_max = None
             known_min = None
             search_min_id = request.min_id
     else:
-        starting_id = db_max_id or 1
         known_max = db_max_id
         known_min = db_min_id
         search_min_id = db_min_id or 1

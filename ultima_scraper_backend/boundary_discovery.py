@@ -390,12 +390,8 @@ class AdaptiveBoundaryDiscoverer:
         probes_reserved = min(8, max(2, int(self.config.max_probes * 0.15)))
         exp_limit = max(1, self.config.max_probes - probes_reserved)
 
-        has_known_frontier = (
-            self.config.known_max_id is not None and self.config.known_max_id > 0
-        )
-
-        if has_known_frontier:
-            frontier = self.config.known_max_id
+        frontier = self.config.known_max_id
+        if frontier is not None and frontier > 0:
             # Start with a sensible delta scaled to the known frontier (e.g. 1k for 50k, 10k for 1M)
             delta = max(1_000, min(50_000, frontier // 50))
             curr = frontier

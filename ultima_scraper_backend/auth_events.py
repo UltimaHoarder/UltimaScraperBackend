@@ -131,7 +131,7 @@ class AuthEventPublisher:
             await self.redis.publish(self.CHANNEL, message)
 
             logger.info(f"Published {event_type.value} event for auth {auth_id}")
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to publish auth event")
 
 
@@ -280,7 +280,7 @@ class AuthEventHandler:
             else:
                 logger.warning(f"Failed to load auth {auth_id}")
 
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Error handling auth_added event")
 
     async def _handle_auth_removed(self, auth_id: int) -> None:
@@ -299,7 +299,7 @@ class AuthEventHandler:
             else:
                 logger.debug(f"Auth {auth_id} not loaded, nothing to remove")
 
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Error handling auth_removed event")
 
     async def _handle_auth_updated(self, auth_id: int, event: dict[str, Any]) -> None:

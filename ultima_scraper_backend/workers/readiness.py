@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,13 +11,20 @@ import psutil
 
 
 class WorkerReadiness:
-    def __init__(self, path):
+    def __init__(self, path: str | os.PathLike[str] | None) -> None:
         self.path = Path(path) if path else None
         self.generation = uuid4().hex
         self.last_write = float("-inf")
         self.process_started = psutil.Process().create_time()
 
-    def publish(self, backend_id, expected, worker_ids, *, force=False):
+    def publish(
+        self,
+        backend_id: str,
+        expected: int,
+        worker_ids: Iterable[str],
+        *,
+        force: bool = False,
+    ) -> None:
         if self.path is None or (not force and time.monotonic() - self.last_write < 10):
             return
         payload = {
@@ -41,7 +49,7 @@ class WorkerReadiness:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def close(self):
+    def close(self) -> None:
         if self.path is None:
             return
         try:

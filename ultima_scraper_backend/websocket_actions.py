@@ -392,7 +392,7 @@ class WebSocketActionHandler:
             if message_id:
                 self._processed_message_ids.append(message_id)
 
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Error processing WebSocket message")
 
     async def _handle_new_message(
@@ -660,7 +660,7 @@ class WebSocketActionHandler:
                 auth_user_id=auth_user_id,
                 site_name=site_name,
             )
-        except Exception as exc:
+        except Exception:
             logger.exception(
                 f"Error saving WebSocket chat message {message_data.get('id')}",
             )
@@ -706,7 +706,7 @@ class WebSocketActionHandler:
                 auth_user_id=int(authed.id),
                 site_name=site_name,
             )
-        except Exception as exc:
+        except Exception:
             logger.exception(
                 f"Error saving published post {post_id}"
             )
@@ -851,7 +851,7 @@ class WebSocketActionHandler:
 
             return True
 
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Error adding user {user_id}")
 
         return False
@@ -968,7 +968,7 @@ class WebSocketActionHandler:
                             exc_info=True,
                         )
 
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Error saving subscription to database")
 
     async def _save_toast_subscription_to_db(
@@ -1109,7 +1109,7 @@ class WebSocketActionHandler:
                             exc_info=True,
                         )
 
-        except Exception as exc:
+        except Exception:
             logger.exception(
                 f"Error saving toast subscription to database"
             )

@@ -3217,7 +3217,7 @@ async def _search_and_save_user(
             site=site_lower,
         )
 
-    except Exception as e:
+    except Exception:
         logger.exception(f"Failed to search and save user")
         return None
         return None

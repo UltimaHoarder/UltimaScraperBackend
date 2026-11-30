@@ -340,7 +340,7 @@ class EventSubscriber:
                 await self._subscribe_once()
             except asyncio.CancelledError:
                 break
-            except Exception as e:
+            except Exception:
                 logger.exception(f"EventSubscriber error")
 
             if self._running:
@@ -436,7 +436,7 @@ class EventSubscriber:
         # Parse dict into typed event model
         try:
             event = self._parse_event(event_data)
-        except Exception as e:
+        except Exception:
             logger.exception(
                 f"Failed to parse event from channel {channel}\n"
                 f"Event data: {event_data}",
@@ -448,7 +448,7 @@ class EventSubscriber:
 
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
-        except Exception as e:
+        except Exception:
             logger.exception(f"Error dispatching event to handlers")
 
     def _parse_event(self, event_data: dict[str, Any]) -> BaseJobEvent:

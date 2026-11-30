@@ -20,7 +20,7 @@ import secrets
 import time
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 
 from .cluster_clients import hash_secret
 
@@ -127,10 +127,13 @@ def ensure_own_token(backend_id: str) -> str:
 def revoke(backend_id: str) -> bool:
     """Stop a backend's peer token everywhere; it will not issue itself another."""
     with _session() as session:
-        updated = session.execute(
+        result = session.execute(
             text("UPDATE management.backend_peers SET revoked_at = now() WHERE backend_id = :backend_id AND revoked_at IS NULL"),
             {"backend_id": backend_id},
-        ).rowcount
+        )
+        # An UPDATE statement's result is always a CursorResult.
+        assert isinstance(result, CursorResult)
+        updated = result.rowcount
         session.commit()
     for token_hash, owner in list(_active.items()):
         if owner == backend_id:

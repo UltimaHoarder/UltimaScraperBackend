@@ -88,7 +88,7 @@ class InMemoryEventBus(EventBus):
                     result = callback(event_dict)
                     if asyncio.iscoroutine(result):
                         await result
-                except Exception as e:
+                except Exception:
                     logger.exception(f"Error in event callback for {channel}")
 
     async def subscribe(self, channel: str, callback: EventCallback) -> None:
@@ -166,7 +166,7 @@ class RedisEventBus(EventBus):
                             result = callback(data)
                             if asyncio.iscoroutine(result):
                                 await result
-                        except Exception as e:
+                        except Exception:
                             logger.exception(f"Error in Redis event callback for {channel}")
         
         self._listener_task = asyncio.create_task(listener())
