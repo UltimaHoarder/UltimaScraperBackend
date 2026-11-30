@@ -67,6 +67,6 @@ def get_file_age_key(path: Path) -> tuple[float, float]:
 __all__ = [
     "StorageManager",
     "full_hash",
-    "partial_hash",
     "get_file_age_key",
+    "partial_hash",
 ]

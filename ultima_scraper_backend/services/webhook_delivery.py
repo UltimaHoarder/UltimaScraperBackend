@@ -11,12 +11,18 @@ import hashlib
 import ipaddress
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
 import aiohttp
 
-from ..redis_channels import AUTH_EVENTS_CHANNEL, HOOKS_CHANNEL, KEY_PREFIX, WEBSOCKET_STREAM_CHANNEL
+from ..redis_channels import (
+    AUTH_EVENTS_CHANNEL,
+    HOOKS_CHANNEL,
+    KEY_PREFIX,
+    WEBSOCKET_STREAM_CHANNEL,
+)
 from ..webhook_config import HookName, WebhookDestination, effective_site_routing
 
 logger = logging.getLogger(__name__)
@@ -163,7 +169,7 @@ class WebhookDeliveryService:
             try:
                 self.config = await asyncio.to_thread(self.get_config)
             except Exception:
-                logger.warning("Could not refresh webhook routing; retaining last configuration")
+                logger.warning("Could not refresh webhook routing; retaining last configuration", exc_info=True)
 
     def enqueue(self, channel: str, event: dict[str, Any]) -> None:
         for delivery in plan_deliveries(self.config, channel, event):
@@ -192,7 +198,7 @@ class WebhookDeliveryService:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.warning("Webhook source subscription interrupted; reconnecting")
+                logger.warning("Webhook source subscription interrupted; reconnecting", exc_info=True)
                 await asyncio.sleep(2)
             finally:
                 await pubsub.aclose()
@@ -203,7 +209,7 @@ class WebhookDeliveryService:
             try:
                 await self.deliver(delivery)
             except Exception:
-                logger.warning("Webhook delivery unavailable; destination=%s event=%s", delivery.destination.id, delivery.envelope["id"])
+                logger.warning("Webhook delivery unavailable; destination=%s event=%s", delivery.destination.id, delivery.envelope["id"], exc_info=True)
             finally:
                 self.queue.task_done()
 

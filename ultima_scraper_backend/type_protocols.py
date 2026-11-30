@@ -90,14 +90,13 @@ class HasAuthor(Protocol):
 class PostLike(ContentItemLike, HasMedia, HasAuthor, Protocol):
     """Protocol for post-like objects."""
 
-    pass
 
 
 class MessageLike(ContentItemLike, HasMedia, Protocol):
     """Protocol for message-like objects."""
 
     @property
-    def fromUser(self) -> UserLike:  # noqa: N802 - API field name
+    def fromUser(self) -> UserLike:
         """Message sender (Fansly-style)."""
         ...
 

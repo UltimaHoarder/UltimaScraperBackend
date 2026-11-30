@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
+from datetime import UTC
 from typing import Any
 
 from sqlalchemy import (
@@ -93,7 +94,8 @@ def archive_runtime_header(session_factory, snapshot, *, max_bytes: int) -> None
     counters, timestamps and runtime metadata are copied from the captured Redis
     header. Each encoded header is bounded independently of total task count.
     """
-    from datetime import datetime, timezone
+    from datetime import datetime
+
     from ..job_system import mps_attempt, ordinary_edit, retention
     from ..job_system.storage import _iso_to_datetime
 
@@ -190,7 +192,7 @@ def archive_runtime_header(session_factory, snapshot, *, max_bytes: int) -> None
                 if (time := _iso_to_datetime(snapshot.runtime_state.get(key)))
                 is not None
             ),
-            default=_iso_to_datetime(snapshot.generation) or datetime.now(timezone.utc),
+            default=_iso_to_datetime(snapshot.generation) or datetime.now(UTC),
         )
         row = session.execute(
             text(

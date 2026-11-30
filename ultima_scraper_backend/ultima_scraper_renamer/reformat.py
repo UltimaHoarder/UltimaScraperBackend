@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING
 
-
 if TYPE_CHECKING:
     import ultima_scraper_api
 
@@ -11,7 +10,7 @@ if TYPE_CHECKING:
     auth_types = ultima_scraper_api.auth_types
 
 
-class FormatAttributes(object):
+class FormatAttributes:
     def __init__(self):
         self.site_name = "{site_name}"
         self.first_letter = "{first_letter}"

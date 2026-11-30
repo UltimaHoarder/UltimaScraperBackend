@@ -727,7 +727,7 @@ async def discover_user_id_boundaries(
                     if db_user is not None and getattr(db_user, "active", True):
                         return True
                 except Exception as db_exc:
-                    logger.debug("Database user lookup for ID %s failed: %s", user_id, db_exc)
+                    logger.debug("Database user lookup for ID %s failed: %s", user_id, db_exc, exc_info=True)
 
             try:
                 res = await backend_manager.get_user(site_key, user_id)

@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable
-from contextlib import nullcontext
-
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Optional
+from collections.abc import AsyncIterable, Iterable
+from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 from ..database.write_queue import (
@@ -16,6 +15,7 @@ from ..database.write_queue import (
     stable_command_id,
 )
 from ..redis.client import RedisManager
+from . import mps_attempt, retention
 from .models import (
     Job,
     JobSchedule,
@@ -24,7 +24,6 @@ from .models import (
     Task,
     TaskState,
 )
-from . import mps_attempt, retention
 from .routing import BackendRouter
 from .storage import JobStorage, TaskPayloadBudgetExceeded
 
@@ -39,9 +38,9 @@ class StandardJobMetadata:
         *,
         source: JobSource,
         priority: int = 0,
-        backend_id: Optional[str] = None,
+        backend_id: str | None = None,
         # Scraper-specific (optional)
-        identifier: Optional[str] = None,
+        identifier: str | None = None,
         # Additional fields
         **extra: object,
     ) -> None:
@@ -85,8 +84,8 @@ class JobManager:
         self,
         job: Job,
         *,
-        timeout_per_task: Optional[timedelta] = None,
-        context: Optional[dict[str, object]] = None,
+        timeout_per_task: timedelta | None = None,
+        context: dict[str, object] | None = None,
     ) -> None:
         try:
             await job.run(
@@ -99,7 +98,7 @@ class JobManager:
 
     async def cancel_job(self, job: Job) -> None:
         job.state = JobState.CANCELLED
-        job.completed_at = job.completed_at or datetime.now(timezone.utc).isoformat()
+        job.completed_at = job.completed_at or datetime.now(UTC).isoformat()
         job.updated_at = job.completed_at
         await self.storage.persist_job(job)
         await self._release_dedup_for_job(job)
@@ -116,11 +115,11 @@ class JobManager:
         name: str,
         created_by: str,
         tasks: Iterable[Task],
-        schedule: Optional[JobSchedule] = None,
+        schedule: JobSchedule | None = None,
         source: JobSource = JobSource.MANUAL,
         priority: int = 0,
-        identifier: Optional[str] = None,
-        extra_metadata: Optional[dict[str, object]] = None,
+        identifier: str | None = None,
+        extra_metadata: dict[str, object] | None = None,
     ) -> Job:
         """
         Unified job creation method.
@@ -175,7 +174,9 @@ class JobManager:
     ) -> Job:
         """Commit producer inputs and routing before bounded runtime activation."""
         from functools import partial
+
         from anyio import from_thread
+
         from ..database.task_admission import prepare_task_plan
         from ..database.threads import run_database_call
 
@@ -211,7 +212,7 @@ class JobManager:
         *,
         distributed_mode: bool,
         priority: int = 0,
-        ip_lock_key: Optional[str] = None,
+        ip_lock_key: str | None = None,
         backend_id: str | None = None,
         reserve_dedup: bool = True,
     ) -> tuple[str | None, list[Task]]:
@@ -238,8 +239,8 @@ class JobManager:
     ) -> Job:
         """Cancel a job and remove it from live routing state."""
 
-        from .ledger import ExecutionLedger
         from ..database.threads import run_database_call
+        from .ledger import ExecutionLedger
         cancelled = await run_database_call(ExecutionLedger().control, job_id, "cancel")
         if cancelled is not None:
             return Job.from_dict(cancelled)
@@ -507,8 +508,8 @@ class JobManager:
             )
 
         if job.metadata.get("execution_engine") == "ledger":
-            from .ledger import ExecutionLedger
             from ..database.threads import run_database_call
+            from .ledger import ExecutionLedger
             ledger = ExecutionLedger()
             updated = await run_database_call(ledger.control, job_id, "update", priority=priority)
             stats = await run_database_call(ledger.stats, job_id)
@@ -559,7 +560,7 @@ class JobManager:
             task.state == TaskState.FAILED for task in original_job.tasks
         )
         retry_tasks: list[Task] = []
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         for task in original_job.tasks:
             if retry_failed_only and task.state != TaskState.FAILED:
                 continue
@@ -641,8 +642,8 @@ class JobManager:
 
         from ultima_scraper_db_archive.global_db import global_session
 
-        from ..database.threads import run_database_call
         from ..database.job_history import headers
+        from ..database.threads import run_database_call
 
         header = (await run_database_call(headers, global_session, [job_id])).get(job_id)
         if header is None or not header["config"].get("metadata", {}).get("mps_manifest"):
@@ -677,8 +678,8 @@ class JobManager:
             raise ValueError(f"Job {job_id} not found")
 
         if job.metadata.get("execution_engine") == "ledger":
-            from .ledger import ExecutionLedger
             from ..database.threads import run_database_call
+            from .ledger import ExecutionLedger
             if tasks is not None:
                 from .replacement import replace_tasks
                 return await replace_tasks(self, job, tasks, name=name, schedule=schedule)

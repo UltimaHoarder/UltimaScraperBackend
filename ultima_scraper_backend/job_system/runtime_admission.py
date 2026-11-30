@@ -8,8 +8,8 @@ and the fixed-field state/plan hashes are additional and bounded by header count
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from ..database.write_queue import DatabaseWriteClient, _positive_int_env

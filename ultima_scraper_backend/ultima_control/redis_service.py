@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard
 from ultima_scraper_api.managers.redis import (
     get_redis,
 )
+
 from ultima_scraper_backend.redis_channels import HOOKS_CHANNEL
 
 if TYPE_CHECKING:
@@ -70,7 +71,7 @@ class RedisService:
 
             usapi_connection._redis_manager = manager  # type: ignore[attr-defined]
         except Exception as exc:  # pragma: no cover - defensive guard
-            logger.debug("Failed to sync USAPI Redis manager: %s", exc)
+            logger.debug("Failed to sync USAPI Redis manager: %s", exc, exc_info=True)
 
     @classmethod
     def get_instance(cls) -> RedisService:
@@ -161,7 +162,7 @@ class RedisService:
             event = {"event_type": event_type, **data}
             return await self.redis.publish(channel, json.dumps(event))
         except Exception as e:
-            logger.debug(f"Failed to publish {event_type} event: {e}")
+            logger.debug(f"Failed to publish {event_type} event: {e}", exc_info=True)
             return False
 
     # =========================================================================
@@ -187,7 +188,7 @@ class RedisService:
                 return self._load_json_dict(data)
             return None
         except Exception as e:
-            logger.debug(f"Failed to fetch job {job_id}: {e}")
+            logger.debug(f"Failed to fetch job {job_id}: {e}", exc_info=True)
             return None
 
     async def list_jobs(self, pattern: str = "ultimascraper:jobs:*") -> list[str]:
@@ -207,7 +208,7 @@ class RedisService:
             # Extract job IDs from keys (ultimascraper:jobs:job-123 → job-123)
             return [key.split(":")[-1] for key in keys]
         except Exception as e:
-            logger.debug(f"Failed to list jobs: {e}")
+            logger.debug(f"Failed to list jobs: {e}", exc_info=True)
             return []
 
     async def delete_job(self, job_id: str) -> bool:
@@ -226,7 +227,7 @@ class RedisService:
             key = f"ultimascraper:jobs:{job_id}"
             return await self.redis.delete(key)
         except Exception as e:
-            logger.debug(f"Failed to delete job {job_id}: {e}")
+            logger.debug(f"Failed to delete job {job_id}: {e}", exc_info=True)
             return False
 
     # =========================================================================
@@ -249,7 +250,7 @@ class RedisService:
                 return self._load_json_dict(data)
             return None
         except Exception as e:
-            logger.debug(f"Failed to get backend status: {e}")
+            logger.debug(f"Failed to get backend status: {e}", exc_info=True)
             return None
 
     async def get_worker_status(self, worker_id: str) -> dict[str, Any] | None:
@@ -271,7 +272,7 @@ class RedisService:
                 return self._load_json_dict(data)
             return None
         except Exception as e:
-            logger.debug(f"Failed to get worker {worker_id} status: {e}")
+            logger.debug(f"Failed to get worker {worker_id} status: {e}", exc_info=True)
             return None
 
     # =========================================================================

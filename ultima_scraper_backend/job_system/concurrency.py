@@ -23,11 +23,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
-from typing import AsyncIterator
 
 __all__ = [
     "DownloadLockManager",
@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 def utcnow() -> datetime:
     """Return current UTC datetime."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class LockType(str, Enum):
@@ -102,8 +102,8 @@ class DownloadLockManager:
     """
 
     # Lock storage: key -> (asyncio.Lock, LockInfo | None)
-    _locks: dict[str, asyncio.Lock] = field(default_factory=lambda: {})
-    _lock_info: dict[str, LockInfo] = field(default_factory=lambda: {})
+    _locks: dict[str, asyncio.Lock] = field(default_factory=dict)
+    _lock_info: dict[str, LockInfo] = field(default_factory=dict)
     _meta_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @staticmethod
@@ -164,7 +164,7 @@ class DownloadLockManager:
                     # Use asyncio.wait_for for timeout
                     await asyncio.wait_for(lock.acquire(), timeout=timeout)
                     acquired = True
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Check who holds the lock
                     current_holder = self._lock_info.get(key)
                     holder_id = current_holder.holder if current_holder else "unknown"

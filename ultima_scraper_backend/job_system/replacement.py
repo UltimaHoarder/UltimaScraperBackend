@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-from ..redis_channels import KEY_PREFIX
-
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Iterable
 from types import SimpleNamespace
-from typing import Any, Iterable
+from typing import Any
 from uuid import uuid4
 
 from ..database.write_queue import (
@@ -15,8 +13,17 @@ from ..database.write_queue import (
     DatabaseWriteOperation,
     stable_command_id,
 )
-from . import Job, JobManager, JobSchedule, JobState, JobStorage, Task
-from . import mps_state, runtime_admission
+from ..redis_channels import KEY_PREFIX
+from . import (
+    Job,
+    JobManager,
+    JobSchedule,
+    JobState,
+    JobStorage,
+    Task,
+    mps_state,
+    runtime_admission,
+)
 
 
 async def replace_tasks(

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 USER_REFRESH_MAX_AGE = timedelta(days=7)
 
@@ -13,8 +13,8 @@ def normalize_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def needs_user_refresh(
@@ -25,5 +25,5 @@ def needs_user_refresh(
     normalized = normalize_utc(last_checked_at)
     if normalized is None:
         return True
-    current_time = now or datetime.now(timezone.utc)
+    current_time = now or datetime.now(UTC)
     return current_time - normalized > USER_REFRESH_MAX_AGE

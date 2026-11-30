@@ -115,8 +115,8 @@ async def migrate_backend_queue(
             )
 
         except Exception as exc:
-            logger.error(
-                f"Backend {backend_id}: Failed to parse job at position {idx}: {exc}"
+            logger.exception(
+                f"Backend {backend_id}: Failed to parse job at position {idx}",
             )
             continue
 
@@ -170,16 +170,16 @@ async def migrate_backend_queue(
 
     except Exception as exc:
         # Rollback: restore the original LIST
-        logger.error(
-            f"Backend {backend_id}: Migration failed, attempting rollback: {exc}"
+        logger.exception(
+            f"Backend {backend_id}: Migration failed, attempting rollback",
         )
         try:
             await redis_manager.delete(old_queue_key)  # Delete partial ZSET
             await client.rename(temp_key, old_queue_key)  # Restore original LIST
             logger.info(f"Backend {backend_id}: Rollback successful")
         except Exception as rollback_exc:
-            logger.error(
-                f"Backend {backend_id}: ROLLBACK FAILED - Manual intervention required: {rollback_exc}"
+            logger.exception(
+                f"Backend {backend_id}: ROLLBACK FAILED - Manual intervention required",
             )
 
         return {

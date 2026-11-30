@@ -13,21 +13,17 @@ import asyncio
 import json
 import logging
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping, Set, cast
+from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from ultima_scraper_api.managers.redis.connection import RedisManager as ApiRedisManager
 
 from ...config import UltimaScraperCollectionConfig
+from ...database.factory import MultiSiteDatabaseManager
+from ...database.threads import run_database_call
 from ...models.backend import BackendInstance
-from ...security import (
-    ensure_ws_admin_auth,
-    extract_admin_token,
-    get_allowed_origin_regex,
-    get_ws_allowed_origins,
-    redact_sensitive_text,
-)
 from ...redis_channels import (
     AUTH_EVENTS_CHANNEL,
     HOOKS_CHANNEL,
@@ -35,10 +31,15 @@ from ...redis_channels import (
     KEY_PREFIX,
     WEBSOCKET_STREAM_CHANNEL,
 )
-from ...database.factory import MultiSiteDatabaseManager
-from ...database.threads import run_database_call
-from ..dependencies import get_backend_instance, get_config
 from ...redis_events import JsonValue, publish_ws_event
+from ...security import (
+    ensure_ws_admin_auth,
+    extract_admin_token,
+    get_allowed_origin_regex,
+    get_ws_allowed_origins,
+    redact_sensitive_text,
+)
+from ..dependencies import get_backend_instance, get_config
 from . import websocket_topics as topics
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ws", tags=["websocket"])
 
 # Active WebSocket connections
-active_connections: Set[WebSocket] = set()
+active_connections: set[WebSocket] = set()
 # Topics each connection subscribed to; absent means it receives everything.
 connection_topics: dict[WebSocket, frozenset[str]] = {}
 _job_changes = topics.JobChangeCoalescer()
@@ -93,7 +94,7 @@ def _resolve_ws_security() -> tuple[list[str], str | None, bool]:
         if security_cfg is not None:
             token_required = bool(getattr(security_cfg, "admin_token_required", True))
     except Exception as exc:
-        logger.warning("Failed to load websocket allowed origins from config: %s", exc)
+        logger.warning("Failed to load websocket allowed origins from config: %s", exc, exc_info=True)
     return (
         get_ws_allowed_origins(defaults),
         get_allowed_origin_regex(None),
@@ -144,7 +145,7 @@ async def broadcast_event(event_data: dict[str, JsonValue]) -> None:
 
             await websocket.send_text(message)
         except Exception as e:
-            logger.debug(f"Failed to send to websocket: {e}")
+            logger.debug(f"Failed to send to websocket: {e}", exc_info=True)
             disconnected.add(websocket)
 
     # Remove disconnected clients
@@ -250,7 +251,7 @@ async def websocket_events(
         logger.debug(f"WebSocket closed during send: {e}")
 
     except Exception as e:
-        logger.error(f"WebSocket error: {e}", exc_info=True)
+        logger.exception(f"WebSocket error")
 
     finally:
         active_connections.discard(websocket)
@@ -351,7 +352,7 @@ async def _send_log_history(
             ApiRedisManager.LOGS_HISTORY_KEY, 0, limit - 1
         )
     except Exception as exc:
-        logger.debug("Failed to fetch log history: %s", exc)
+        logger.debug("Failed to fetch log history: %s", exc, exc_info=True)
         return
 
     if not raw_entries:
@@ -430,17 +431,17 @@ async def subscribe_to_redis_logs(backend: BackendInstance) -> None:
                             "function": str(data.get("function", "")),
                         }
                     )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
             except Exception as e:
-                logger.error(f"Error processing Redis log message: {e}", exc_info=True)
+                logger.exception(f"Error processing Redis log message")
                 await asyncio.sleep(1)
 
     except asyncio.CancelledError:
         logger.info("Redis log subscriber task cancelled")
         raise
     except Exception as e:
-        logger.error(f"Redis log subscriber error: {e}", exc_info=True)
+        logger.exception(f"Redis log subscriber error")
 
 
 async def subscribe_to_redis_job_events(backend: BackendInstance) -> None:
@@ -526,13 +527,13 @@ async def subscribe_to_redis_job_events(backend: BackendInstance) -> None:
                     await broadcast_event(event_data)
 
             except Exception as e:
-                logger.error(f"Error processing Redis job event: {e}", exc_info=True)
+                logger.exception(f"Error processing Redis job event")
 
     except asyncio.CancelledError:
         logger.info("Redis job events subscriber task cancelled")
         raise
     except Exception as e:
-        logger.error(f"Redis job events subscriber error: {e}", exc_info=True)
+        logger.exception(f"Redis job events subscriber error")
     finally:
         # Clean up pubsub connection
         if pubsub:
@@ -729,7 +730,7 @@ async def _status_broadcast_loop(backend: BackendInstance) -> None:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.debug("Status broadcast loop error: %s", exc)
+            logger.debug("Status broadcast loop error: %s", exc, exc_info=True)
         await asyncio.sleep(STATUS_BROADCAST_INTERVAL)
 
 

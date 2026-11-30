@@ -7,8 +7,8 @@ import hashlib
 import inspect
 import logging
 import time
-from contextvars import ContextVar
 from collections.abc import Callable, Iterable
+from contextvars import ContextVar
 from typing import Any, cast
 
 from .mps_tasks import mps_proxy_connection_limit
@@ -241,7 +241,7 @@ async def _resolve_guest_auth(
     pending = getattr(site_api, "_guest_auth_pending", None)
     if not isinstance(pending, dict):
         pending = {}
-        setattr(site_api, "_guest_auth_pending", pending)
+        site_api._guest_auth_pending = pending
     entry = pending.get(key)
     joined = entry is not None
     if entry is None:
@@ -386,11 +386,10 @@ async def _initialize_guest_auth(
             raise
         except Exception as exc:
             _observe_guest_auth("login_timeout" if isinstance(exc, TimeoutError) else "login_error")
-            logger.error(
-                "[%s] [guest_sessions] Failed guest login (proxy=%s): %s",
+            logger.exception(
+                "[%s] [guest_sessions] Failed guest login (proxy=%s)",
                 worker_id,
                 _proxy_log_label(normalized_proxy),
-                exc,
             )
             return None
 

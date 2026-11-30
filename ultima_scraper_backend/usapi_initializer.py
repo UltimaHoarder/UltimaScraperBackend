@@ -20,8 +20,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Optional
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse, urlunparse
 
 from sqlalchemy import Engine
@@ -34,7 +34,6 @@ from ultima_scraper_api.apis.onlyfans.classes.user_model import (
     UserModel as APIUserModel,
 )
 from ultima_scraper_api.apis.onlyfans.onlyfans import OnlyFansAPI
-
 from ultima_scraper_db_archive import (
     SubscriptionModel as DBSubscriptionModel,
 )
@@ -219,8 +218,8 @@ class USAPIInitializer:
     def __init__(
         self,
         engine: Engine,
-        ws_action_handler: Optional[WebSocketActionHandler] = None,
-        redis_manager: Optional[RedisManager] = None,
+        ws_action_handler: WebSocketActionHandler | None = None,
+        redis_manager: RedisManager | None = None,
     ) -> None:
         """
         Initialize the USAPI loader with a database engine.
@@ -242,7 +241,7 @@ class USAPIInitializer:
         api_instance: OnlyFansAPI,
         auth_json: dict[str, Any],
         skip_api_refresh: bool = False,
-    ) -> Optional[OnlyFansAuthModel]:
+    ) -> OnlyFansAuthModel | None:
         """
         Initialize an OnlyFansAuthModel with database data and optionally refresh subscriptions.
 
@@ -300,9 +299,8 @@ class USAPIInitializer:
                                     enriched_message
                                 )
                             except Exception as exc:
-                                logger.error(
-                                    f"Error processing WebSocket message: {exc}",
-                                    exc_info=True,
+                                logger.exception(
+                                    f"Error processing WebSocket message",
                                 )
 
                         # Use new .on() method instead of register_callback()
@@ -312,7 +310,8 @@ class USAPIInitializer:
                         )
                     except Exception as ws_exc:
                         logger.warning(
-                            f"Failed to register WebSocket handler: {ws_exc}"
+                            f"Failed to register WebSocket handler: {ws_exc}",
+                            exc_info=True,
                         )
 
                 # Start WebSocket connection after callbacks are attached so
@@ -348,7 +347,8 @@ class USAPIInitializer:
                             api_subscriptions.append(api_sub)
                     except Exception as exc:
                         logger.warning(
-                            f"Failed to convert subscription {db_sub.id}: {exc}"
+                            f"Failed to convert subscription {db_sub.id}: {exc}",
+                            exc_info=True,
                         )
                         continue
 
@@ -362,7 +362,7 @@ class USAPIInitializer:
 
             except Exception as exc:
                 logger.exception(
-                    f"Failed to initialize USAPI for account {account_id}: {exc}"
+                    f"Failed to initialize USAPI for account {account_id}"
                 )
                 return None
 
@@ -391,7 +391,7 @@ class USAPIInitializer:
         db_sub: DBSubscriptionModel,
         authed: OnlyFansAuthModel,
         subscriber: OnlyFansAuthModel,
-    ) -> Optional[APISubscriptionModel]:
+    ) -> APISubscriptionModel | None:
         """
         Convert a database subscription model to an API subscription model.
 
@@ -440,7 +440,7 @@ class USAPIInitializer:
                     "subscribedByExpireDate": (
                         expires_at.isoformat()
                         if expires_at is not None
-                        else datetime.now(timezone.utc).isoformat()
+                        else datetime.now(UTC).isoformat()
                     ),
                     "subscribedByAutoprolong": False,
                     "subscribedIsExpiredNow": not db_sub.active,
@@ -465,7 +465,7 @@ class USAPIInitializer:
                 return api_subscription
 
         except Exception as exc:
-            logger.exception(f"Failed to convert subscription {db_sub.id}: {exc}")
+            logger.exception(f"Failed to convert subscription {db_sub.id}")
             return None
 
     async def create_cookie_auth(
@@ -473,7 +473,7 @@ class USAPIInitializer:
         site: str,
         account_id: int,
         api_instance: OnlyFansAPI,
-    ) -> Optional[OnlyFansAuthModel]:
+    ) -> OnlyFansAuthModel | None:
         """
         Create an auth model from database cookies WITHOUT calling the API login endpoint.
 
@@ -562,9 +562,8 @@ class USAPIInitializer:
             return authed
 
         except Exception as exc:
-            logger.error(
-                f"Failed to create cookie auth for account {account_id}: {exc}",
-                exc_info=True,
+            logger.exception(
+                f"Failed to create cookie auth for account {account_id}",
             )
             return None
 
@@ -688,7 +687,7 @@ class USAPIInitializer:
                                 "username": authed.username,
                                 "total": len(api_subscriptions),
                                 "inactive_count": inactive_count,
-                                "timestamp": datetime.now(timezone.utc).isoformat(),
+                                "timestamp": datetime.now(UTC).isoformat(),
                             }
                         ),
                     )
@@ -696,7 +695,7 @@ class USAPIInitializer:
                         f"Published subscription_sync_complete event for auth {subscriber_id}"
                     )
                 except Exception as e:
-                    logger.debug(f"Could not publish sync completion event: {e}")
+                    logger.debug(f"Could not publish sync completion event: {e}", exc_info=True)
 
 
 async def initialize_usapi_with_db(
@@ -706,9 +705,9 @@ async def initialize_usapi_with_db(
     api_instance: OnlyFansAPI,
     auth_json: dict[str, Any],
     skip_api_refresh: bool = False,
-    ws_action_handler: Optional[WebSocketActionHandler] = None,
-    redis_manager: Optional[RedisManager] = None,
-) -> Optional[OnlyFansAuthModel]:
+    ws_action_handler: WebSocketActionHandler | None = None,
+    redis_manager: RedisManager | None = None,
+) -> OnlyFansAuthModel | None:
     """
     Convenience function to initialize USAPI with database models.
 
@@ -774,10 +773,10 @@ async def load_all_accounts_to_api(
     engine: Engine,
     site: str,
     skip_api_refresh: bool = True,
-    ws_action_handler: Optional[WebSocketActionHandler] = None,
-    redis_manager: Optional[RedisManager] = None,
-    worker_index: Optional[int] = None,
-    worker_count: Optional[int] = None,
+    ws_action_handler: WebSocketActionHandler | None = None,
+    redis_manager: RedisManager | None = None,
+    worker_index: int | None = None,
+    worker_count: int | None = None,
 ) -> list[OnlyFansAuthModel]:
     """
     Load authenticated accounts from the database into the API instance.
@@ -905,9 +904,8 @@ async def load_all_accounts_to_api(
                 )
 
         except Exception as exc:
-            logger.error(
-                f"Error initializing account {account.username or account.id}: {exc}",
-                exc_info=True,
+            logger.exception(
+                f"Error initializing account {account.username or account.id}",
             )
             continue
 

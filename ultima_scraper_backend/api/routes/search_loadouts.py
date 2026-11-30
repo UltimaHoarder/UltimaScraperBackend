@@ -13,7 +13,6 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import update as sa_update
 from sqlmodel import select
-
 from ultima_scraper_db_archive.global_db import (
     SearchLoadoutModel,
     SettingsModel,
@@ -48,7 +47,7 @@ class SearchLoadoutsResponse(BaseModel):
     success: bool = True
     type: LoadoutType
     default_name: str | None = None
-    loadouts: list[SearchLoadoutItem] = Field(default_factory=lambda: [])
+    loadouts: list[SearchLoadoutItem] = Field(default_factory=list)
     error: str | None = None
 
 

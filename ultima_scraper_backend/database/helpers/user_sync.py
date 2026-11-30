@@ -9,7 +9,7 @@ import logging
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
 from sqlalchemy import func
@@ -348,7 +348,7 @@ async def _read_profile_fields(user: object) -> _ProfileFields:
     )
     performer = _coerce_bool(await _get_value(user, "is_performer", "performer"))
     if performer is None and hasattr(user, "is_performer"):
-        performer_value = getattr(user, "is_performer")
+        performer_value = user.is_performer
         if callable(performer_value):
             performer_result = performer_value()
             if isinstance(performer_result, bool):
@@ -508,7 +508,7 @@ async def sync_user_from_api(
             )
 
         profile_started = time.perf_counter()
-        existing.last_checked_at = datetime.now(timezone.utc)
+        existing.last_checked_at = datetime.now(UTC)
         existing.touch()
 
         info = (
@@ -637,7 +637,7 @@ async def sync_user_from_api(
                 active_session.rollback()
             with contextlib.suppress(Exception):
                 active_session.close()
-        logger.error("Failed to sync user from API: %s", exc, exc_info=True)
+        logger.exception("Failed to sync user from API")
         return False
 
 
@@ -656,7 +656,7 @@ async def sync_authed_user_from_api(
         try:
             user_obj = await cast(Any, get_authed_user)()
         except Exception as exc:
-            logger.debug("Failed to fetch authed user for sync: %s", exc)
+            logger.debug("Failed to fetch authed user for sync: %s", exc, exc_info=True)
 
     if user_obj is None:
         auth_id = getattr(auth, "id", None)
@@ -673,6 +673,7 @@ async def sync_authed_user_from_api(
                             "Fallback get_user sync lookup failed for %s: %s",
                             identifier,
                             exc,
+                            exc_info=True,
                         )
                         user_obj = None
                 except Exception as exc:
@@ -680,6 +681,7 @@ async def sync_authed_user_from_api(
                         "get_user sync lookup failed for %s: %s",
                         identifier,
                         exc,
+                        exc_info=True,
                     )
                     user_obj = None
 
@@ -687,7 +689,7 @@ async def sync_authed_user_from_api(
                     break
 
     if user_obj is None and hasattr(auth, "user"):
-        user_obj = getattr(auth, "user")
+        user_obj = auth.user
 
     if user_obj is None or getattr(user_obj, "id", None) is None:
         logger.debug("Authenticated session did not expose a syncable user")
@@ -775,7 +777,7 @@ def _coerce_datetime(value: object | None) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
@@ -784,7 +786,7 @@ def _coerce_datetime(value: object | None) -> datetime | None:
         if ts > 1e12:
             ts /= 1000.0
         try:
-            return datetime.fromtimestamp(ts, tz=timezone.utc)
+            return datetime.fromtimestamp(ts, tz=UTC)
         except OverflowError, OSError, ValueError:
             return None
     if isinstance(value, str):
@@ -806,7 +808,7 @@ def _coerce_datetime(value: object | None) -> datetime | None:
             parsed = datetime.fromisoformat(normalized)
         except ValueError:
             return None
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     return None
 
 
@@ -830,7 +832,7 @@ async def _fetch_socials(user: object) -> list[dict[str, Any]]:
         if inspect.isawaitable(result):
             result = await result
     except Exception as exc:
-        logger.debug("Failed to fetch socials for user: %s", exc)
+        logger.debug("Failed to fetch socials for user: %s", exc, exc_info=True)
         return []
     if not isinstance(result, list):
         return []

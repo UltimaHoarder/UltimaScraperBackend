@@ -14,6 +14,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import ProgrammingError
 from sqlmodel import select
+from ultima_scraper_core import archive_database_url, runtime_env_value
 from ultima_scraper_db_archive.global_db import (
     BackendInventoryModel,
     SettingsModel,
@@ -27,7 +28,6 @@ from ultima_scraper_backend.config import (
     encrypt_config_secrets,
 )
 from ultima_scraper_backend.services.settings_service import SettingsService
-from ultima_scraper_core import archive_database_url, runtime_env_value
 
 
 def load_job_execution_settings(session: Any) -> JobExecutionSettings:

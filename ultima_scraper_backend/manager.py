@@ -6,13 +6,13 @@ import contextlib
 import dataclasses
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal, Optional, Sequence, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import ujson
@@ -75,8 +75,8 @@ class APICommandArg:
     default: Any = None
     is_primary: bool = False
     description: str = ""
-    placeholder: Optional[str] = None
-    choices: Optional[Sequence[str]] = None
+    placeholder: str | None = None
+    choices: Sequence[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -485,15 +485,15 @@ class AccountRecord:
 
     id: int
     site: str
-    username: Optional[str]
-    user_id: Optional[int]
+    username: str | None
+    user_id: int | None
     status: str
-    last_tested_at: Optional[Any]
+    last_tested_at: Any | None
     created_at: Any
     updated_at: Any
 
     @classmethod
-    def from_model(cls, model: UserAuthModel) -> "AccountRecord":
+    def from_model(cls, model: UserAuthModel) -> AccountRecord:
         canonical_id = model.id or model.user_id
         return cls(
             id=canonical_id or 0,
@@ -594,7 +594,7 @@ class _WorkerPoolAPIObject:
 
     def __init__(
         self,
-        manager: "BackendManager",
+        manager: BackendManager,
         site: str,
         auth_id: int | None,
         kind: str,
@@ -883,7 +883,7 @@ class BackendManager(ContentPersistenceMixin):
 
     def __init__(
         self,
-        db_path: Optional[Path | str] = None,
+        db_path: Path | str | None = None,
         *,
         auto_create: bool = False,
         enable_redis: bool = True,
@@ -915,6 +915,7 @@ class BackendManager(ContentPersistenceMixin):
                     "initialization; continuing with lazy engine access: %s",
                     site,
                     exc,
+                    exc_info=True,
                 )
             self.db_managers[site] = site_manager
 
@@ -928,29 +929,29 @@ class BackendManager(ContentPersistenceMixin):
 
         # Redis distributed system components
         self._enable_redis = enable_redis
-        self._redis_manager: Optional[RedisManager] = None
-        self._backend_registry: Optional[BackendRegistry] = None
+        self._redis_manager: RedisManager | None = None
+        self._backend_registry: BackendRegistry | None = None
         self._redis_initialized = False
         self._owns_redis_manager = False
-        self._redis_init_lock: Optional[asyncio.Lock] = None
+        self._redis_init_lock: asyncio.Lock | None = None
         self._live_apis: list[api_types] = []
 
         # Auth event publisher for worker synchronization
-        self._auth_event_publisher: Optional[Any] = None  # AuthEventPublisher
+        self._auth_event_publisher: Any | None = None  # AuthEventPublisher
 
         # WebSocket action handler
-        self._ws_action_handler: Optional[WebSocketActionHandler] = None
-        self.ultima_scraper_api: Optional[ultima_scraper_api.UltimaScraperAPI] = None
+        self._ws_action_handler: WebSocketActionHandler | None = None
+        self.ultima_scraper_api: ultima_scraper_api.UltimaScraperAPI | None = None
 
         # Process-based scraping components
-        self._process_manager: Optional[Any] = (
+        self._process_manager: Any | None = (
             None  # ProcessManager from worker.scraper_process
         )
 
         # Task-based job system (unified)
-        self._job_storage: Optional[Any] = None  # JobStorage from job_system
-        self._job_manager: Optional[Any] = None  # JobManager from job_system
-        self._backend_router: Optional[Any] = None  # BackendRouter from job_system
+        self._job_storage: Any | None = None  # JobStorage from job_system
+        self._job_manager: Any | None = None  # JobManager from job_system
+        self._backend_router: Any | None = None  # BackendRouter from job_system
         self._use_worker_pool: bool = True  # Prefer worker pool over process spawning
 
     async def initialize_redis(self) -> None:
@@ -1003,7 +1004,7 @@ class BackendManager(ContentPersistenceMixin):
                         self._ws_action_handler = await create_websocket_action_handler(self)
                         logger.info("WebSocket action handler initialized")
                     except Exception as exc:
-                        logger.warning("Could not initialize WebSocket action handler: %s", exc)
+                        logger.warning("Could not initialize WebSocket action handler: %s", exc, exc_info=True)
 
                 # Initialize auth event publisher for worker synchronization
                 try:
@@ -1014,7 +1015,7 @@ class BackendManager(ContentPersistenceMixin):
                     )
                     logger.info("Auth event publisher initialized")
                 except Exception as exc:
-                    logger.warning("Could not initialize auth event publisher: %s", exc)
+                    logger.warning("Could not initialize auth event publisher: %s", exc, exc_info=True)
 
                 # Initialize task-based job system
                 try:
@@ -1029,7 +1030,7 @@ class BackendManager(ContentPersistenceMixin):
                     self._backend_router = BackendRouter(cast(Any, self._redis_manager))
                     logger.info("Task-based job system initialized")
                 except Exception as exc:
-                    logger.warning("Could not initialize job system: %s", exc)
+                    logger.warning("Could not initialize job system: %s", exc, exc_info=True)
                     self._use_worker_pool = False
 
                 self._redis_initialized = True
@@ -1390,7 +1391,7 @@ class BackendManager(ContentPersistenceMixin):
             with contextlib.suppress(Exception):
                 await api.close_pools()
 
-    def list_accounts(self, site: Optional[str] = None) -> list[AccountRecord]:
+    def list_accounts(self, site: str | None = None) -> list[AccountRecord]:
         sites = [site.lower()] if site else list(SUPPORTED_SITES)
         all_accounts: list[UserAuthModel] = []
         for s in sites:
@@ -1414,15 +1415,15 @@ class BackendManager(ContentPersistenceMixin):
                     )
                     all_accounts.extend(session.exec(statement))
             except Exception:
-                logger.debug("No user_auths table in schema %r – skipping", s)
+                logger.debug("No user_auths table in schema %r – skipping", s, exc_info=True)
         all_accounts.sort(
             key=lambda item: item.updated_at or item.created_at, reverse=True
         )
         return [AccountRecord.from_model(account) for account in all_accounts]
 
     def _find_account(
-        self, site: str, account_id: Optional[int] = None
-    ) -> Optional[UserAuthModel]:
+        self, site: str, account_id: int | None = None
+    ) -> UserAuthModel | None:
         with self._site_session(site) as session:
             statement = select(UserAuthModel).where(UserAuthModel.site == site.lower())
             if account_id is not None:
@@ -1490,7 +1491,7 @@ class BackendManager(ContentPersistenceMixin):
         return apply_assigned_proxy_to_auth_json(payload, account.proxy_id)
 
     @staticmethod
-    def _normalise_identifier(value: Optional[Any]) -> Optional[int]:
+    def _normalise_identifier(value: Any | None) -> int | None:
         """Normalize user identifier to integer.
 
         Args:
@@ -1592,7 +1593,7 @@ class BackendManager(ContentPersistenceMixin):
                     site=site_key,
                 )
             except Exception as exc:
-                logger.warning(f"Failed to publish auth_added event: {exc}")
+                logger.warning(f"Failed to publish auth_added event: {exc}", exc_info=True)
 
         # Prefer the stored record username if available; fall back to extracted username,
         # then user_id, and finally a readable 'unknown' placeholder to avoid 'None'.
@@ -1622,8 +1623,8 @@ class BackendManager(ContentPersistenceMixin):
     async def _store_account(
         self,
         site: str,
-        username: Optional[str],
-        user_id: Optional[int],
+        username: str | None,
+        user_id: int | None,
         auth_export: dict[str, Any],
     ) -> AccountRecord:
         async with self._lock:
@@ -1653,7 +1654,7 @@ class BackendManager(ContentPersistenceMixin):
                         session.add(user)
 
                 # Now handle the auth record
-                account: Optional[UserAuthModel] = None
+                account: UserAuthModel | None = None
                 account = session.exec(
                     select(UserAuthModel)
                     .where(UserAuthModel.site == site)
@@ -1750,7 +1751,7 @@ class BackendManager(ContentPersistenceMixin):
 
                         session.commit()
                 except Exception:
-                    logger.debug("migrate_account_ids: skipping schema %r", _site)
+                    logger.debug("migrate_account_ids: skipping schema %r", _site, exc_info=True)
 
         message = (
             "Account ID migration complete: "
@@ -1766,7 +1767,7 @@ class BackendManager(ContentPersistenceMixin):
 
     async def _fetch_user_payload(
         self, authed: auth_types, identifier: str
-    ) -> tuple[bool, str, Optional[dict[str, Any]]]:
+    ) -> tuple[bool, str, dict[str, Any] | None]:
         try:
             lookup = int(identifier)
         except ValueError:
@@ -1790,12 +1791,12 @@ class BackendManager(ContentPersistenceMixin):
         return True, "User fetched successfully.", summary
 
     @staticmethod
-    def _serialize_datetime(value: datetime | str | None) -> Optional[str]:
+    def _serialize_datetime(value: datetime | str | None) -> str | None:
         """Convert datetime to ISO format string."""
         if isinstance(value, datetime):
             if value.tzinfo is None:
-                value = value.replace(tzinfo=timezone.utc)
-            return value.astimezone(timezone.utc).isoformat()
+                value = value.replace(tzinfo=UTC)
+            return value.astimezone(UTC).isoformat()
         if value is None:
             return None
         return str(value)
@@ -1927,7 +1928,7 @@ class BackendManager(ContentPersistenceMixin):
         return value
 
     async def _login_with_account(
-        self, site_key: str, account_id: Optional[int] = None, use_db_init: bool = True
+        self, site_key: str, account_id: int | None = None, use_db_init: bool = True
     ) -> tuple[api_types, auth_types] | BackendResult:
         """
         Authenticate legacy non-OnlyFans callers with stored account credentials.
@@ -1976,7 +1977,7 @@ class BackendManager(ContentPersistenceMixin):
         self,
         site_key: str,
         runner: Callable[[auth_types], Awaitable[BackendResult]],
-        account_id: Optional[int] = None,
+        account_id: int | None = None,
         use_db_init: bool = True,
     ) -> BackendResult:
         login_result = await self._login_with_account(site_key, account_id, use_db_init)
@@ -2391,6 +2392,7 @@ class BackendManager(ContentPersistenceMixin):
                             "Failed to resolve performer_id=%s to user: %s",
                             performer_id,
                             user_err,
+                            exc_info=True,
                         )
                 get_paid_content = getattr(authed, "get_paid_content", None)
                 if not callable(get_paid_content):
@@ -2575,8 +2577,8 @@ class BackendManager(ContentPersistenceMixin):
         self,
         site: str,
         command: str,
-        args: Optional[dict[str, Any]] = None,
-        account_id: Optional[int] = None,
+        args: dict[str, Any] | None = None,
+        account_id: int | None = None,
         priority: int = -10,
     ) -> BackendResult:
         """Execute an API Explorer command as a worker-pool job."""
@@ -2771,8 +2773,8 @@ class BackendManager(ContentPersistenceMixin):
         self,
         site: str,
         command: str,
-        args: Optional[dict[str, Any]] = None,
-        account_id: Optional[int] = None,
+        args: dict[str, Any] | None = None,
+        account_id: int | None = None,
         priority: int = 5,
     ) -> BackendResult:
         """
@@ -2850,7 +2852,7 @@ class BackendManager(ContentPersistenceMixin):
             )
 
         except Exception as exc:
-            logger.exception("Failed to get job status: %s", exc)
+            logger.exception("Failed to get job status")
             return BackendResult(False, f"get_job_status error: {exc}")
 
     async def get_queue_stats(self) -> BackendResult:
@@ -2951,7 +2953,7 @@ class BackendManager(ContentPersistenceMixin):
             )
 
         except Exception as exc:
-            logger.exception("Failed to get queue stats: %s", exc)
+            logger.exception("Failed to get queue stats")
             return BackendResult(False, f"get_queue_stats error: {exc}")
 
     async def pause_job(self, job_id: str) -> BackendResult:
@@ -2975,7 +2977,7 @@ class BackendManager(ContentPersistenceMixin):
             await self._job_storage.persist_job(job)
             return BackendResult(True, f"Job {job_id} paused")
         except Exception as exc:
-            logger.exception("Failed to pause job %s: %s", job_id, exc)
+            logger.exception("Failed to pause job %s", job_id)
             return BackendResult(False, f"pause_job error: {exc}")
 
     async def resume_job(self, job_id: str) -> BackendResult:
@@ -3062,7 +3064,7 @@ class BackendManager(ContentPersistenceMixin):
                 )
 
         except Exception as exc:
-            logger.exception("Failed to resume job %s: %s", job_id, exc)
+            logger.exception("Failed to resume job %s", job_id)
             return BackendResult(False, f"resume_job error: {exc}")
 
     async def cancel_job(self, job_id: str) -> BackendResult:
@@ -3081,7 +3083,7 @@ class BackendManager(ContentPersistenceMixin):
             await self._job_storage.persist_job(job)
             return BackendResult(True, f"Job {job_id} cancelled")
         except Exception as exc:
-            logger.exception("Failed to cancel job %s: %s", job_id, exc)
+            logger.exception("Failed to cancel job %s", job_id)
             return BackendResult(False, f"cancel_job error: {exc}")
 
     async def get_worker_pool_status(self) -> BackendResult:
@@ -3118,7 +3120,7 @@ class BackendManager(ContentPersistenceMixin):
             )
 
         except Exception as exc:
-            logger.exception("Failed to get worker pool status: %s", exc)
+            logger.exception("Failed to get worker pool status")
             return BackendResult(False, f"get_worker_pool_status error: {exc}")
 
     def stop_scrape_process(self, process_id: str) -> BackendResult:
@@ -3141,7 +3143,7 @@ class BackendManager(ContentPersistenceMixin):
             else:
                 return BackendResult(False, f"Process {process_id} not found")
         except Exception as exc:
-            logger.exception("Failed to stop process: %s", exc)
+            logger.exception("Failed to stop process")
             return BackendResult(False, f"stop_scrape_process error: {exc}")
 
     def stop_all_scrape_processes(self) -> BackendResult:
@@ -3158,8 +3160,8 @@ class BackendManager(ContentPersistenceMixin):
             self._process_manager.stop_all_processes()
             return BackendResult(True, "Stopped all scraping processes")
         except Exception as exc:
-            logger.exception("Failed to stop all processes: %s", exc)
+            logger.exception("Failed to stop all processes")
             return BackendResult(False, f"stop_all_scrape_processes error: {exc}")
 
 
-__all__ = ["BackendManager", "BackendResult", "AccountRecord"]
+__all__ = ["AccountRecord", "BackendManager", "BackendResult"]

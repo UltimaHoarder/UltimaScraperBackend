@@ -6,8 +6,9 @@ import asyncio
 import json
 import logging
 import os
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Iterable
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
@@ -195,12 +196,10 @@ class _TaskTelemetryBatch:
         floats["task_duration_sum_ms"] += duration
         for name in _MAXES:
             value = int(fields.get(name) or 0)
-            if value > maxes[name]:
-                maxes[name] = value
+            maxes[name] = max(maxes[name], value)
         if self.first_started == 0 or started < self.first_started:
             self.first_started = started
-        if finished > self.last_finished:
-            self.last_finished = finished
+        self.last_finished = max(self.last_finished, finished)
         completed = fields.get("completed_count", 0)
         self.records.extend(
             (
@@ -1181,11 +1180,11 @@ return 1
             "succeeded_tasks": int(number("succeeded_tasks")),
             "failed_tasks": int(number("failed_tasks")),
             "first_started_at": (
-                datetime.fromtimestamp(first_started_ms / 1000, timezone.utc).isoformat()
+                datetime.fromtimestamp(first_started_ms / 1000, UTC).isoformat()
                 if first_started_ms > 0 else None
             ),
             "last_finished_at": (
-                datetime.fromtimestamp(last_finished_ms / 1000, timezone.utc).isoformat()
+                datetime.fromtimestamp(last_finished_ms / 1000, UTC).isoformat()
                 if last_finished_ms > 0 else None
             ),
             "active_window_ms": active_window_ms,

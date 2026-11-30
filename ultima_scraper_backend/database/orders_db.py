@@ -3,35 +3,33 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Generator
 from contextlib import contextmanager
-from datetime import datetime, timezone
-from typing import Generator
+from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
-
-from ultima_scraper_db_archive.global_db import get_global_session
 from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgres_site import (
     OrderedPerformerModel,
     OrderedPpvModel,
     OrderModel,
     SiteModel,
 )
+from ultima_scraper_db_archive.global_db import get_global_session
 
 logger = logging.getLogger(__name__)
 
 
 def utcnow() -> datetime:
     """Return a timezone-aware UTC timestamp."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def ensure_orders_schema() -> None:
     """Ensure that the orders tables exist. Now managed globally via Alembic."""
-    pass
 
 
 @contextmanager
-def create_orders_session() -> Generator[Session, None, None]:
+def create_orders_session() -> Generator[Session]:
     """Context manager for an orders database session."""
     with get_global_session() as session:
         try:
@@ -54,9 +52,9 @@ def get_or_create_site(session: Session, site_name: str, url: str | None) -> Sit
 
 
 __all__ = [
+    "OrderModel",
     "OrderedPerformerModel",
     "OrderedPpvModel",
-    "OrderModel",
     "SiteModel",
     "create_orders_session",
     "ensure_orders_schema",

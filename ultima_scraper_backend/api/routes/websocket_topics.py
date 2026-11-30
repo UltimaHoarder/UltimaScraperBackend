@@ -40,9 +40,7 @@ def valid_topics(raw: Any) -> frozenset[str]:
     for topic in raw[:MAX_TOPICS]:
         if not isinstance(topic, str):
             continue
-        if topic in TOPICS:
-            topics.add(topic)
-        elif topic.startswith(JOB_TOPIC_PREFIX) and 0 < len(topic) - len(JOB_TOPIC_PREFIX) <= 80:
+        if topic in TOPICS or topic.startswith(JOB_TOPIC_PREFIX) and 0 < len(topic) - len(JOB_TOPIC_PREFIX) <= 80:
             topics.add(topic)
     return frozenset(topics)
 

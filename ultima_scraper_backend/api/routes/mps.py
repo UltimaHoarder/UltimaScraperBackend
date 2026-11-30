@@ -2,27 +2,17 @@
 
 from __future__ import annotations
 
-from ...job_system.mps_tasks import (
-    MPS_MAX_PROXY_ROUTES_PER_PROFILE as MPS_MAX_PROXY_ROUTES_PER_PROFILE,
-    MPS_MAX_ROUTE_HOPS,
-    _build_mps_route_alternatives,
-    _group_mps_proxy_countries,
-    _resolve_mps_task_routes,
-    get_cached_proxy_geo_map,
-    mps_proxy_connection_limit,
-)
-
 import asyncio
-from collections.abc import Mapping, Sequence
 import json
 import logging
 import math
 import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import Enum
 from heapq import merge
 from itertools import groupby
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from enum import Enum
 from typing import Any
 from urllib.parse import urlparse
 
@@ -31,7 +21,6 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, text
 from sqlmodel import select
-
 from ultima_scraper_db_archive import (
     InvalidUserModel,
     UserAuthModel,
@@ -45,6 +34,17 @@ from ...boundary_discovery import (
     discover_user_id_boundaries,
 )
 from ...config import UltimaScraperCollectionConfig
+from ...job_system.mps_tasks import (
+    MPS_MAX_PROXY_ROUTES_PER_PROFILE as MPS_MAX_PROXY_ROUTES_PER_PROFILE,
+)
+from ...job_system.mps_tasks import (
+    MPS_MAX_ROUTE_HOPS,
+    _build_mps_route_alternatives,
+    _group_mps_proxy_countries,
+    _resolve_mps_task_routes,
+    get_cached_proxy_geo_map,
+    mps_proxy_connection_limit,
+)
 from ...manager import BackendManager
 from ...models.backend import BackendInstance
 from ...usapi_initializer import resolve_proxy_url
@@ -57,7 +57,6 @@ from .jobs import (
     JobResponse,
     TaskPayload,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -763,6 +762,7 @@ async def _query_min_max(
                         "invalid_users bounds query failed for site %s (likely pending migration): %s",
                         site_key,
                         exc,
+                        exc_info=True,
                     )
 
             return (
@@ -907,7 +907,7 @@ async def _query_ids_in_range(
                 ).all()
                 existing_id_set = set(existing_ids)
                 cutoff = (
-                    datetime.now(timezone.utc)
+                    datetime.now(UTC)
                     - timedelta(hours=invalid_last_checked_older_than_hours)
                     if invalid_last_checked_older_than_hours is not None
                     else None
@@ -921,7 +921,7 @@ async def _query_ids_in_range(
                         continue
                     checked_at = updated_at or last_checked_at
                     if checked_at is not None and checked_at.tzinfo is None:
-                        checked_at = checked_at.replace(tzinfo=timezone.utc)
+                        checked_at = checked_at.replace(tzinfo=UTC)
                     if cutoff is None or checked_at is None or checked_at <= cutoff:
                         eligible_invalid_ids.append(invalid_user_id)
             except Exception as exc:
@@ -930,6 +930,7 @@ async def _query_ids_in_range(
                     "invalid_users query failed for site %s (likely pending migration): %s",
                     site_key,
                     exc,
+                    exc_info=True,
                 )
                 invalid_ids = []
                 eligible_invalid_ids = []
@@ -1231,7 +1232,7 @@ async def _query_invalid_counts(
                         _INVALID_COUNT_CACHE[cache_key] = (time.monotonic(), total_count)
                 elif MPS_ANALYSIS_COUNT_ID_SPAN is not None and MPS_ANALYSIS_COUNT_ID_SPAN > 0:
                     total_count = eligible_count = 0
-                    cutoff = (datetime.now(timezone.utc) - timedelta(hours=last_checked_older_than_hours)) if last_checked_older_than_hours is not None else None
+                    cutoff = (datetime.now(UTC) - timedelta(hours=last_checked_older_than_hours)) if last_checked_older_than_hours is not None else None
                     for lower in range(start_id, end_id + 1, MPS_ANALYSIS_COUNT_ID_SPAN):
                         upper = min(end_id, lower + MPS_ANALYSIS_COUNT_ID_SPAN - 1)
                         filters = (
@@ -1294,7 +1295,7 @@ async def _query_invalid_counts(
                     InvalidUserModel.user_id <= end_id,
                 ]
                 if last_checked_older_than_hours is not None:
-                    cutoff = datetime.now(timezone.utc) - timedelta(hours=last_checked_older_than_hours)
+                    cutoff = datetime.now(UTC) - timedelta(hours=last_checked_older_than_hours)
                     effective_last_checked = func.coalesce(
                         InvalidUserModel.updated_at,
                         InvalidUserModel.last_checked_at,
@@ -1368,7 +1369,7 @@ async def _query_invalid_candidate_ids_preview(
                     .limit(limit)
                 )
                 if last_checked_older_than_hours is not None:
-                    cutoff = datetime.now(timezone.utc) - timedelta(
+                    cutoff = datetime.now(UTC) - timedelta(
                         hours=last_checked_older_than_hours
                     )
                     effective_last_checked = func.coalesce(
@@ -1389,6 +1390,7 @@ async def _query_invalid_candidate_ids_preview(
                     "invalid_users candidate preview query failed for site %s: %s",
                     site_key,
                     exc,
+                    exc_info=True,
                 )
                 return []
 
@@ -1413,7 +1415,7 @@ async def _query_existing_candidate_ids(
                 .order_by(UserModel.id)
             )
             if last_checked_older_than_hours is not None:
-                cutoff = datetime.now(timezone.utc) - timedelta(
+                cutoff = datetime.now(UTC) - timedelta(
                     hours=last_checked_older_than_hours
                 )
                 query = query.where(
@@ -1443,7 +1445,7 @@ async def _query_existing_candidate_count(
                 UserModel.id <= end_id,
             )
             if last_checked_older_than_hours is not None:
-                cutoff = datetime.now(timezone.utc) - timedelta(
+                cutoff = datetime.now(UTC) - timedelta(
                     hours=last_checked_older_than_hours
                 )
                 query = query.where(
@@ -1481,7 +1483,7 @@ async def _query_existing_candidate_ids_preview(
                 .limit(limit)
             )
             if last_checked_older_than_hours is not None:
-                cutoff = datetime.now(timezone.utc) - timedelta(
+                cutoff = datetime.now(UTC) - timedelta(
                     hours=last_checked_older_than_hours
                 )
                 query = query.where(
@@ -1698,12 +1700,12 @@ async def _sample_density_buckets(
                         .where(InvalidUserModel.site == site_key, InvalidUserModel.user_id.in_(ids))
                     ).all()
                 }
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         def eligible(checked_at: datetime | None, hours: float | None) -> bool:
             if hours is None or checked_at is None:
                 return True
             if checked_at.tzinfo is None:
-                checked_at = checked_at.replace(tzinfo=timezone.utc)
+                checked_at = checked_at.replace(tzinfo=UTC)
             return checked_at <= now - timedelta(hours=hours)
 
         for index, sample in enumerate(samples):
@@ -1861,7 +1863,7 @@ async def _query_missing_ranges_summary(
             if isinstance(checked, str):
                 checked = datetime.fromisoformat(checked)
             if checked.tzinfo is None:
-                checked = checked.replace(tzinfo=timezone.utc)
+                checked = checked.replace(tzinfo=UTC)
             return checked <= cutoff
 
         with db_manager.get_session() as session:
@@ -2284,7 +2286,7 @@ async def _query_recent_plan_preview(
                     "ranges": ranges,
                 }
         except Exception as exc:
-            logger.debug("Fast plan preview check bypassed: %s", exc)
+            logger.debug("Fast plan preview check bypassed: %s", exc, exc_info=True)
             return None
 
     return await asyncio.to_thread(_run)
@@ -2475,8 +2477,8 @@ async def _compute_analysis_summary(
         include_missing=not request.ignore_missing_ids,
         include_invalid_candidates=request.include_invalid,
         include_existing_candidates=request.include_existing_users,
-        invalid_cutoff=(datetime.now(timezone.utc) - timedelta(hours=request.invalid_last_checked_older_than_hours)) if request.invalid_last_checked_older_than_hours is not None else None,
-        existing_cutoff=(datetime.now(timezone.utc) - timedelta(hours=request.existing_last_checked_older_than_hours)) if request.existing_last_checked_older_than_hours is not None else None,
+        invalid_cutoff=(datetime.now(UTC) - timedelta(hours=request.invalid_last_checked_older_than_hours)) if request.invalid_last_checked_older_than_hours is not None else None,
+        existing_cutoff=(datetime.now(UTC) - timedelta(hours=request.existing_last_checked_older_than_hours)) if request.existing_last_checked_older_than_hours is not None else None,
         candidate_summary=candidate_summary,
         density_summary=density_summary,
         bounded=request.bounded,
@@ -2652,7 +2654,7 @@ async def _compute_analysis_summary(
     if candidate_summary and "count" in candidate_summary:
         candidate_count = candidate_summary["count"]
         candidate_range_count = candidate_summary.get("range_count")
-        if "ranges" in candidate_summary and candidate_summary["ranges"]:
+        if candidate_summary.get("ranges"):
             candidate_ranges_preview = [
                 MissingRange(start_id=lo, end_id=hi, count=hi - lo + 1)
                 for lo, hi in candidate_summary["ranges"][: request.range_preview_limit]
@@ -3060,7 +3062,7 @@ async def discover_bounds_endpoint(
                 include_invalid_bounds=False,
             )
         except Exception as exc:
-            logger.debug("Failed querying db min/max for discovery: %s", exc)
+            logger.debug("Failed querying db min/max for discovery: %s", exc, exc_info=True)
 
     if request.min_id is not None and request.min_id > (db_min_id or 1):
         if db_max_id is not None and request.min_id >= db_max_id:
@@ -3145,7 +3147,7 @@ async def discover_bounds_stream(
                 include_invalid_bounds=False,
             )
         except Exception as exc:
-            logger.debug("Failed querying db min/max for discovery stream: %s", exc)
+            logger.debug("Failed querying db min/max for discovery stream: %s", exc, exc_info=True)
 
     if min_id is not None and min_id > (db_min_id or 1):
         if db_max_id is not None and min_id >= db_max_id:

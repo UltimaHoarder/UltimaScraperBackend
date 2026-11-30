@@ -228,8 +228,7 @@ class PathFormatter:
         user_dir_str = str(user_dir_format)
         if format_str.startswith(user_dir_str):
             remaining = format_str[len(user_dir_str) :]
-            if remaining.startswith("/"):
-                remaining = remaining[1:]
+            remaining = remaining.removeprefix("/")
             return remaining
         return format_str
 

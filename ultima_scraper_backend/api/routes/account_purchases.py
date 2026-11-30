@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections.abc import Awaitable, Callable
 from decimal import Decimal
-from typing import Awaitable, Callable, Literal, cast
+from typing import Literal, cast
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, model_validator
 from sqlmodel import select
 from ultima_scraper_api import auth_types
-
 from ultima_scraper_db_archive import UserAuthModel
 
 from ...database.factory import MultiSiteDatabaseManager
@@ -258,7 +258,7 @@ async def quote_account_purchase(
     try:
         async with asyncio.timeout(20):
             quote, already_owned, error = await _quote_purchase(payload, authed)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return AccountPurchaseQuoteResponse(
             success=False, error_code="site_timeout"
         )
@@ -383,7 +383,7 @@ async def execute_account_purchase(
                 external_reference_id=external_reference,
                 already_owned=already_owned,
             )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return AccountPurchaseResponse(
             success=False,
             status="reconciling" if execution_started else "failed",

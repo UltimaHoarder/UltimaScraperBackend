@@ -22,7 +22,6 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlmodel import Session, select
 from ultima_scraper_api import get_site_title
-
 from ultima_scraper_db_archive import (
     ContentMediaAssoModel,
     MediaModel,

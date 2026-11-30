@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal, cast
+
 from apscheduler.triggers.cron import CronTrigger
-from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from pydantic import BaseModel
-from typing import Any, Literal, Mapping, Optional, Sequence, cast
 from ultima_scraper_api import ContentType
+
 from ...job_system import JobSchedule
 from ...job_system.templates import JobTemplate
-from .job_schemas import BackendStrategyPayload, JobScheduleRequest, JobTemplateResponse, JobTemplateTaskPayload, JsonValue, RetryPolicyPayload, TemplateParameterPayload
-from .job_views import _stringify_mapping
 from ...sites import site_title
+from .job_schemas import (
+    BackendStrategyPayload,
+    JobScheduleRequest,
+    JobTemplateResponse,
+    JobTemplateTaskPayload,
+    JsonValue,
+    RetryPolicyPayload,
+    TemplateParameterPayload,
+)
+from .job_views import _stringify_mapping
 
 if TYPE_CHECKING:
     from ...job_system.templates import TemplateParameterDefinition
@@ -62,7 +72,7 @@ def _payload_to_template_payload(payload: object | None) -> dict[str, JsonValue]
     if payload is None:
         return {}
     if hasattr(payload, "model_dump"):
-        model_dump = getattr(payload, "model_dump")
+        model_dump = payload.model_dump
         if callable(model_dump):
             dumped = model_dump()
             if isinstance(dumped, Mapping):
@@ -81,7 +91,7 @@ def _payload_to_template_payload(payload: object | None) -> dict[str, JsonValue]
 
 def _parameter_definitions_from_payloads(
     parameters: Sequence[TemplateParameterPayload],
-) -> list["TemplateParameterDefinition"]:
+) -> list[TemplateParameterDefinition]:
     from ...job_system.templates import TemplateParameterDefinition
 
     return [
@@ -97,7 +107,7 @@ def _parameter_definitions_from_payloads(
     ]
 
 
-def _template_to_response(template: "JobTemplate") -> JobTemplateResponse:
+def _template_to_response(template: JobTemplate) -> JobTemplateResponse:
     parameters = [
         TemplateParameterPayload(
             name=param.name,
@@ -282,7 +292,7 @@ def _normalize_paid_feed_content_types(raw_value: object) -> list[str]:
 
 def _build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
     schedule = JobSchedule()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     has_interval = request.interval_seconds is not None
     has_cron = bool(request.cron)
@@ -314,7 +324,7 @@ def _build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
             detail="Provide either start_immediately or scheduled_for, not both",
         )
 
-    scheduled_at: Optional[datetime] = None
+    scheduled_at: datetime | None = None
 
     def _normalize_datetime(value: str) -> datetime:
         try:
@@ -326,8 +336,8 @@ def _build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
             ) from exc
 
         if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
 
     if has_scheduled_for and request.scheduled_for:
         scheduled_at = _normalize_datetime(request.scheduled_for)
@@ -349,7 +359,7 @@ def _build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
         try:
             trigger = cast(Any, CronTrigger).from_crontab(
                 request.cron,
-                timezone=timezone.utc,
+                timezone=UTC,
             )
         except Exception as exc:
             raise HTTPException(

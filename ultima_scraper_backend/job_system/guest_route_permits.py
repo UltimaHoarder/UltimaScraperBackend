@@ -24,8 +24,9 @@ import os
 import random
 import time
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
-from typing import Any, AsyncIterator
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +204,7 @@ class GuestRoutePermits:
         except asyncio.CancelledError:
             self._pending_releases[:0] = releases
             raise
-        except Exception:  # noqa: BLE001 - the leases expire on their own
+        except Exception:
             logger.debug("Could not release guest route permits", exc_info=True)
 
     async def release(self, key: str, token: str) -> None:
@@ -211,13 +212,15 @@ class GuestRoutePermits:
             await self.client.zrem(key, token)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - the lease expires on its own
+        except Exception:
             logger.debug("Could not release guest route permit", exc_info=True)
 
 
 def configure_route_permits(client: Any, proxies: Any, *, enabled: bool = True) -> GuestRoutePermits | None:
     """Install Redis-backed permits for this process's guest requests."""
-    from ultima_scraper_api.managers.session_manager import configure_guest_route_permits
+    from ultima_scraper_api.managers.session_manager import (
+        configure_guest_route_permits,
+    )
 
     from ..usapi_initializer import resolve_proxy_url
     from .guest_sessions import configured_route_capacities

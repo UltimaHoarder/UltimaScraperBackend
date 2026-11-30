@@ -19,7 +19,7 @@ import re
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -27,13 +27,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from platformdirs import user_state_dir
 from pydantic import BaseModel, Field
 from sqlalchemy.engine import make_url
+from ultima_scraper_core import archive_database_url, runtime_env_value
 from ultima_scraper_core.processes import finish_owned
 from ultima_scraper_db_archive import MIGRATION_BUNDLE
 
 from ultima_scraper_backend.config import StagingDirectory
 from ultima_scraper_backend.services.plugin_proxies import guard_proxy_assignment
 from ultima_scraper_backend.services.settings_service import SettingsService
-from ultima_scraper_core import archive_database_url, runtime_env_value
 
 logger = logging.getLogger(__name__)
 
@@ -703,7 +703,7 @@ async def _preview_latest_unapplied_migration(
             "preview_id": preview_id,
             "revision": target,
             "file_path": str(revision_path),
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
             "delete_on_discard": False,
             "review_hash": hashlib.sha256(full_preview.encode()).hexdigest(),
             "review_base": sorted(applied_revisions),
@@ -776,7 +776,7 @@ async def _generate_startup_preview_locked() -> StartupMigrationPreviewResponse:
 
         before_files = _version_files()
         message = (
-            f"startup_autogen_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}"
+            f"startup_autogen_{datetime.now(UTC).strftime('%Y%m%d_%H%M%S')}"
         )
         output.append(f"Autogenerating revision ({message})")
         revision_obj = await asyncio.to_thread(
@@ -850,7 +850,7 @@ async def _generate_startup_preview_locked() -> StartupMigrationPreviewResponse:
             "preview_id": preview_id,
             "revision": revision,
             "file_path": str(revision_path),
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
             "delete_on_discard": True,
         }
     )
@@ -1478,7 +1478,7 @@ async def test_database_connection(
                 success=False,
                 message=f"Database '{db_name}' does not exist and could not be created: {create_exc}",
             )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return DatabaseConnectionResponse(
             success=False,
             message="Connection timed out (10 s).",
@@ -1612,6 +1612,7 @@ async def complete_setup(
     2. Persist the canonical application snapshot.
     3. Merge owned bootstrap keys into the shared environment file.
     """
+    from ultima_scraper_core import update_env
     from ultima_scraper_db_archive.global_db import (
         get_postgres_engine,
         set_postgres_url,
@@ -1621,7 +1622,6 @@ async def complete_setup(
         persist_config_snapshot,
         rollback_config_snapshot,
     )
-    from ultima_scraper_core import update_env
 
     try:
         deployment_backend_id = _deployment_backend_id()
@@ -1699,7 +1699,7 @@ async def complete_setup(
                         )
                     )
                 except Exception as e:
-                    logger.error(f"Failed to process auth for {auth_req.site}: {e}")
+                    logger.exception(f"Failed to process auth for {auth_req.site}")
                     detail = e.detail if isinstance(e, HTTPException) else str(e)
                     auth_errors.append(f"{auth_req.site}: {detail}")
 

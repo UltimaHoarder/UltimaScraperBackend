@@ -12,6 +12,7 @@ import json
 import logging
 import shutil
 import socket
+from datetime import UTC
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -245,6 +246,7 @@ class BackendInstance:
                 "Skipping backend inventory sync for '%s': %s",
                 self.instance_id,
                 exc,
+                exc_info=True,
             )
 
     def _sync_backend_inventory_sync(self) -> None:
@@ -364,12 +366,12 @@ class BackendInstance:
                 except json.JSONDecodeError:
                     logger.warning("Invalid JSON in config event")
                 except Exception as e:
-                    logger.error(f"Error handling config event: {e}")
+                    logger.exception(f"Error handling config event")
 
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error(f"Config subscriber error: {e}")
+            logger.exception(f"Config subscriber error")
 
     def _get_local_settings_scope(self) -> str:
         from ..config import UltimaScraperCollectionConfig
@@ -434,7 +436,7 @@ class BackendInstance:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Failed to reload settings for scope %s: %s", scope, exc)
+            logger.warning("Failed to reload settings for scope %s: %s", scope, exc, exc_info=True)
         finally:
             self._settings_reload_tasks.pop(scope, None)
 
@@ -560,7 +562,7 @@ class BackendInstance:
                 await self.redis.publish(CONFIG_EVENTS_CHANNEL, json.dumps(response))
 
         except Exception as e:
-            logger.error(f"Failed to apply config update: {e}")
+            logger.exception(f"Failed to apply config update")
             # Publish error response
             if self.redis:
                 from ..redis_channels import CONFIG_EVENTS_CHANNEL
@@ -599,7 +601,7 @@ class BackendInstance:
             logger.debug(f"Published config to Redis: {key}")
 
         except Exception as e:
-            logger.error(f"Failed to publish config to Redis: {e}")
+            logger.exception(f"Failed to publish config to Redis")
 
     async def _setup_registry(self) -> None:
         """Set up and register with the backend registry."""
@@ -719,7 +721,7 @@ class BackendInstance:
             except Exception:
                 pass
         except Exception as e:
-            logger.warning(f"Failed to get drive status: {e}")
+            logger.warning(f"Failed to get drive status: {e}", exc_info=True)
 
         return {"drives": drives}
 
@@ -797,7 +799,7 @@ class BackendInstance:
                         break
                     await self._redis_queue.enqueue(job)
                     migrated += 1
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     break
 
             # Enable distributed mode
@@ -809,9 +811,8 @@ class BackendInstance:
             )
 
         except Exception as e:
-            logger.error(
-                f"[{self.instance_id}] Failed to enable distributed mode: {e}",
-                exc_info=True,
+            logger.exception(
+                f"[{self.instance_id}] Failed to enable distributed mode",
             )
             raise
 
@@ -855,9 +856,8 @@ class BackendInstance:
             )
 
         except Exception as e:
-            logger.error(
-                f"[{self.instance_id}] Failed to disable distributed mode: {e}",
-                exc_info=True,
+            logger.exception(
+                f"[{self.instance_id}] Failed to disable distributed mode",
             )
             raise
 
@@ -882,7 +882,7 @@ class BackendInstance:
         last_recovery_at: str | None = None
         if self.redis:
             try:
-                from datetime import datetime, timezone
+                from datetime import datetime
 
                 rc_key = f"ultimascraper:backend:recovery_ts:{self.instance_id}"
                 ts_raw = await self.redis.get(rc_key)
@@ -890,8 +890,8 @@ class BackendInstance:
                     ts_str = str(ts_raw)
                     last_dt = datetime.fromisoformat(ts_str)
                     if last_dt.tzinfo is None:
-                        last_dt = last_dt.replace(tzinfo=timezone.utc)
-                    elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
+                        last_dt = last_dt.replace(tzinfo=UTC)
+                    elapsed = (datetime.now(UTC) - last_dt).total_seconds()
                     remaining = max(0, int(recovery_interval - elapsed))
                     next_recovery_seconds = remaining
                     last_recovery_at = ts_str
@@ -938,7 +938,7 @@ class BackendInstance:
                 await self._registry.unregister()
                 logger.info(f"Backend '{self.instance_id}' unregistered from registry")
             except Exception as e:
-                logger.warning(f"Failed to unregister backend: {e}")
+                logger.warning(f"Failed to unregister backend: {e}", exc_info=True)
             self._registry = None
 
         if self._redis_event_bus:

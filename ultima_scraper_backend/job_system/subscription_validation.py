@@ -15,20 +15,20 @@ Key Concepts:
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Sequence, cast
+from datetime import UTC, datetime
+from typing import Any, cast
 
 from sqlmodel import Session, select
-
 from ultima_scraper_db_archive import SubscriptionModel, UserAuthModel
 
 __all__ = [
     "SubscriptionInfo",
-    "get_subscribed_auths",
-    "validate_subscription",
     "get_effective_auth_for_performer",
+    "get_subscribed_auths",
     "split_tasks_by_auth",
+    "validate_subscription",
 ]
 
 logger = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ type SubscriptionRow = tuple[int, int, int, bool, datetime | None, str | None]
 
 def utcnow() -> datetime:
     """Return current UTC datetime."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 @dataclass

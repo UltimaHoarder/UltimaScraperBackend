@@ -12,7 +12,7 @@ import asyncio
 import fcntl
 import hashlib
 import time
-from contextlib import asynccontextmanager, ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 from platformdirs import user_data_dir

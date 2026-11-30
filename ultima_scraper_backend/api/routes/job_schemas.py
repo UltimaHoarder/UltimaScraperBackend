@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, List
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -142,7 +142,7 @@ class JobResponse(BaseModel):
     task_count: int
     completed_tasks: int = 0
     failed_tasks: int = 0
-    tasks: List[TaskSummary] = []
+    tasks: list[TaskSummary] = []
     task_stats: TaskStats = Field(default_factory=TaskStats)
     error_stats: JobErrorStats = Field(default_factory=JobErrorStats)
     created_by: str | None = None
@@ -403,7 +403,7 @@ class JobDetailResponse(BaseModel):
     result_message: str | None = None
     result_error: str | None = None
     args: dict[str, Any] | None = None
-    tasks: List[TaskDetail] = []
+    tasks: list[TaskDetail] = []
     task_stats: TaskStats = Field(default_factory=TaskStats)
     task_stats_observed_at_ms: int | None = None
     mps_refill_trace: list[MPSRefillTraceEvent] = Field(default_factory=list)
@@ -494,7 +494,7 @@ class JobTemplateCreateBase(BaseModel):
 
 
 class CreateJobTemplateFromTasksRequest(JobTemplateCreateBase):
-    tasks: List[TaskPayload]
+    tasks: list[TaskPayload]
 
 
 class CreateJobTemplateFromJobRequest(JobTemplateCreateBase):
@@ -527,7 +527,7 @@ class InstantiateTemplateRequest(BaseModel):
 class JobListResponse(BaseModel):
     """Job list response."""
 
-    jobs: List[JobResponse]
+    jobs: list[JobResponse]
     total: int
     page: int
     page_size: int

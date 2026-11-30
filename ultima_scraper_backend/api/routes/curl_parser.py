@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, Dict, cast
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -57,7 +57,7 @@ class ParsedCurlData(BaseModel):
     sess: str | None = None
     auth_id: str | None = None
     error: str | None = None
-    raw_headers: Dict[str, str] = {}
+    raw_headers: dict[str, str] = {}
 
 
 def _normalize_import_key(key: str) -> str:
@@ -304,7 +304,7 @@ async def _test_parsed_auth(
                                 f"Failed to update email notifications: {message}",
                             )
                 return True, "Authentication is valid"
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False, "Authentication test timed out"
         except Exception as auth_error:  # pragma: no cover - defensive
             return False, f"Test failed: {auth_error}"
@@ -380,7 +380,7 @@ async def _sync_imported_auth_user(
                 site=site.lower(),
             )
         except Exception as exc:
-            logger.debug("Failed to sync imported auth user through worker: %s", exc)
+            logger.debug("Failed to sync imported auth user through worker: %s", exc, exc_info=True)
             return False
 
     auth_json, api = _build_auth_login_request(site, parsed, proxy_url)
@@ -397,7 +397,7 @@ async def _sync_imported_auth_user(
                 site=site.lower(),
             )
     except Exception as exc:
-        logger.debug("Failed to sync imported auth user for %s: %s", site, exc)
+        logger.debug("Failed to sync imported auth user for %s: %s", site, exc, exc_info=True)
         return False
     finally:
         with suppress(Exception):
@@ -406,7 +406,7 @@ async def _sync_imported_auth_user(
 
 def parse_onlyfans_curl(curl_command: str) -> ParsedCurlData:
     """Parse an OnlyFans cURL command."""
-    headers: Dict[str, str] = {}
+    headers: dict[str, str] = {}
 
     cookie_match = re.search(
         r"-b\s+[\"']([^\"']+)[\"']|--cookie\s+[\"']([^\"']+)[\"']",
@@ -505,7 +505,7 @@ _LOCAL_LOGIN_SITES = ("fansly", "privacy", "darkfans")
 
 def parse_fansly_curl(curl_command: str) -> ParsedCurlData:
     """Parse a Fansly cURL command."""
-    headers: Dict[str, str] = {}
+    headers: dict[str, str] = {}
 
     cookie_match = re.search(
         r"-b\s+[\"']([^\"']+)[\"']|--cookie\s+[\"']([^\"']+)[\"']",

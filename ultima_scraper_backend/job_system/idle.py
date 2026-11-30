@@ -10,7 +10,6 @@ import time
 from uuid import uuid4
 
 from sqlalchemy.engine import make_url
-
 from ultima_scraper_core import archive_database_url
 
 logger = logging.getLogger(__name__)

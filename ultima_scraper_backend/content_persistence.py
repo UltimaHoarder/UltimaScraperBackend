@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Mapping
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Optional, cast
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlmodel import Session, select
 from ultima_scraper_api import content_types
@@ -319,14 +319,14 @@ class ContentPersistenceMixin:
         if isinstance(value, datetime):
             # Ensure timezone-aware
             if value.tzinfo is None:
-                return value.replace(tzinfo=timezone.utc)
+                return value.replace(tzinfo=UTC)
             return value
         if isinstance(value, str):
             try:
                 # Parse ISO format strings
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone.utc)
+                    parsed = parsed.replace(tzinfo=UTC)
                 return parsed
             except (ValueError, AttributeError):
                 return None
@@ -445,7 +445,7 @@ class ContentPersistenceMixin:
         return incoming_paid
 
     @staticmethod
-    def _get_content_text(content: content_types) -> Optional[str]:
+    def _get_content_text(content: content_types) -> str | None:
         """Extract text from content, trying both 'text' and 'rawText' attributes.
 
         Args:
@@ -632,6 +632,7 @@ class ContentPersistenceMixin:
                     content_type,
                     content_id,
                     exc,
+                    exc_info=True,
                 )
                 return 0
 
@@ -657,12 +658,12 @@ class ContentPersistenceMixin:
         self,
         content: content_types,
         user_id: int,
-        db_path: Optional[str] = None,
+        db_path: str | None = None,
         *,
         site: str = "onlyfans",
-        auth_user_id: Optional[int] = None,
+        auth_user_id: int | None = None,
         record_bought_content: bool = False,
-        db_session: Optional[Session] = None,
+        db_session: Session | None = None,
     ) -> BackendResult:
         """Save content (post, message, etc.) to the PostgreSQL database with deduplication.
 
@@ -1188,5 +1189,5 @@ class ContentPersistenceMixin:
             return result
 
         except Exception as exc:
-            logger.exception("Failed to save content: %s", exc)
+            logger.exception("Failed to save content")
             return BackendResult(False, f"Failed to save content: {exc}")

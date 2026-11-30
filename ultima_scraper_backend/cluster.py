@@ -14,7 +14,7 @@ import json
 import logging
 import socket
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -178,7 +178,7 @@ async def publish_presence(redis: Any, backend_id_value: str, ttl: int) -> None:
         "api_url": public_api_url(),
         "tls_fingerprint": tls_fingerprint(),
         "version": runtime_version(),
-        "last_seen": datetime.now(timezone.utc).isoformat(),
+        "last_seen": datetime.now(UTC).isoformat(),
     }
     await redis.set(f"{PRESENCE_KEY_PREFIX}{backend_id_value}", json.dumps(payload), ex=ttl)
 

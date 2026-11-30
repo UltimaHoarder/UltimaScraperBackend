@@ -12,7 +12,13 @@ from platformdirs import user_data_dir
 from pydantic import BaseModel, Field
 
 from ...config import UltimaScraperCollectionConfig
-from ...services.server_restore_workspace import Store, category, digest, performer_rows, save
+from ...services.server_restore_workspace import (
+    Store,
+    category,
+    digest,
+    performer_rows,
+    save,
+)
 from ..dependencies import get_config
 
 router = APIRouter(prefix="/server-restore", tags=["server-restore"])

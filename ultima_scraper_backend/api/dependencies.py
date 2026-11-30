@@ -9,16 +9,11 @@ Provides singleton access to:
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
-
 
 from ..config import ExecutionMode, ProcessRole, UltimaScraperCollectionConfig
 from ..manager import BackendManager
 from ..models.backend import BackendInstance
 from ..redis.client import RedisManager
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +68,8 @@ async def get_backend_instance() -> BackendInstance:
                 print("[DEPS] Redis connected")
             except Exception as e:
                 logger.warning(
-                    "Redis connection failed (running in local mode): %s", str(e)
+                    "Redis connection failed (running in local mode): %s", str(e),
+                    exc_info=True,
                 )
                 print(f"[DEPS ERROR] Redis connection failed: {e}")
                 redis = None
@@ -152,13 +148,13 @@ async def shutdown_backend() -> None:
         try:
             await _backend_manager.close_live_sessions()
         except Exception as exc:
-            logger.warning("Failed to close backend live sessions: %s", exc)
+            logger.warning("Failed to close backend live sessions: %s", exc, exc_info=True)
 
         try:
             if _backend_manager.multi_site_db_manager:
                 _backend_manager.multi_site_db_manager.disconnect_all()
         except Exception as exc:
-            logger.warning("Failed to disconnect backend manager DB pools: %s", exc)
+            logger.warning("Failed to disconnect backend manager DB pools: %s", exc, exc_info=True)
 
         _backend_manager = None
 
@@ -167,4 +163,4 @@ async def shutdown_backend() -> None:
 
         MultiSiteDatabaseManager().disconnect_all()
     except Exception as exc:
-        logger.warning("Failed to disconnect shared DB pools on shutdown: %s", exc)
+        logger.warning("Failed to disconnect shared DB pools on shutdown: %s", exc, exc_info=True)

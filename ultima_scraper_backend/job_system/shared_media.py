@@ -103,7 +103,7 @@ def _has_content(path: Path) -> int:
         stat = path.stat()
     except OSError:
         return 0
-    return stat.st_size if stat.st_size > 0 else 0
+    return max(0, stat.st_size)
 
 
 def place_existing_copy(source: Path, dest: Path) -> tuple[str, int] | None:

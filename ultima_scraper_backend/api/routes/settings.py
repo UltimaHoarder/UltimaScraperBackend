@@ -28,12 +28,16 @@ from ultima_scraper_backend.config import (
     DownloadPathSetup,
     GlobalXPathSetup,
     JobExecutionSettings,
-    Network as NetworkConfig,
-    Redis as RedisConfig,
     SecuritySettings,
     UltimaScraperCollectionConfig,
     WorkerPool,
     decrypt_config_secrets,
+)
+from ultima_scraper_backend.config import (
+    Network as NetworkConfig,
+)
+from ultima_scraper_backend.config import (
+    Redis as RedisConfig,
 )
 from ultima_scraper_backend.config_settings_sync import (
     ConfigVersionConflict,
@@ -642,7 +646,7 @@ async def update_settings(
                     latest_payload = json.loads(latest_row.value)
                     decrypt_config_secrets(latest_payload)
                     latest_config = UltimaScraperCollectionConfig(**latest_payload)
-                    setattr(latest_config, "_settings_backend", latest_row.backend)
+                    latest_config._settings_backend = latest_row.backend
                     current_state = _config_to_response(latest_config).model_dump(
                         mode="json"
                     )
@@ -822,7 +826,7 @@ async def test_redis_connection(request: TestRedisRequest) -> TestRedisResponse:
         finally:
             await client.aclose()
 
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return TestRedisResponse(
             success=False,
             message="Connection timeout (5s)",
@@ -891,9 +895,7 @@ def _serialize_db_setting(row: object, include_secrets: bool) -> DBSettingRecord
     if not isinstance(setting, SettingsModel):
         raise TypeError("Expected SettingsModel")
     value = setting.value
-    if setting.key == "config" or setting.key.startswith(("db.", "redis.")) or setting.key == "network.config":
-        value = SECRET_MASK
-    elif setting.is_secret and not include_secrets:
+    if setting.key == "config" or setting.key.startswith(("db.", "redis.")) or setting.key == "network.config" or setting.is_secret and not include_secrets:
         value = SECRET_MASK
     elif setting.is_secret and include_secrets:
         value = decrypt_secret_value(setting.value) or ""
@@ -1464,7 +1466,6 @@ class SyncAllResponse(BaseModel):
 def _load_backend_config(
     backend_id: str,
 ) -> tuple[UltimaScraperCollectionConfig | None, Any | None, Any | None]:
-    from ultima_scraper_core import archive_database_url
     from ultima_scraper_db_archive.global_db import (
         BackendInventoryModel,
         SettingsModel,
@@ -1749,7 +1750,7 @@ async def update_remote_settings(
                     target_backend_id=backend_id,
                 )
             except Exception as exc:
-                logger.warning("Could not publish settings_updated event: %s", exc)
+                logger.warning("Could not publish settings_updated event: %s", exc, exc_info=True)
 
             if update.worker_pool is not None:
                 try:
@@ -1763,7 +1764,7 @@ async def update_remote_settings(
                         target_backend_id=backend_id,
                     )
                 except Exception as exc:
-                    logger.warning("Could not publish worker pool events: %s", exc)
+                    logger.warning("Could not publish worker pool events: %s", exc, exc_info=True)
 
             updates = update.model_dump(
                 mode="json",
@@ -1784,7 +1785,7 @@ async def update_remote_settings(
                         CONFIG_EVENTS_CHANNEL, json.dumps(req_event)
                     )
                 except Exception as exc:
-                    logger.warning("Could not publish config_update_request event: %s", exc)
+                    logger.warning("Could not publish config_update_request event: %s", exc, exc_info=True)
 
         return RemoteUpdateResponse(
             backend_id=backend_id,
@@ -1834,7 +1835,7 @@ async def sync_settings_to_all(
         await update_settings(local_update, backend)
         local_updated = True
     except Exception as e:
-        logger.error(f"Failed to update local settings: {e}")
+        logger.exception(f"Failed to update local settings")
         local_updated = False
 
     backends_updated: list[str] = []

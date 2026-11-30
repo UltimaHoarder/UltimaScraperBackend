@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
 
@@ -190,8 +190,8 @@ async def plan_bulk_profiles(
         ):
             continue
 
-        checked_at = datetime.now(timezone.utc)
-        updated_at = datetime.now(timezone.utc)
+        checked_at = datetime.now(UTC)
+        updated_at = datetime.now(UTC)
         if existing is None:
             plan.users_new.append({
                 "id": user_id,

@@ -6,8 +6,9 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime, timezone
-from typing import Any, Optional, Sequence, cast
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any, cast
 
 from ultima_scraper_backend.ultima_control.backend_registry import (
     BackendInfo,
@@ -63,7 +64,7 @@ class BackendRouter:
         self.task_owner_ttl = task_owner_ttl
 
     async def enqueue(
-        self, envelope: JobDispatchEnvelope, backend_id: Optional[str] = None
+        self, envelope: JobDispatchEnvelope, backend_id: str | None = None
     ) -> str:
         """Select an appropriate backend and enqueue the job bundle."""
 
@@ -110,7 +111,7 @@ class BackendRouter:
                 "total_tasks": envelope.job.total_tasks,
                 "completed_tasks": envelope.job.completed_tasks,
                 "failed_tasks": envelope.job.failed_tasks,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             }
         )
         return backend_id
@@ -172,7 +173,7 @@ class BackendRouter:
         *,
         timeout: int = 5,
         claimant_id: str = "legacy-single-claimant",
-    ) -> Optional[tuple[str, str]]:
+    ) -> tuple[str, str] | None:
         """Reserve the highest-priority ready task without removing its route."""
 
         deadline = time.monotonic() + max(0, timeout)
@@ -415,7 +416,7 @@ return claimed
         job: Job,
         success: bool,
         message: str = "",
-        metadata: Optional[dict[str, Any]] = None,
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         """Record completion and emit an event for UI consumers."""
 
@@ -441,7 +442,7 @@ return claimed
                        "message": message, "status": job.state.value,
                        "mps_task_manifest": manifest, "total_tasks": job.total_tasks,
                        "completed_tasks": job.completed_tasks, "failed_tasks": job.failed_tasks,
-                       "timestamp": datetime.now(timezone.utc).isoformat()}
+                       "timestamp": datetime.now(UTC).isoformat()}
             if metadata:
                 payload["metadata"] = metadata
             from ..redis_channels import JOB_EVENTS_CHANNEL
@@ -473,7 +474,7 @@ return tostring(score)
             "total_tasks": job.total_tasks,
             "completed_tasks": job.completed_tasks,
             "failed_tasks": job.failed_tasks,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
         }
         if metadata:
             event_payload["metadata"] = metadata
@@ -485,7 +486,7 @@ return tostring(score)
         self,
         *,
         capabilities: Sequence[str],
-        ip_lock_key: Optional[str],
+        ip_lock_key: str | None,
     ) -> str:
         """Choose the best backend for a job given constraints."""
 
@@ -596,7 +597,7 @@ return tostring(score)
             "backend_id": backend_id,
             "capabilities": list(capabilities),
             "load": float(load_score),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         }
         await self.redis.set(
             f"{self.BACKEND_CAPABILITIES_PREFIX}{backend_id}",
@@ -605,7 +606,7 @@ return tostring(score)
         )
 
     async def _record_task_owners(self, job: Job, backend_id: str) -> None:
-        timestamp = datetime.now(timezone.utc).isoformat()
+        timestamp = datetime.now(UTC).isoformat()
         client = self._client()
         batch_size = 1000
         for offset in range(0, len(job.tasks), batch_size):
@@ -628,7 +629,7 @@ return tostring(score)
     async def _finalize_task_owners(
         self, job: Job, backend_id: str, success: bool
     ) -> None:
-        completed_at = datetime.now(timezone.utc).isoformat()
+        completed_at = datetime.now(UTC).isoformat()
         status = "completed" if success else "failed"
         for task in job.tasks:
             key = f"{self.TASK_OWNER_PREFIX}{task.task_id}"

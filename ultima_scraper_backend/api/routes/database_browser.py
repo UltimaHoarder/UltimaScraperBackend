@@ -5,34 +5,29 @@ Provides endpoints for browsing users and content in the database.
 
 from __future__ import annotations
 
-from ultima_scraper_backend.services import favourites_service
-from ultima_scraper_backend.services.content_previews import media_preview
-
 import asyncio
 import logging
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, List, Protocol, TypeAlias, cast
+from typing import Any, Protocol, TypeAlias, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, or_
+from sqlalchemy import and_, case, literal, or_, union_all
 from sqlalchemy import func as sa_func
-from sqlalchemy import literal, union_all
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
-
 from ultima_scraper_db_archive import (
     BoughtContentModel,
     ContentMediaAssoModel,
+    ContentMentionModel,
     FilePathModel,
     HistoUserInfoModel,
     LinkedPostModel,
-    ContentMentionModel,
     MassMessageModel,
     MediaModel,
     MessageModel,
@@ -44,6 +39,9 @@ from ultima_scraper_db_archive import (
     UserModel,
     UserProfileMediaModel,
 )
+
+from ultima_scraper_backend.services import favourites_service
+from ultima_scraper_backend.services.content_previews import media_preview
 
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.threads import run_database_call
@@ -78,15 +76,15 @@ class ContentMentionBackfillResponse(BaseModel):
     handles_resolved: int = 0
     text_mentions_inserted: int = 0
     duration_seconds: float | None = None
-    oversized_profile_links: list["OversizedProfileLink"] = []
-    ambiguous_profile_links: list["AmbiguousProfileLink"] = []
+    oversized_profile_links: list[OversizedProfileLink] = []
+    ambiguous_profile_links: list[AmbiguousProfileLink] = []
     details_total: int = 0
     same_platform_total: int = 0
     cross_platform_total: int = 0
     excluded_total: int = 0
     details_page: int = 1
     details_page_size: int = 100
-    details: list["ContentMentionBackfillDetail"] = []
+    details: list[ContentMentionBackfillDetail] = []
     error: str | None = None
 
 
@@ -96,8 +94,8 @@ class ContentMentionBackfillDetail(BaseModel):
     mention_kind: str
     mentioned_user_id: int | None = None
     occurrence_count: int
-    taggers: list["ContentMentionTagger"] = []
-    occurrences: list["ContentMentionOccurrence"] = []
+    taggers: list[ContentMentionTagger] = []
+    occurrences: list[ContentMentionOccurrence] = []
 
 
 class ContentMentionTagger(BaseModel):
@@ -588,7 +586,7 @@ class UserBrowserResponse(BaseModel):
     """Response for user browser."""
 
     success: bool
-    users: List[UserBrowserItem] = []
+    users: list[UserBrowserItem] = []
     total: int = 0
     page: int = 1
     page_size: int = 50
@@ -611,7 +609,7 @@ class ContentBrowserResponse(BaseModel):
     """Response for content browser."""
 
     success: bool
-    content: List[ContentItem] = []
+    content: list[ContentItem] = []
     total: int = 0
     page: int = 1
     page_size: int = 50
@@ -637,7 +635,7 @@ class MediaBrowserResponse(BaseModel):
     """Response for media browser."""
 
     success: bool
-    media: List[MediaItem] = []
+    media: list[MediaItem] = []
     total: int = 0
     page: int = 1
     page_size: int = 50
@@ -791,12 +789,12 @@ class DatabaseStats(BaseModel):
     linked_user_count: int = 0
 
 
-@router.get("/stats", response_model=List[DatabaseStats])
-def get_database_stats() -> List[DatabaseStats]:
+@router.get("/stats", response_model=list[DatabaseStats])
+def get_database_stats() -> list[DatabaseStats]:
     """Get database statistics for all sites."""
     try:
         db_manager = MultiSiteDatabaseManager()
-        stats: List[DatabaseStats] = []
+        stats: list[DatabaseStats] = []
 
         for site_name in ENABLED_SITE_KEYS:
             site_db = db_manager.get_or_create_manager(site_name)
@@ -1320,7 +1318,7 @@ def browse_users(
     """Browse users in the database."""
     try:
         db_manager = MultiSiteDatabaseManager()
-        all_users: List[UserBrowserItem] = []
+        all_users: list[UserBrowserItem] = []
 
         site_str = str(site).lower() if site and isinstance(site, str) else None
         sites_to_query = [site_str] if site_str else list(ENABLED_SITE_KEYS)
@@ -1601,7 +1599,7 @@ def browse_user_content(
             else _CONTENT_MODELS
         )
 
-        content_items: List[ContentItem] = []
+        content_items: list[ContentItem] = []
         total = 0
         sql_offset = (page_int - 1) * page_size_int
 
@@ -2251,14 +2249,14 @@ def browse_all_content(
             if created is None:
                 created_ts = float("-inf")
             elif created.tzinfo is None:
-                created_ts = created.replace(tzinfo=timezone.utc).timestamp()
+                created_ts = created.replace(tzinfo=UTC).timestamp()
             else:
                 created_ts = created.timestamp()
             expires = item.expires_at
             if expires is None:
                 expires_ts = float("-inf")
             elif expires.tzinfo is None:
-                expires_ts = expires.replace(tzinfo=timezone.utc).timestamp()
+                expires_ts = expires.replace(tzinfo=UTC).timestamp()
             else:
                 expires_ts = expires.timestamp()
             media_count_val = float(item.media_count)
@@ -2531,7 +2529,7 @@ def browse_media(
         from sqlmodel import func
 
         db_manager = MultiSiteDatabaseManager()
-        all_media: List[MediaItem] = []
+        all_media: list[MediaItem] = []
         total = 0
 
         def _filename_from_url(url: str | None) -> str | None:

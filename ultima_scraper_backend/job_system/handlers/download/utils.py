@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlparse
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 def utcnow() -> datetime:
     """Return current UTC datetime."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def ensure_config(context: TaskRunContext) -> UltimaScraperCollectionConfig:
@@ -234,7 +234,7 @@ def detect_media_type(filename: str, content: bytes | None = None) -> str:
     return "other"
 
 
-def parse_created_at(value: str | int | float | None) -> datetime:
+def parse_created_at(value: str | float | None) -> datetime:
     """Parse created_at value from various formats.
 
     Args:
@@ -247,10 +247,10 @@ def parse_created_at(value: str | int | float | None) -> datetime:
         try:
             return datetime.fromisoformat(value)
         except ValueError:
-            return datetime.now(timezone.utc)
+            return datetime.now(UTC)
     if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(value, tz=timezone.utc)
-    return datetime.now(timezone.utc)
+        return datetime.fromtimestamp(value, tz=UTC)
+    return datetime.now(UTC)
 
 
 def is_url(value: str) -> bool:

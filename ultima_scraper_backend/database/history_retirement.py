@@ -20,7 +20,6 @@ import time
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-
 from ultima_scraper_core import runtime_env_value
 
 from .history_compaction import retention_days

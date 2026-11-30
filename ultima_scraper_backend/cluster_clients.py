@@ -21,7 +21,7 @@ import secrets
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
@@ -113,7 +113,7 @@ def create_invite(created_by: str, hours: int = DEFAULT_INVITE_HOURS) -> tuple[s
     """A new one-time code, and when it expires."""
     hours = max(1, min(int(hours), MAX_INVITE_HOURS))
     code = f"{INVITE_CODE_PREFIX}{secrets.token_urlsafe(18)}"
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=hours)
+    expires_at = datetime.now(UTC) + timedelta(hours=hours)
     with _session() as session:
         session.execute(
             text(

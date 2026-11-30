@@ -5,9 +5,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from ..sites import SUPPORTED_SITE_KEYS, site_title
 from .models import Task, TaskResult, TaskState
 from .mps_tasks import _build_mps_task_batch
-from ..sites import SUPPORTED_SITE_KEYS, site_title
 
 _PROFILE_SITES = {key: site_title(key) for key in SUPPORTED_SITE_KEYS}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+
 from ..redis_channels import KEY_PREFIX
 
 RESULT_INDEX = f"{KEY_PREFIX}:database:write:results:index"

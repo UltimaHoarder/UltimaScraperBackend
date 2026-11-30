@@ -13,7 +13,7 @@ from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from itertools import groupby
 from typing import Any
@@ -695,7 +695,7 @@ class MPSManifestStore:
         Called by the database writer with a session scoped to the chosen site.
         The same archive database owns its management and site schemas.
         """
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
 
         def cutoff(key: str) -> datetime | None:
             hours = selection.get(key)
@@ -965,7 +965,7 @@ class MPSManifestStore:
 
     @staticmethod
     def _retire_retry_source(session: Any, source: Any, plan: Any) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         source.status = "cancelled"
         source.updated_at = now
         session.execute(
@@ -984,6 +984,7 @@ class MPSManifestStore:
     ) -> dict[str, Any]:
         """Commit one frozen graph page; a stale command never repeats a page."""
         from types import SimpleNamespace
+
         from .mps_retry import copy_graph_page
 
         session = db_session
@@ -1026,7 +1027,7 @@ class MPSManifestStore:
                 args["task_types"] = list(state["type_counts"])
                 history.args_json = json.dumps(args)
         plan.selection_json = json.dumps(selection)
-        plan.updated_at = datetime.now(timezone.utc)
+        plan.updated_at = datetime.now(UTC)
         session.flush()
         return self._snapshot(plan)
 
@@ -1099,8 +1100,8 @@ class MPSManifestStore:
                     return self._snapshot(plan)
                 due = datetime.fromisoformat(when)
                 if due.tzinfo is None:
-                    due = due.replace(tzinfo=timezone.utc)
-                if due > datetime.now(timezone.utc):
+                    due = due.replace(tzinfo=UTC)
+                if due > datetime.now(UTC):
                     return self._snapshot(plan)
                 metadata["mps_schedule_pending"] = False
             else:
@@ -1123,7 +1124,7 @@ class MPSManifestStore:
 
             validate_durable_configuration(job_id, config)
             plan.job_config_json = json.dumps(config)
-            plan.updated_at = datetime.now(timezone.utc)
+            plan.updated_at = datetime.now(UTC)
             if history_changes:
                 # Merge at the row update, preserving concurrent status/history
                 # fields instead of writing a stale copy of the whole document.
@@ -1658,7 +1659,7 @@ class MPSManifestStore:
         plan.cursor = end
         plan.completed += sum(row["status"] == "completed" for row in rows)
         plan.failed += sum(row["status"] == "failed" for row in rows)
-        plan.updated_at = datetime.now(timezone.utc)
+        plan.updated_at = datetime.now(UTC)
         config = json.loads(plan.job_config_json)
         if runtime is not None:
             # Preserve compact execution metadata in the same transaction
@@ -1741,7 +1742,7 @@ class MPSManifestStore:
                     MPSPlanModel.job_id == job_id,
                     MPSPlanModel.status.in_(["ready", "preparing"]),
                 )
-                .values(status=status, updated_at=datetime.now(timezone.utc))
+                .values(status=status, updated_at=datetime.now(UTC))
             )
             session.execute(text(
                 "DELETE FROM management.mps_retry_tasks WHERE job_id=:job_id"

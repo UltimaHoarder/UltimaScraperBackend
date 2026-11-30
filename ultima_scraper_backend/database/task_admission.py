@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterable
 from contextlib import closing, nullcontext
-from datetime import datetime, timezone
-from typing import Any, Callable, Iterable
+from datetime import UTC, datetime
+from typing import Any
 from uuid import uuid4
 
 from ultima_scraper_db_archive.global_db import CentralJobModel, MPSPlanModel
 
-from .mps_manifest import MPSManifestStore
-from .write_queue import DatabaseWriteClient, _positive_int_env
 from ..job_system.models import Task
 from ..job_system.storage import TaskPayloadBudgetExceeded
+from .mps_manifest import MPSManifestStore
+from .write_queue import DatabaseWriteClient, _positive_int_env
 
 
 def prepare_task_plan(
@@ -29,6 +30,7 @@ def prepare_task_plan(
     Its assignment commits with the definitions, before recovery can see them.
     """
     from ultima_scraper_db_archive.global_db import global_session
+
     from ..job_system.resources import task_insert_max_bytes
     from ..job_system.runtime_admission import validate_durable_configuration
     from ..job_system.storage import JobStorage
@@ -47,7 +49,7 @@ def prepare_task_plan(
             config["metadata"]["dispatch_backend_id"] = select_backend(config)
             validate_durable_configuration(submission["job_id"], config)
             session.get(MPSPlanModel, submission["job_id"]).job_config_json = json.dumps(config)
-            from ..job_system.ledger import owns, revise, ExecutionLedger
+            from ..job_system.ledger import ExecutionLedger, owns, revise
             if owns(config):
                 ledger = ExecutionLedger()
                 run = ledger._locked_run(session, submission["job_id"])
@@ -208,7 +210,7 @@ def create_task_plan(
         session.get(MPSPlanModel, job_id).job_config_json = json.dumps(config)
     # The manifest owns active configuration; the central row is a job summary.
     row = session.get(CentralJobModel, job_id)
-    row.last_event_at = datetime.now(timezone.utc)
+    row.last_event_at = datetime.now(UTC)
     from ..job_system.ledger import admit
 
     return admit(session, plan)["job_config"]

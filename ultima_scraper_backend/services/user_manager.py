@@ -4,17 +4,16 @@ from pathlib import Path
 
 from ultima_scraper_api.helpers.identifier_helper import resolve_site_name
 
+from ultima_scraper_backend.config import UltimaScraperCollectionConfig
 from ultima_scraper_backend.job_system.path_formatter import (
     FormatAttributes,
     PathFormatter,
 )
-
-from ultima_scraper_backend.config import UltimaScraperCollectionConfig
 from ultima_scraper_backend.storage_manager import (
     StorageManager,
 )
 
-__all__ = ["UserManager", "Sites", "UserItem", "UserStorage"]
+__all__ = ["Sites", "UserItem", "UserManager", "UserStorage"]
 
 
 class UserManager:
@@ -25,7 +24,7 @@ class UserManager:
 
     def add_user(
         self, user_id: int, usernames: list[str], site_name: str
-    ) -> "UserItem":
+    ) -> UserItem:
         site_dict = getattr(self.sites, site_name.lower(), None)
         if site_dict is None:
             raise ValueError(f"Unsupported site name: {site_name}")
@@ -36,7 +35,7 @@ class UserManager:
         site_dict[user_id] = user_item
         return user_item
 
-    def find_user(self, user_id: int, site_name: str) -> "UserItem | None":
+    def find_user(self, user_id: int, site_name: str) -> UserItem | None:
         site_dict = getattr(self.sites, site_name.lower(), None)
         if site_dict is None:
             return None

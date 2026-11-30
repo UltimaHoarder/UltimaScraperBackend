@@ -11,10 +11,11 @@ import os
 import re
 import time
 from collections import OrderedDict
+from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, AsyncGenerator, Iterable, cast
+from typing import Annotated, Any, cast
 from urllib.parse import urlparse
 
 import aiohttp
@@ -214,7 +215,7 @@ async def _get_cached_associated_content(
             "Ignoring invalid associated-content cache entry %s: %s", cache_key, exc
         )
     except Exception as exc:
-        logger.debug("Associated-content cache read failed: %s", exc)
+        logger.debug("Associated-content cache read failed: %s", exc, exc_info=True)
     return None
 
 
@@ -234,7 +235,7 @@ async def _cache_associated_content(
             ex=_ASSOCIATED_CONTENT_CACHE_TTL_SECONDS,
         )
     except Exception as exc:
-        logger.debug("Associated-content cache write failed: %s", exc)
+        logger.debug("Associated-content cache write failed: %s", exc, exc_info=True)
 
 
 def _serialize_media(media: MediaModel) -> MediaResponse:
@@ -1095,14 +1096,13 @@ async def _remote_thumbnail_source_is_reachable(
             timeout=timeout,
             connector=connector,
             trust_env=False,
-        ) as client:
-            async with client.head(
-                candidate.url,
-                headers=headers,
-                proxy=request_proxy,
-                allow_redirects=True,
-            ) as response:
-                return 200 <= response.status < 400
+        ) as client, client.head(
+            candidate.url,
+            headers=headers,
+            proxy=request_proxy,
+            allow_redirects=True,
+        ) as response:
+            return 200 <= response.status < 400
 
     try:
         return await asyncio.wait_for(
@@ -1241,7 +1241,7 @@ async def stream_local_media(
 # Thumbnail – serves (or generates on the fly) a thumbnail for a media item
 # ---------------------------------------------------------------------------
 
-from ...helpers.thumbnails import (  # noqa: E402
+from ...helpers.thumbnails import (
     get_or_create_remote_thumbnail,
     get_or_create_thumbnail,
     get_remote_thumbnail_path,
@@ -1711,7 +1711,7 @@ async def proxy_stream_url(
 
     cache_threshold = _proxy_cache.max_entry_bytes
 
-    async def _stream_remote() -> AsyncGenerator[bytes, None]:
+    async def _stream_remote() -> AsyncGenerator[bytes]:
         try:
             chunks: list[bytes] | None = []
             total_bytes = 0
@@ -1906,7 +1906,7 @@ def _rewrite_dash_manifest(manifest_xml: str, segment_base: str) -> str:
     keeps path-traversal impossible (see ``_DRM_SEGMENT_FILENAME_RE``).
     """
 
-    def _replace(match: "re.Match[str]") -> str:
+    def _replace(match: re.Match[str]) -> str:
         original = match.group(1).strip()
         # Only rewrite already-basename relative URLs. Anything with a slash or
         # a URL scheme is left alone so the proxy never fetches an unexpected
@@ -1954,7 +1954,7 @@ async def _fetch_via_auth(
             auth_session.request(url, **kwargs),
             timeout=_env_float("USR_OUTBOUND_TIMEOUT_SECONDS", 120.0),
         )
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise HTTPException(
             status_code=504, detail="Upstream DRM request timed out"
         ) from exc
@@ -2054,7 +2054,7 @@ async def proxy_drm_segment(
             ),
             timeout=_env_float("USR_OUTBOUND_TIMEOUT_SECONDS", 120.0),
         )
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise HTTPException(
             status_code=504, detail="Upstream segment timed out"
         ) from exc
@@ -2088,7 +2088,7 @@ async def proxy_drm_segment(
             status_code=502, detail="Upstream response is not streamable"
         )
 
-    async def _iter() -> AsyncGenerator[bytes, None]:
+    async def _iter() -> AsyncGenerator[bytes]:
         async for chunk in cast(Any, iter_chunked)(65536):
             yield bytes(chunk)
 

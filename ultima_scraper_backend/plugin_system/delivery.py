@@ -31,18 +31,18 @@ class DeliveryAttempt:
     """Record of a single delivery attempt."""
 
     __slots__ = (
+        "attempted_at",
         "delivery_id",
-        "plugin_id",
-        "target_name",
-        "event_id",
+        "error",
         "event_family",
+        "event_id",
         "event_type",
+        "next_retry_at",
+        "plugin_id",
+        "retry_count",
         "status",
         "status_code",
-        "error",
-        "attempted_at",
-        "retry_count",
-        "next_retry_at",
+        "target_name",
     )
 
     def __init__(
@@ -137,13 +137,13 @@ class EndpointDeliveryStatus:
     """Per-endpoint delivery metrics for operator visibility."""
 
     __slots__ = (
-        "plugin_id",
-        "target_name",
-        "last_error",
         "consecutive_failures",
-        "next_retry_at",
+        "last_error",
         "last_success_at",
+        "next_retry_at",
+        "plugin_id",
         "recent_history",
+        "target_name",
     )
 
     def __init__(self, plugin_id: str, target_name: str) -> None:

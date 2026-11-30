@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..job_system.models import Job
@@ -33,7 +33,7 @@ class JobQueue(ABC):
         ...
 
     @abstractmethod
-    async def dequeue(self, timeout: int = 5) -> Optional[Job]:
+    async def dequeue(self, timeout: int = 5) -> Job | None:
         """Remove and return a job from the queue.
         
         Args:
@@ -80,13 +80,13 @@ class InMemoryQueue(JobQueue):
         await self._queue.put(job)
         logger.debug(f"Enqueued job {job.job_id} to memory queue")
 
-    async def dequeue(self, timeout: int = 5) -> Optional[Job]:
+    async def dequeue(self, timeout: int = 5) -> Job | None:
         """Get next job from memory queue."""
         try:
             job = await asyncio.wait_for(self._queue.get(), timeout=timeout)
             logger.debug(f"Dequeued job {job.job_id} from memory queue")
             return job
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return None
 
     async def size(self) -> int:
@@ -130,7 +130,7 @@ class RedisQueue(JobQueue):
         await self.redis.lpush(self.queue_key, job_json)
         logger.debug(f"Enqueued job {job.job_id} to Redis queue")
 
-    async def dequeue(self, timeout: int = 5) -> Optional[Job]:
+    async def dequeue(self, timeout: int = 5) -> Job | None:
         """Get next job from Redis queue."""
         from ..job_system.models import Job as JobModel
         

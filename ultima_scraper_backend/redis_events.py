@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .redis_channels import HOOKS_CHANNEL
 
@@ -23,7 +23,7 @@ def _get_client(redis_manager: object) -> object | None:
 
 def _ensure_timestamp(event: dict[str, JsonValue]) -> None:
     if "timestamp" not in event:
-        event["timestamp"] = datetime.now(timezone.utc).isoformat()
+        event["timestamp"] = datetime.now(UTC).isoformat()
 
 
 async def publish_ws_event(
@@ -47,4 +47,4 @@ async def publish_ws_event(
         if asyncio.iscoroutine(result):
             await result
     except Exception as exc:
-        logger.debug("Failed to publish websocket event: %s", exc)
+        logger.debug("Failed to publish websocket event: %s", exc, exc_info=True)

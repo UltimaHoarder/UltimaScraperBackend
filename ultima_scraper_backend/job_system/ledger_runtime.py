@@ -11,9 +11,9 @@ from datetime import UTC, datetime
 
 from sqlalchemy.exc import OperationalError
 
-from ..database.threads import run_database_call
 from .. import peer_tokens
 from ..cluster import get_cluster_id
+from ..database.threads import run_database_call
 from ..offload.client import find_owners
 from .host_capacity import DOWNLOAD_CAPABILITY, DownloadAdmission
 
@@ -981,7 +981,6 @@ async def service(backend):
     from anyio import from_thread
 
     from ..redis_channels import HOOKS_CHANNEL
-
     from .idle import IdleDelay, SchedulingLease, listen_for_wakeups
 
     ledger = ExecutionLedger()

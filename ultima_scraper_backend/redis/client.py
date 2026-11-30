@@ -10,8 +10,9 @@ import asyncio
 import logging
 import os
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, AsyncIterator, Optional, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from redis.exceptions import (
     BusyLoadingError,
@@ -72,11 +73,11 @@ class RedisManager(BaseRedisManager):
 
     def __init__(
         self,
-        config: Optional[RedisConfig] = None,
-        host: Optional[str] = None,
-        port: Optional[int] = None,
-        db: Optional[int] = None,
-        password: Optional[str] = None,
+        config: RedisConfig | None = None,
+        host: str | None = None,
+        port: int | None = None,
+        db: int | None = None,
+        password: str | None = None,
         max_retries: int = 3,
         retry_delay: float = 1.0,
         socket_timeout: float = 30.0,
@@ -264,8 +265,8 @@ class RedisManager(BaseRedisManager):
         self,
         key: str,
         value: Any,
-        ex: Optional[int] = None,
-        px: Optional[int] = None,
+        ex: int | None = None,
+        px: int | None = None,
         nx: bool = False,
         xx: bool = False,
     ) -> bool:
@@ -274,14 +275,14 @@ class RedisManager(BaseRedisManager):
                 "set", key, value, ex=ex, px=px, nx=nx, xx=xx
             )
         except Exception as exc:
-            logger.debug(f"Failed to set Redis key '{key}': {exc}")
+            logger.debug(f"Failed to set Redis key '{key}': {exc}", exc_info=True)
             return False
 
-    async def get(self, key: str) -> Optional[str]:
+    async def get(self, key: str) -> str | None:
         try:
             return await self._execute_with_retry("get", key)
         except Exception as exc:
-            logger.debug(f"Failed to get Redis key '{key}': {exc}")
+            logger.debug(f"Failed to get Redis key '{key}': {exc}", exc_info=True)
             return None
 
     async def delete(self, key: str, *extra_keys: str) -> bool:
@@ -289,7 +290,7 @@ class RedisManager(BaseRedisManager):
             deleted = await self._execute_with_retry("delete", key, *extra_keys)
             return bool(deleted)
         except Exception as exc:
-            logger.debug(f"Failed to delete Redis keys: {exc}")
+            logger.debug(f"Failed to delete Redis keys: {exc}", exc_info=True)
             return False
 
     async def exists(self, key: str, *extra_keys: str) -> bool:
@@ -297,14 +298,14 @@ class RedisManager(BaseRedisManager):
             existing = await self._execute_with_retry("exists", key, *extra_keys)
             return bool(existing)
         except Exception as exc:
-            logger.debug(f"Failed to check Redis key existence: {exc}")
+            logger.debug(f"Failed to check Redis key existence: {exc}", exc_info=True)
             return False
 
     async def expire(self, key: str, seconds: int) -> bool:
         try:
             return await self._execute_with_retry("expire", key, seconds)
         except Exception as exc:
-            logger.debug(f"Failed to set Redis key expiration: {exc}")
+            logger.debug(f"Failed to set Redis key expiration: {exc}", exc_info=True)
             return False
 
     async def publish(self, channel: str, message: str) -> bool:
@@ -312,7 +313,7 @@ class RedisManager(BaseRedisManager):
             await self._execute_with_retry("publish", channel, message)
             return True
         except Exception as exc:
-            logger.debug(f"Failed to publish to Redis channel '{channel}': {exc}")
+            logger.debug(f"Failed to publish to Redis channel '{channel}': {exc}", exc_info=True)
             return False
 
     # Advanced operations
@@ -331,7 +332,7 @@ class RedisManager(BaseRedisManager):
 
     async def brpop(
         self, keys: list[str], timeout: int = 0
-    ) -> Optional[tuple[str, str]]:
+    ) -> tuple[str, str] | None:
         return await self._execute_with_retry("brpop", keys, timeout)
 
     async def lrange(self, name: str, start: int, end: int) -> list[str]:
@@ -351,13 +352,13 @@ class RedisManager(BaseRedisManager):
     async def hset(
         self,
         name: str,
-        key: Optional[str] = None,
-        value: Optional[str] = None,
-        mapping: Optional[dict[str, Any]] = None,
+        key: str | None = None,
+        value: str | None = None,
+        mapping: dict[str, Any] | None = None,
     ) -> int:
         return await self._execute_with_retry("hset", name, key, value, mapping=mapping)
 
-    async def hget(self, name: str, key: str) -> Optional[str]:
+    async def hget(self, name: str, key: str) -> str | None:
         return await self._execute_with_retry("hget", name, key)
 
     async def hgetall(self, name: str) -> dict[str, str]:
@@ -438,5 +439,5 @@ class RedisManager(BaseRedisManager):
             await cast(Any, self.client).ping()
             return True
         except Exception as exc:
-            logger.error(f"Redis health check failed: {exc}")
+            logger.exception(f"Redis health check failed")
             return False

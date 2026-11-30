@@ -10,10 +10,12 @@ import inspect
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, List, Literal, Sequence, cast
+from datetime import UTC, datetime
+from typing import Any, Literal, cast
 
+import ultima_scraper_api
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, exists, func, or_
@@ -22,10 +24,8 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.sql import visitors
 from sqlmodel import select
 from ultima_scraper_api import get_enabled_sites, user_types
-import ultima_scraper_api
 from ultima_scraper_api.apis.fansly.fansly import FanslyAPI
 from ultima_scraper_api.apis.onlyfans.onlyfans import OnlyFansAPI
-
 from ultima_scraper_db_archive import (
     HistoUserInfoModel,
     SocialModel,
@@ -42,9 +42,10 @@ from ...database.helpers.user_sync import (
     record_user_alias,
     schedule_user_sync,
 )
+from ...database.threads import run_database_call
 from ...helpers.user_refresh import needs_user_refresh, normalize_utc
-from ...models.backend import BackendInstance
 from ...manager import BackendManager
+from ...models.backend import BackendInstance
 from ...services.statistics_service import StatisticsService
 from ...services.user_stats_cache import user_stats_cache
 from ...usapi_initializer import (
@@ -53,12 +54,11 @@ from ...usapi_initializer import (
     site_auth_json,
 )
 from ..dependencies import get_backend_instance, get_backend_manager
-from ...database.threads import run_database_call
 
 logger = logging.getLogger(__name__)
 
-from ...services.profile_refresh import queue_cached_profile_refresh
 from ...services import favourites_service
+from ...services.profile_refresh import queue_cached_profile_refresh
 from ...sites import ENABLED_SITE_KEYS, site_title
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -181,8 +181,8 @@ class UserSearchResponse(BaseModel):
 class MultiUserSearchResponse(BaseModel):
     """Multiple user search response."""
 
-    results: List[UserSearchResult]
-    errors: List[str] = []
+    results: list[UserSearchResult]
+    errors: list[str] = []
 
 
 class UserIdentifierCandidate(BaseModel):
@@ -299,7 +299,7 @@ def _set_existing_user_status(
                 canonical_username=normalized_username,
             )
             existing_user.username = normalized_username
-        existing_user.last_checked_at = datetime.now(timezone.utc)
+        existing_user.last_checked_at = datetime.now(UTC)
         existing_user.touch()
         if avatar_url or header_url:
             latest_media = session.exec(
@@ -400,6 +400,7 @@ async def _refresh_stale_existing_user(
         if lookup_results is None:
             return await _lookup_site_user(site_lower, value, use_worker_pool=use_worker_pool)
         from types import SimpleNamespace
+
         from ...manager import _wrap_worker_api_data
 
         result = lookup_results[str(value)]
@@ -675,7 +676,7 @@ def _is_subscription_expired(expires_at: datetime | None) -> bool:
     normalized = _normalize_utc(expires_at)
     if normalized is None:
         return False
-    return normalized <= datetime.now(timezone.utc)
+    return normalized <= datetime.now(UTC)
 
 
 def _select_profile_subscription(
@@ -870,7 +871,7 @@ def _retire_missing_profile_claimant(site_db: Any, user_id: int) -> None:
         )
         user.username = fallback_username
         user.active = False
-        user.last_checked_at = datetime.now(timezone.utc)
+        user.last_checked_at = datetime.now(UTC)
         user.touch()
         session.add(user)
         session.commit()
@@ -953,7 +954,7 @@ async def _sync_site_resolved_profile_user(
     if not synced:
         return False
 
-    resolved_user_id = int(getattr(api_user, "id"))
+    resolved_user_id = int(api_user.id)
     current_username = str(getattr(api_user, "username", "") or "").strip()
     if not current_username:
         return True
@@ -988,8 +989,8 @@ async def _sync_site_resolved_profile_user(
     return True
 
 
-@router.get("/sites", response_model=List[str])
-async def get_supported_sites() -> List[str]:
+@router.get("/sites", response_model=list[str])
+async def get_supported_sites() -> list[str]:
     """Get list of supported sites for user search.
 
     Returns:
@@ -1018,6 +1019,7 @@ async def _get_guest_api(
             site,
             "configured proxy" if proxy_url else "direct connection",
             guest_exc,
+            exc_info=True,
         )
         return None
     return authed if authed and authed.is_authed() else None
@@ -1054,6 +1056,7 @@ async def _get_authenticated_api(
                         "Worker API authentication failed for OnlyFans auth_id=%s: %s",
                         account.user_id or account.id,
                         auth_exc,
+                        exc_info=True,
                     )
                     continue
                 if user is not None:
@@ -1119,6 +1122,7 @@ async def _get_authenticated_api(
                     site,
                     auth_record.user_id,
                     auth_exc,
+                    exc_info=True,
                 )
                 continue
 
@@ -1132,7 +1136,7 @@ async def _get_authenticated_api(
         return await _get_guest_api(site, proxy_url=guest_proxy_url)
 
     except Exception as e:
-        logger.error(f"Failed to get authenticated API for {site}: {e}", exc_info=True)
+        logger.exception(f"Failed to get authenticated API for {site}")
         return None
 
 
@@ -1188,6 +1192,7 @@ async def _lookup_site_user(
 
     if worker_manager is not None:
         from types import SimpleNamespace
+
         from ...manager import _wrap_worker_api_data
 
         response = await worker_manager._submit_worker_api_command(
@@ -1230,6 +1235,7 @@ async def _lookup_site_user(
                 route_index,
                 site_display,
                 exc,
+                exc_info=True,
             )
             continue
 
@@ -1256,6 +1262,7 @@ async def _lookup_site_user(
                 identifier,
                 site_display,
                 exc,
+                exc_info=True,
             )
             continue
 
@@ -1350,7 +1357,7 @@ async def search_user(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"User search failed: {e}", exc_info=True)
+        logger.exception(f"User search failed")
         return UserSearchResponse(success=False, error=str(e))
 
 
@@ -1468,7 +1475,7 @@ async def resolve_profile_identifier(
             error=f"Resolved '{identifier}' but could not save its local profile",
         )
 
-    resolved_user_id = int(getattr(api_user, "id"))
+    resolved_user_id = int(api_user.id)
     resolved_username = str(
         getattr(api_user, "username", None) or f"u{resolved_user_id}"
     )
@@ -1582,7 +1589,7 @@ class UsersListResponse(BaseModel):
     """Response for listing users from local database."""
 
     success: bool
-    users: List[DatabaseUserInfo] = []
+    users: list[DatabaseUserInfo] = []
     total: int | None = 0
     active: int | None = 0
     inactive: int | None = 0
@@ -1628,19 +1635,19 @@ async def list_users(
         None, description="Search by identifier (username or user ID)"
     ),
     search_description: str | None = Query(None, description="Search by description"),
-    sex: List[int] | None = Query(
+    sex: list[int] | None = Query(
         None,
         description="Filter by sex (repeatable): 0=female, 1=male, 2=other, -1=null/unset",
     ),
-    gender: List[int] | None = Query(
+    gender: list[int] | None = Query(
         None,
         description="Filter by gender (repeatable): 0=woman, 1=man, 2=other, -1=null/unset",
     ),
-    profile_type: List[int] | None = Query(
+    profile_type: list[int] | None = Query(
         None,
         description="Filter by profile type (repeatable): 0=solo, 1=couple, 2=group, 3=other, -1=null/unset",
     ),
-    sexual_content: List[int] | None = Query(
+    sexual_content: list[int] | None = Query(
         None,
         description="Filter by sexual content (repeatable): 0=heterosexual, 1=lesbian, 2=gay, 3=bisexual, 4=trans_queer, 5=solo, 6=other, -1=null/unset",
     ),
@@ -1767,7 +1774,7 @@ async def list_users(
         )
 
         db_manager = MultiSiteDatabaseManager()
-        all_users: List[DatabaseUserInfo] = []
+        all_users: list[DatabaseUserInfo] = []
         total_count = 0
         active_count = 0
         inactive_count = 0
@@ -2049,7 +2056,9 @@ async def list_users(
                     if active_only:
                         query = query.where(UserModel.active.is_(True))
                     if favorite_only:
-                        from ultima_scraper_db_archive.favourites_models import FavouriteModel
+                        from ultima_scraper_db_archive.favourites_models import (
+                            FavouriteModel,
+                        )
 
                         favourites_service.ensure_active(session, site_name)
                         query = query.join(FavouriteModel, and_(FavouriteModel.site == site_name, FavouriteModel.entity_type == "user", FavouriteModel.entity_id == UserModel.id))
@@ -2336,7 +2345,7 @@ async def list_users(
         )
 
     except Exception as e:
-        logger.error(f"Failed to list users: {e}", exc_info=True)
+        logger.exception(f"Failed to list users")
         return UsersListResponse(
             success=False,
             error=str(e),
@@ -2409,8 +2418,8 @@ class DetailedUserInfo(BaseModel):
     first_downloaded_at: str | None = None
     last_checked_at: str | None = None
     created_at: str | None = None
-    profile_media_history: List[UserProfileMediaInfo] = []
-    socials: List[SocialInfo] = []
+    profile_media_history: list[UserProfileMediaInfo] = []
+    socials: list[SocialInfo] = []
 
 
 class DetailedUserResponse(BaseModel):
@@ -2715,7 +2724,7 @@ async def update_user_profile(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to update user profile: {e}", exc_info=True)
+        logger.exception(f"Failed to update user profile")
         return UserUpdateResponse(success=False, error=str(e))
 
 
@@ -2901,6 +2910,7 @@ async def get_user_profile(
                 site_lower,
                 user_id,
                 exc,
+                exc_info=True,
             )
             statistics_availability = None
 
@@ -3081,7 +3091,7 @@ async def get_user_profile(
         )
 
     except Exception as e:
-        logger.error(f"Failed to get user profile: {e}", exc_info=True)
+        logger.exception(f"Failed to get user profile")
         return DetailedUserResponse(success=False, error=str(e))
 
 
@@ -3206,6 +3216,6 @@ async def _search_and_save_user(
         )
 
     except Exception as e:
-        logger.error(f"Failed to search and save user: {e}", exc_info=True)
+        logger.exception(f"Failed to search and save user")
         return None
         return None

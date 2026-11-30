@@ -7,7 +7,8 @@ telemetry for proxy routes and network interfaces associated with jobs.
 from __future__ import annotations
 
 import logging
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)

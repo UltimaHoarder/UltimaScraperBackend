@@ -23,7 +23,7 @@ migration c8a3e5f71d26's SECURITY DEFINER function instead, when it exists.
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -194,7 +194,7 @@ def compact_run(session, run_id, *, days, protected_run_ids=frozenset()):
     session.execute(text(f"INSERT INTO {tasks_leaf} SELECT * FROM usr_compaction_tasks"))
     session.execute(text(f"INSERT INTO {attempts_leaf} SELECT * FROM usr_compaction_attempts"))
     counts = {
-        "compacted_at": datetime.now(timezone.utc).isoformat(),
+        "compacted_at": datetime.now(UTC).isoformat(),
         "retention_days": days,
         "kept_tasks": kept_tasks,
         "removed_tasks": total_tasks - kept_tasks,

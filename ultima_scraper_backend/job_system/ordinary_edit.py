@@ -8,7 +8,7 @@ import logging
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -321,7 +321,7 @@ return 1
         storage.JOB_INDEX_KEY,
         owner.token,
         json.dumps(descriptor),
-        datetime.now(timezone.utc).timestamp(),
+        datetime.now(UTC).timestamp(),
         int(descriptor["tasks_changed"]),
         job.job_id,
     )
@@ -346,6 +346,7 @@ def _commit_sync(
         CentralTaskModel,
         global_session,
     )
+
     from .storage import TaskPayloadBudgetExceeded
 
     with global_session() as session:
@@ -487,7 +488,7 @@ async def _publish(
             if not page.has_more:
                 break
             cursor = page.next_cursor
-        state.updated_at = datetime.now(timezone.utc).isoformat()
+        state.updated_at = datetime.now(UTC).isoformat()
     job = Job.from_split_data(JobConfig.from_dict(config), state)
     await storage.persist_job(
         job,

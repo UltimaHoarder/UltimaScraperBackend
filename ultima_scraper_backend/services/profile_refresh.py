@@ -1,8 +1,10 @@
 """Schedule stale cached profiles only after the cached HTTP response is sent."""
-from datetime import datetime
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
+
 from fastapi import BackgroundTasks
+
 from ..helpers.user_refresh import needs_user_refresh
 
 

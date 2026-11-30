@@ -7,7 +7,7 @@ import ipaddress
 import logging
 from collections import OrderedDict
 from contextlib import nullcontext
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict, cast
 
 import aiohttp
@@ -75,10 +75,10 @@ class _CacheEntry:
 
     def __init__(self, data: GeolocationData, ttl_seconds: int = 3600):
         self.data = data
-        self.expires_at = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+        self.expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
 
     def is_expired(self) -> bool:
-        return datetime.now(timezone.utc) > self.expires_at
+        return datetime.now(UTC) > self.expires_at
 
 
 class IPGeolocationService:
@@ -204,8 +204,8 @@ class IPGeolocationService:
                     return None
                 return cast(GeolocationData, cast(Any, row).to_geolocation_dict())
         except Exception as exc:
-            _logger.error(
-                f"[Geolocation] Error loading by proxy_url {proxy_url}: {exc}"
+            _logger.exception(
+                f"[Geolocation] Error loading by proxy_url {proxy_url}",
             )
             return None
 
@@ -232,8 +232,8 @@ class IPGeolocationService:
                 updated_at = row.updated_at
                 if updated_at is None:
                     return None
-                age = datetime.now(timezone.utc) - updated_at.replace(
-                    tzinfo=timezone.utc
+                age = datetime.now(UTC) - updated_at.replace(
+                    tzinfo=UTC
                 )
                 if age > timedelta(hours=self.DB_TTL_HOURS):
                     _logger.debug(f"[Geolocation] DB entry for {ip} expired ({age})")
@@ -241,7 +241,7 @@ class IPGeolocationService:
 
                 return cast(GeolocationData, cast(Any, row).to_geolocation_dict())
         except Exception as exc:
-            _logger.error(f"[Geolocation] Error loading from DB for {ip}: {exc}")
+            _logger.exception(f"[Geolocation] Error loading from DB for {ip}")
             return None
 
     def _save_to_db(
@@ -293,7 +293,7 @@ class IPGeolocationService:
                     existing.timezone_id = tz.get("id")
                     existing.timezone_abbr = tz.get("abbr")
                     existing.timezone_utc = tz.get("utc")
-                    existing.updated_at = datetime.now(timezone.utc)
+                    existing.updated_at = datetime.now(UTC)
                     session.add(existing)
                 else:
                     # Insert new record
@@ -308,7 +308,7 @@ class IPGeolocationService:
                     f"{data.get('city')}, {data.get('country')}"
                 )
         except Exception as exc:
-            _logger.error(f"[Geolocation] Error saving to DB: {exc}")
+            _logger.exception(f"[Geolocation] Error saving to DB")
 
     # ------------------------------------------------------------------ #
     # API fetch
@@ -356,11 +356,11 @@ class IPGeolocationService:
                             )
                             return None
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 _logger.error(f"[Geolocation] Timeout for {ip}")
                 return None
             except Exception as exc:
-                _logger.error(f"[Geolocation] Error for {ip}: {exc}")
+                _logger.exception(f"[Geolocation] Error for {ip}")
                 if attempt < self.max_retries:
                     await asyncio.sleep(1)
                     continue

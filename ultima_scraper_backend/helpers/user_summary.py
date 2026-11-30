@@ -23,5 +23,5 @@ def summarize_user(user: object) -> dict[str, Any]:
         if hasattr(user, field)
     }
     if hasattr(user, "raw"):
-        summary["raw"] = getattr(user, "raw")
+        summary["raw"] = user.raw
     return summary

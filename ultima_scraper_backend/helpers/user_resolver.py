@@ -95,7 +95,7 @@ async def resolve_user_identifier(
         )
         return None
     except Exception as exc:
-        logger.exception(f"Error looking up username '{identifier}' in database: {exc}")
+        logger.exception(f"Error looking up username '{identifier}' in database")
         return None
 
 

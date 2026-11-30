@@ -5,9 +5,9 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from ultima_scraper_db_archive.global_db import global_session
 
+from ...redis_events import publish_ws_event
 from ...services import favourites_service as service
 from ...services.profile_refresh import queue_cached_profile_refresh
-from ...redis_events import publish_ws_event
 from ..dependencies import get_backend_instance
 from .favourite_filters import favourite_filters
 

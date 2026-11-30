@@ -20,11 +20,11 @@ from fastapi.responses import FileResponse
 from httpx import RequestError, TimeoutException
 from pydantic import AliasChoices, BaseModel, Field
 
+from ..database.threads import run_database_call
+from .installation import InstallationConflict
 from .manifest import ALLOWED_EVENT_FAMILIES
 from .permissions import PluginCapability
 from .sdk import SDK_VERSION, SLOTS
-from .installation import InstallationConflict
-from ..database.threads import run_database_call
 
 logger = logging.getLogger(__name__)
 

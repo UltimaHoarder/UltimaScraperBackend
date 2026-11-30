@@ -8,4 +8,4 @@ UltimaScraper projects share a single source of truth.
 
 from __future__ import annotations
 
-from ultima_scraper_api.job_events import *  # noqa: F403
+from ultima_scraper_api.job_events import *

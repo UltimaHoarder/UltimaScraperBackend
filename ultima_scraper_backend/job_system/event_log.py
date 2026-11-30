@@ -17,12 +17,11 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, Optional, cast
+from typing import Any, cast
 
 from ..redis.client import RedisManager
-
 from ..redis_channels import JOB_EVENTS_CHANNEL, KEY_PREFIX
 
 logger = logging.getLogger(__name__)
@@ -95,13 +94,13 @@ class JobEvent:
 
     event_type: EventType
     job_id: str
-    task_id: Optional[str] = None
+    task_id: str | None = None
     timestamp: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
-    worker_id: Optional[str] = None
-    data: dict[str, Any] = field(default_factory=lambda: {})
-    event_id: Optional[str] = None  # Assigned by Redis Stream
+    worker_id: str | None = None
+    data: dict[str, Any] = field(default_factory=dict)
+    event_id: str | None = None  # Assigned by Redis Stream
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize event to dictionary for Redis storage."""
@@ -116,8 +115,8 @@ class JobEvent:
 
     @classmethod
     def from_dict(
-        cls, data: dict[str, Any], event_id: Optional[str] = None
-    ) -> "JobEvent":
+        cls, data: dict[str, Any], event_id: str | None = None
+    ) -> JobEvent:
         """Deserialize event from Redis."""
 
         # Redis returns bytes, need to decode
@@ -292,7 +291,7 @@ class EventLog:
         self,
         job_id: str,
         start_id: str = "0",
-        count: Optional[int] = None,
+        count: int | None = None,
     ) -> list[JobEvent]:
         """Read events from a job's event stream.
 
@@ -329,5 +328,5 @@ class EventLog:
             return events
 
         except Exception as exc:
-            logger.error(f"Failed to read events for job {job_id}: {exc}")
+            logger.exception(f"Failed to read events for job {job_id}")
             return []

@@ -11,7 +11,8 @@ import asyncio
 import json
 import logging
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Any, Callable, cast
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from ..redis.client import RedisManager
@@ -88,7 +89,7 @@ class InMemoryEventBus(EventBus):
                     if asyncio.iscoroutine(result):
                         await result
                 except Exception as e:
-                    logger.error(f"Error in event callback for {channel}: {e}", exc_info=True)
+                    logger.exception(f"Error in event callback for {channel}")
 
     async def subscribe(self, channel: str, callback: EventCallback) -> None:
         """Add subscriber to channel."""
@@ -166,7 +167,7 @@ class RedisEventBus(EventBus):
                             if asyncio.iscoroutine(result):
                                 await result
                         except Exception as e:
-                            logger.error(f"Error in Redis event callback for {channel}: {e}", exc_info=True)
+                            logger.exception(f"Error in Redis event callback for {channel}")
         
         self._listener_task = asyncio.create_task(listener())
         logger.info("Redis pubsub listener started")

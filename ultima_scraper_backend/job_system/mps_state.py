@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from ..redis_channels import KEY_PREFIX
@@ -260,7 +260,7 @@ async def claim_task(
         # and owner map, then address them consistently in the extended script.
         keys = [*keys, route_reservations_key, route_queue_key, route_owners_key]
         args.extend((route_member, route_owner))
-    args.append(datetime.now(timezone.utc).isoformat())
+    args.append(datetime.now(UTC).isoformat())
     return bool(await storage._client().eval(_CLAIM, len(keys), *keys, *args))
 
 
@@ -733,8 +733,8 @@ async def retain_deferred(
 
 async def remove_deferred(storage: Any, key: str, *members: str) -> None:
     # Delete the private retention marker atomically with the last task member.
-    from .mps_attempt import control_mutation, current
     from . import retention
+    from .mps_attempt import control_mutation, current
 
     identity = current() or retention.current()
     if identity is not None:

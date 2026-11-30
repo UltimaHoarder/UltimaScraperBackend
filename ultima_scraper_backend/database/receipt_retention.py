@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
-
 from ultima_scraper_core import runtime_env_value
 
 REPLAYABLE_UPSERTS = frozenset({"upsert_user", "upsert_invalid_user"})

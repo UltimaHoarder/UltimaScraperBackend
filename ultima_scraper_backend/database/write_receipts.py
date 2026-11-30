@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import json
 import time
-
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
@@ -230,9 +229,9 @@ def receipt_batch(
     Neither mutation nor receipt survives a rollback. Existing receipts skip
     mutation and return the original payload, including counts from that write.
     """
-    from .write_queue import DatabaseWriteRejected, DatabaseWriteResult
-
     from ultima_scraper_db_archive.execution_models import ExecutionMutationModel
+
+    from .write_queue import DatabaseWriteRejected, DatabaseWriteResult
 
     def mutation_identity(command):
         identity = command.execution_attempt
@@ -302,7 +301,7 @@ def receipt_batch(
         session.info.pop("database_writer_receipt_batch", None)
     for alias, original in aliases.items():
         results[alias] = results[original]
-    completed_at = datetime.now(timezone.utc).isoformat()
+    completed_at = datetime.now(UTC).isoformat()
     rows = []
     mutation_rows = []
     pending_ids = {command.command_id for command in pending}
@@ -356,6 +355,7 @@ def receipt_batch(
 def lookup(command_ids: Sequence[str]) -> dict[str, DatabaseWriteResult]:
     """Read only the requested outcomes; callers must supply bounded batches."""
     from ultima_scraper_db_archive.global_db import global_session
+
     from .write_queue import DatabaseWriteResult
 
     if not command_ids:
@@ -375,7 +375,9 @@ def record_failure(
 ) -> DatabaseWriteResult:
     """Retain failed input before Redis acknowledges it; preserve any prior commit."""
     import json
+
     from ultima_scraper_db_archive.global_db import global_session
+
     from .write_queue import DatabaseWriteResult
 
     with global_session() as session:
@@ -423,7 +425,9 @@ def record_success(
 def record_invalid(entry_id: str, fields: Mapping[str, str], error: str) -> None:
     """Archive an unparseable stream entry before releasing its Redis capacity."""
     import json
+
     from ultima_scraper_db_archive.global_db import global_session
+
     from .write_queue import DatabaseWriteResult, stable_command_id
 
     command_id = stable_command_id("invalid-writer-entry", entry_id)
@@ -436,7 +440,7 @@ def record_invalid(entry_id: str, fields: Mapping[str, str], error: str) -> None
             success=False,
             payload={"stream_id": entry_id},
             error=error,
-            completed_at=datetime.now(timezone.utc).isoformat(),
+            completed_at=datetime.now(UTC).isoformat(),
         )
         session.execute(
             insert(DatabaseWriteReceiptModel).values(

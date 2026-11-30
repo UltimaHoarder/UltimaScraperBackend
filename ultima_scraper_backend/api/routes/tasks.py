@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from enum import Enum
-from typing import Any, List, Optional
+from typing import Any
 
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -56,10 +56,10 @@ class TaskParameter(BaseModel):
     required: bool = False
     default: Any = None
     description: str = ""
-    options: List[TaskParameterOption] = []
+    options: list[TaskParameterOption] = []
     placeholder: str = ""
-    min_value: Optional[float] = None
-    max_value: Optional[float] = None
+    min_value: float | None = None
+    max_value: float | None = None
 
 
 class TaskDefinition(BaseModel):
@@ -69,12 +69,12 @@ class TaskDefinition(BaseModel):
     name: str
     category: str
     description: str
-    parameters: List[TaskParameter] = []
-    keywords: List[str] = []
+    parameters: list[TaskParameter] = []
+    keywords: list[str] = []
 
 
 # Task definitions exposed by the control-plane API.
-TASK_DEFINITIONS: List[TaskDefinition] = [
+TASK_DEFINITIONS: list[TaskDefinition] = [
     TaskDefinition(
         task_id="scrape_user",
         name="Scrape User Profile",
@@ -277,8 +277,8 @@ TASK_DEFINITIONS: List[TaskDefinition] = [
 TASK_CATEGORIES = ["Scraping", "Download", "Account", "Advanced"]
 
 
-@router.get("/types", response_model=List[TaskDefinition])
-async def list_task_types() -> List[TaskDefinition]:
+@router.get("/types", response_model=list[TaskDefinition])
+async def list_task_types() -> list[TaskDefinition]:
     """List all available task types for job creation.
 
     Returns:
@@ -306,8 +306,8 @@ async def get_task_type(task_id: str) -> TaskDefinition:
     raise HTTPException(status_code=404, detail=f"Task type '{task_id}' not found")
 
 
-@router.get("/categories", response_model=List[str])
-async def list_task_categories() -> List[str]:
+@router.get("/categories", response_model=list[str])
+async def list_task_categories() -> list[str]:
     """List available task categories.
 
     Returns:

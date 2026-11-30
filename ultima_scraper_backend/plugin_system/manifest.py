@@ -13,7 +13,6 @@ import re
 from typing import Any, Literal
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -25,7 +24,6 @@ from pydantic import (
 
 from .permissions import PluginCapability
 from .sdk import SDKContract, TaskHandler, reject_external_refs
-
 
 # ── Regex for identifiers ────────────────────────────────────────────────
 

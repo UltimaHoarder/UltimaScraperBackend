@@ -13,14 +13,13 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlmodel import func, select
-
 from ultima_scraper_db_archive import UserModel
 
+from ...database.factory import MultiSiteDatabaseManager
 from ...models.backend import BackendInstance
 from ...redis.keys import WATCHES_PAUSED_KEY
-from ...database.factory import MultiSiteDatabaseManager
-from ..dependencies import get_backend_instance
 from ...sites import ENABLED_SITE_KEYS
+from ..dependencies import get_backend_instance
 
 logger = logging.getLogger(__name__)
 

@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from ....redis_channels import HOOKS_CHANNEL, JOB_EVENTS_CHANNEL
@@ -68,7 +68,7 @@ async def _publish_now(storage: Any, event_data: dict[str, Any], event_descripti
         try:
             await storage.redis.client.publish(HOOKS_CHANNEL, json.dumps(event_data))
         except Exception as exc:
-            logger.debug(f"Failed to publish {event_description}: {exc}")
+            logger.debug(f"Failed to publish {event_description}: {exc}", exc_info=True)
 
 
 async def publish_subscription_progress(
@@ -112,7 +112,7 @@ async def publish_subscription_progress(
                 if parsed_total > 0:
                     actual_total_tasks = parsed_total
         except Exception as exc:
-            logger.debug(f"Failed to fetch total_tasks from Redis: {exc}")
+            logger.debug(f"Failed to fetch total_tasks from Redis: {exc}", exc_info=True)
 
     event = {
         "event": "job_progress",
@@ -122,7 +122,7 @@ async def publish_subscription_progress(
         "total_tasks": actual_total_tasks,
         "completed_tasks": completed_tasks,
         "failed_tasks": 0,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "metrics": {
             "subscriptions_total": total,
             "subscriptions_processed": processed,
@@ -142,4 +142,4 @@ async def publish_subscription_progress(
         try:
             await storage.redis.client.publish(JOB_EVENTS_CHANNEL, json.dumps(event))
         except Exception as exc:
-            logger.debug(f"Failed to publish subscription progress: {exc}")
+            logger.debug(f"Failed to publish subscription progress: {exc}", exc_info=True)

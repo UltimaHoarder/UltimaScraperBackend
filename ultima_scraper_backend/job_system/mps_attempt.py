@@ -147,6 +147,7 @@ async def assert_current(
 async def persist_job(storage: Any, job: Any) -> None:
     """Update runtime fields without overwriting the SQL-owned configuration."""
     from redis.exceptions import WatchError
+
     from . import runtime_admission
 
     identity = current(job.job_id)

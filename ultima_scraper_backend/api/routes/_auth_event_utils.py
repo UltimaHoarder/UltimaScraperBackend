@@ -21,10 +21,10 @@ def _get_auth_event_publisher(
 
     try:
         publisher = AuthEventPublisher(redis)
-        setattr(backend_manager, "_auth_event_publisher", publisher)
+        backend_manager._auth_event_publisher = publisher
         return publisher
     except Exception as exc:
-        logger.warning("Failed to initialize auth event publisher: %s", exc)
+        logger.warning("Failed to initialize auth event publisher: %s", exc, exc_info=True)
         return None
 
 
@@ -41,7 +41,7 @@ async def publish_auth_added(
     try:
         await publisher.publish_auth_added(auth_id, username=username, site=site)
     except Exception as exc:
-        logger.warning("Failed to publish auth_added for %s: %s", auth_id, exc)
+        logger.warning("Failed to publish auth_added for %s: %s", auth_id, exc, exc_info=True)
 
 
 async def publish_auth_updated(
@@ -57,4 +57,4 @@ async def publish_auth_updated(
     try:
         await publisher.publish_auth_updated(auth_id, username=username, site=site)
     except Exception as exc:
-        logger.warning("Failed to publish auth_updated for %s: %s", auth_id, exc)
+        logger.warning("Failed to publish auth_updated for %s: %s", auth_id, exc, exc_info=True)

@@ -8,7 +8,6 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
-
 from .receipt_retention import ReceiptPurgeResult, pending_command_ids, retention_mode
 
 logger = logging.getLogger(__name__)

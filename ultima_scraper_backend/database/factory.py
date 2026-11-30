@@ -5,10 +5,9 @@ from __future__ import annotations
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Literal, Optional, cast
+from typing import Any, Literal, cast
 
 from sqlalchemy import Engine
-
 from ultima_scraper_core import archive_database_url
 
 from .base_manager import BaseDatabaseManager
@@ -24,10 +23,10 @@ class DatabaseManagerFactory:
     @staticmethod
     def create_postgres_manager(
         site: str,
-        connection_string: Optional[str] = None,
+        connection_string: str | None = None,
         auto_create: bool = False,
         auto_connect: bool = True,
-        engine: Optional[Engine] = None,
+        engine: Engine | None = None,
         pool_size: int = 8,
         max_overflow: int = 8,
         read_only: bool = False,
@@ -91,7 +90,7 @@ class DatabaseManagerFactory:
     @staticmethod
     def create_manager_by_backend(
         site: str,
-        backend: Optional[str] = None,
+        backend: str | None = None,
         **kwargs: Any,
     ) -> BaseDatabaseManager:
         """Create a database manager based on configured backend.
@@ -152,12 +151,12 @@ class MultiSiteDatabaseManager:
         ```
     """
 
-    _instance: Optional[MultiSiteDatabaseManager] = None
+    _instance: MultiSiteDatabaseManager | None = None
     base_directory: Path
     _managers: dict[str, BaseDatabaseManager]
     _manager_lock: threading.RLock
 
-    def __new__(cls, base_directory: Optional[Path] = None) -> MultiSiteDatabaseManager:
+    def __new__(cls, base_directory: Path | None = None) -> MultiSiteDatabaseManager:
         if cls._instance is None:
             inst = cast(MultiSiteDatabaseManager, super().__new__(cls))
             inst.base_directory = base_directory or get_default_data_directory()
@@ -170,11 +169,11 @@ class MultiSiteDatabaseManager:
             cls._instance = inst
         return cls._instance
 
-    def __init__(self, base_directory: Optional[Path] = None):
+    def __init__(self, base_directory: Path | None = None):
         # All init is handled in __new__ to guarantee singleton semantics.
         pass
 
-    def get_manager(self, site: str) -> Optional[BaseDatabaseManager]:
+    def get_manager(self, site: str) -> BaseDatabaseManager | None:
         """Get the database manager for a specific site.
 
         Args:
@@ -199,7 +198,7 @@ class MultiSiteDatabaseManager:
     def get_or_create_manager(
         self,
         site: str,
-        backend: Optional[str] = None,
+        backend: str | None = None,
         auto_connect: bool = True,
         **kwargs: Any,
     ) -> BaseDatabaseManager:
@@ -276,7 +275,7 @@ class MultiSiteDatabaseManager:
                 manager.disconnect()
                 logger.info(f"Disconnected manager for '{site}'")
             except Exception as e:
-                logger.error(f"Failed to disconnect manager for '{site}': {e}")
+                logger.exception(f"Failed to disconnect manager for '{site}'")
 
     def get_all_stats(self) -> dict[str, dict[str, Any]]:
         """Get statistics for all managed databases.
@@ -292,7 +291,7 @@ class MultiSiteDatabaseManager:
                 else:
                     stats[site] = {"site": site, "type": "postgresql"}
             except Exception as e:
-                logger.error(f"Failed to get stats for '{site}': {e}")
+                logger.exception(f"Failed to get stats for '{site}'")
                 stats[site] = {"site": site, "error": str(e)}
 
         return stats

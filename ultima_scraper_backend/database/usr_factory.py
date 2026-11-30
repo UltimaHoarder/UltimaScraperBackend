@@ -5,10 +5,9 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Literal
 
 from platformdirs import user_data_dir
-
 from ultima_scraper_core import archive_database_url
 
 from .base_manager import BaseDatabaseManager
@@ -47,9 +46,9 @@ def get_default_data_directory() -> Path:
 
 def create_usr_database_manager(
     site: str,
-    base_directory: Optional[Path] = None,
+    base_directory: Path | None = None,
     read_only: bool = False,
-    auto_create: Optional[bool] = None,
+    auto_create: bool | None = None,
     pool_role: Literal["application", "worker_reader", "writer"] | None = None,
 ) -> BaseDatabaseManager:
     """Create a database manager for USR.
@@ -109,7 +108,7 @@ def create_usr_database_manager(
 
 
 def create_backend_database_manager(
-    site: str, base_directory: Optional[Path] = None
+    site: str, base_directory: Path | None = None
 ) -> BaseDatabaseManager:
     """Create an explicit owner/bootstrap database manager.
 
@@ -133,7 +132,7 @@ def create_backend_database_manager(
 
 
 def create_worker_database_manager(
-    site: str, base_directory: Optional[Path] = None
+    site: str, base_directory: Path | None = None
 ) -> BaseDatabaseManager:
     """Create a database manager for worker use.
 

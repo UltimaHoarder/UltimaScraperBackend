@@ -10,14 +10,13 @@ import signal
 import socket
 import threading
 import time
-
-import uvloop
 from collections.abc import Sequence
 from types import FrameType
 from typing import Any
 from uuid import uuid4
 
 import redis as sync_redis
+import uvloop
 from redis import exceptions as redis_errors
 
 from ..redis_channels import KEY_PREFIX

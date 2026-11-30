@@ -10,9 +10,9 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, Optional, Protocol, cast
+from typing import Any, Protocol, cast
 
 import redis as sync_redis
 
@@ -134,17 +134,17 @@ class WorkerInfo:
     backend_id: str
     worker_type: str
     status: str = WorkerStatus.IDLE.value
-    current_task: Optional[TaskInfo] = None
+    current_task: TaskInfo | None = None
     tasks_completed: int = 0
     tasks_failed: int = 0
     uptime: float = 0.0
     capabilities: list[str] = field(default_factory=_empty_capabilities)
     metadata: dict[str, Any] = field(default_factory=_empty_metadata)
     started_at: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
     last_heartbeat: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
 
     def to_dict(self) -> dict[str, Any]:
@@ -237,11 +237,11 @@ class WorkerInfo:
             capabilities=capabilities,
             metadata=metadata,
             started_at=str(
-                mapped_data.get("started_at", datetime.now(timezone.utc).isoformat())
+                mapped_data.get("started_at", datetime.now(UTC).isoformat())
             ),
             last_heartbeat=str(
                 mapped_data.get(
-                    "last_heartbeat", datetime.now(timezone.utc).isoformat()
+                    "last_heartbeat", datetime.now(UTC).isoformat()
                 )
             ),
         )
@@ -269,10 +269,10 @@ class WorkerRegistry:
         self,
         redis_manager: WorkerRegistryRedis,
         backend_id: str,
-        worker_id: Optional[str] = None,
+        worker_id: str | None = None,
         worker_type: str = "scraper",
-        capabilities: Optional[list[str]] = None,
-        metadata: Optional[dict[str, Any]] = None,
+        capabilities: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
         ttl: int = DEFAULT_TTL,
         heartbeat_interval: int = HEARTBEAT_INTERVAL,
     ) -> None:
@@ -297,13 +297,13 @@ class WorkerRegistry:
         self.ttl = ttl
         self.heartbeat_interval = heartbeat_interval
 
-        self._info: Optional[WorkerInfo] = None
-        self._heartbeat_thread: Optional[threading.Thread] = None
+        self._info: WorkerInfo | None = None
+        self._heartbeat_thread: threading.Thread | None = None
         self._running = False
-        self._task_start_time: Optional[datetime] = None
+        self._task_start_time: datetime | None = None
         self._active_tasks: dict[str, TaskInfo] = {}
         self.status_coalesce_seconds = status_coalesce_seconds()
-        self._status_flush: Optional[asyncio.Task[None]] = None
+        self._status_flush: asyncio.Task[None] | None = None
 
     @staticmethod
     def _generate_worker_id() -> str:
@@ -322,17 +322,17 @@ class WorkerRegistry:
             )
         return self._info
 
-    def _workers_set_key(self, backend_id: Optional[str] = None) -> str:
+    def _workers_set_key(self, backend_id: str | None = None) -> str:
         """Get Redis key for backend's workers set."""
         bid = backend_id or self.backend_id
         return f"{self.WORKERS_SET_PREFIX}{bid}:workers"
 
-    def _worker_key(self, worker_id: Optional[str] = None) -> str:
+    def _worker_key(self, worker_id: str | None = None) -> str:
         """Get Redis key for worker info."""
         wid = worker_id or self.worker_id
         return f"{self.WORKER_INFO_PREFIX}{wid}"
 
-    def _heartbeat_key(self, worker_id: Optional[str] = None) -> str:
+    def _heartbeat_key(self, worker_id: str | None = None) -> str:
         """Get Redis key for worker heartbeat."""
         wid = worker_id or self.worker_id
         return f"{self.WORKER_HEARTBEAT_PREFIX}{wid}"
@@ -346,7 +346,7 @@ class WorkerRegistry:
         try:
             info = self._get_worker_info()
             info.status = WorkerStatus.IDLE.value
-            info.last_heartbeat = datetime.now(timezone.utc).isoformat()
+            info.last_heartbeat = datetime.now(UTC).isoformat()
 
             # Store worker info with TTL
             worker_key = self._worker_key()
@@ -364,7 +364,7 @@ class WorkerRegistry:
             )
             return True
         except Exception as exc:
-            logger.error(f"Failed to register worker: {exc}")
+            logger.exception(f"Failed to register worker")
             return False
 
     async def unregister(self) -> bool:
@@ -392,13 +392,13 @@ class WorkerRegistry:
             logger.info(f"Worker {self.worker_id} unregistered successfully")
             return True
         except Exception as exc:
-            logger.error(f"Failed to unregister worker: {exc}")
+            logger.exception(f"Failed to unregister worker")
             return False
 
     async def update_status(
         self,
         status: WorkerStatus,
-        current_task: Optional[TaskInfo] = None,
+        current_task: TaskInfo | None = None,
     ) -> bool:
         """Update worker status in Redis.
 
@@ -413,11 +413,11 @@ class WorkerRegistry:
             info = self._get_worker_info()
             info.status = status.value
             info.current_task = current_task
-            info.last_heartbeat = datetime.now(timezone.utc).isoformat()
+            info.last_heartbeat = datetime.now(UTC).isoformat()
 
             # Calculate uptime
             started = datetime.fromisoformat(info.started_at)
-            info.uptime = (datetime.now(timezone.utc) - started).total_seconds()
+            info.uptime = (datetime.now(UTC) - started).total_seconds()
 
             if self.status_coalesce_seconds > 0:
                 if self._status_flush is None or self._status_flush.done():
@@ -429,7 +429,7 @@ class WorkerRegistry:
             logger.debug(f"Worker {self.worker_id} status updated: {status.value}")
             return True
         except Exception as exc:
-            logger.error(f"Failed to update worker status: {exc}")
+            logger.exception(f"Failed to update worker status")
             return False
 
     async def _flush_status_later(self) -> None:
@@ -440,7 +440,7 @@ class WorkerRegistry:
                 self._worker_key(), self._get_worker_info().to_json(), ex=self.ttl
             )
         except Exception as exc:
-            logger.error(f"Failed to update worker status: {exc}")
+            logger.exception(f"Failed to update worker status")
 
     def update_metadata(self, values: dict[str, Any]) -> None:
         """Merge runtime telemetry into the next persisted worker snapshot."""
@@ -452,7 +452,7 @@ class WorkerRegistry:
         self,
         task_id: str,
         task_type: str,
-        metadata: Optional[dict[str, Any]] = None,
+        metadata: dict[str, Any] | None = None,
     ) -> bool:
         """Mark worker as busy with a new task.
 
@@ -464,7 +464,7 @@ class WorkerRegistry:
         Returns:
             True if successful, False otherwise
         """
-        task_start_time = datetime.now(timezone.utc)
+        task_start_time = datetime.now(UTC)
         self._task_start_time = task_start_time
         task_info = TaskInfo(
             task_id=task_id,
@@ -478,7 +478,7 @@ class WorkerRegistry:
     async def complete_task(
         self,
         success: bool = True,
-        task_id: Optional[str] = None,
+        task_id: str | None = None,
     ) -> bool:
         """Mark a task as complete.
 
@@ -579,7 +579,7 @@ class WorkerRegistry:
         r = self._sync_redis
         while self._running:
             try:
-                now_iso = datetime.now(timezone.utc).isoformat()
+                now_iso = datetime.now(UTC).isoformat()
 
                 # 1. Refresh heartbeat key
                 heartbeat_data = json.dumps(
@@ -603,7 +603,7 @@ class WorkerRegistry:
 
                 logger.debug(f"Worker {self.worker_id} threaded heartbeat sent")
             except Exception as exc:
-                logger.error(f"Threaded heartbeat error for {self.worker_id}: {exc}")
+                logger.exception(f"Threaded heartbeat error for {self.worker_id}")
 
             # Sleep in small increments so stop_heartbeat() doesn't block
             for _ in range(self.heartbeat_interval):
@@ -630,7 +630,7 @@ class WorkerRegistry:
             worker_ids = await redis_manager.smembers(workers_set)
             return _decode_members(worker_ids)
         except Exception as exc:
-            logger.error(f"Failed to list workers for backend {backend_id}: {exc}")
+            logger.exception(f"Failed to list workers for backend {backend_id}")
             return []
 
     @staticmethod
@@ -647,14 +647,14 @@ class WorkerRegistry:
             worker_ids = await redis_manager.smembers(WorkerRegistry.ALL_WORKERS_SET)
             return _decode_members(worker_ids)
         except Exception as exc:
-            logger.error(f"Failed to list all workers: {exc}")
+            logger.exception(f"Failed to list all workers")
             return []
 
     @staticmethod
     async def get_worker_info(
         redis_manager: WorkerRegistryRedis,
         worker_id: str,
-    ) -> Optional[WorkerInfo]:
+    ) -> WorkerInfo | None:
         """Get information about a specific worker.
 
         Args:
@@ -671,7 +671,7 @@ class WorkerRegistry:
                 return WorkerInfo.from_json(data)
             return None
         except Exception as exc:
-            logger.error(f"Failed to get worker info for {worker_id}: {exc}")
+            logger.exception(f"Failed to get worker info for {worker_id}")
             return None
 
     @staticmethod
@@ -698,7 +698,7 @@ class WorkerRegistry:
                 if info:
                     workers[worker_id] = info
         except Exception as exc:
-            logger.error(f"Failed to get workers info for backend {backend_id}: {exc}")
+            logger.exception(f"Failed to get workers info for backend {backend_id}")
         return workers
 
     @staticmethod
@@ -721,13 +721,13 @@ class WorkerRegistry:
                 if info:
                     workers[worker_id] = info
         except Exception as exc:
-            logger.error(f"Failed to get all workers info: {exc}")
+            logger.exception(f"Failed to get all workers info")
         return workers
 
     @staticmethod
     async def cleanup_dead_workers(
         redis_manager: WorkerRegistryRedis,
-        backend_id: Optional[str] = None,
+        backend_id: str | None = None,
     ) -> int:
         """Remove dead workers from the registry.
 
@@ -761,5 +761,5 @@ class WorkerRegistry:
                     cleanup_count += 1
                     logger.info(f"Cleaned up dead worker: {worker_id}")
         except Exception as exc:
-            logger.error(f"Failed to cleanup dead workers: {exc}")
+            logger.exception(f"Failed to cleanup dead workers")
         return cleanup_count

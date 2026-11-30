@@ -2,8 +2,6 @@ import os
 from pathlib import Path
 
 
-
-
 async def walk(directory: Path) -> list[Path]:
     all_files: list[Path] = []
     for root, _subdirs, files in os.walk(directory):

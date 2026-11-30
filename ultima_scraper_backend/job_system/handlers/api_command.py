@@ -21,11 +21,11 @@ to execute read-only API operations. It supports all API Explorer commands:
 from __future__ import annotations
 
 import asyncio
-import inspect
-import logging
 import base64
 import dataclasses
+import inspect
 import ipaddress
+import logging
 import os
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime
@@ -39,7 +39,9 @@ if TYPE_CHECKING:
 
 import json
 
-from ultima_scraper_backend.ultima_control.redis_service import publish_api_command_result
+from ultima_scraper_backend.ultima_control.redis_service import (
+    publish_api_command_result,
+)
 
 from ...helpers.user_summary import summarize_user
 from ...redis_channels import HOOKS_CHANNEL
@@ -300,8 +302,8 @@ async def _refresh_profile(
 ) -> dict[str, Any]:
     """Fetch profile data in one job; the API process owns persistence."""
     from ...api.routes.users import (
-        PROFILE_REFRESH_WORKER_TIMEOUT_SECONDS,
         PROFILE_LOOKUP_ROUTE_TIMEOUT_SECONDS,
+        PROFILE_REFRESH_WORKER_TIMEOUT_SECONDS,
         _lookup_site_user,
     )
     from ...database.helpers.user_sync import _fetch_socials, _get_value
@@ -1176,7 +1178,7 @@ async def handle_api_command_task(
         message = f"Command '{command}' completed successfully"
 
     except Exception as exc:
-        logger.exception(f"[{worker_id}] API command '{command}' failed: {exc}")
+        logger.exception(f"[{worker_id}] API command '{command}' failed")
         result_payload = {"error": str(exc)}
         success = False
         message = f"Command '{command}' failed: {exc}"
@@ -1222,7 +1224,8 @@ async def handle_api_command_task(
                 published = True
             except Exception as client_exc:
                 logger.debug(
-                    f"[{worker_id}] Direct Redis publish failed, falling back: {client_exc}"
+                    f"[{worker_id}] Direct Redis publish failed, falling back: {client_exc}",
+                    exc_info=True,
                 )
 
         if not published:
@@ -1230,7 +1233,7 @@ async def handle_api_command_task(
 
         logger.debug(f"[{worker_id}] Published API command result for {command}")
     except Exception as pub_exc:
-        logger.error(f"[{worker_id}] Failed to publish API command result: {pub_exc}")
+        logger.exception(f"[{worker_id}] Failed to publish API command result")
 
     return TaskResult(
         success=success,

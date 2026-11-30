@@ -10,8 +10,8 @@ import logging
 import socket
 import time
 from contextlib import suppress
-from datetime import datetime, timezone
-from typing import Any, List, cast
+from datetime import UTC, datetime
+from typing import Any, cast
 
 import aiohttp
 from aiohttp_socks import ProxyConnector
@@ -27,6 +27,7 @@ from ...helpers.age_verification import normalize_age_verification_state
 from ...helpers.proxy_url import resolve_proxy_target
 from ...manager import BackendManager
 from ...services.plugin_proxies import guard_proxy_assignment
+from ...sites import ENABLED_SITE_KEYS
 from ...usapi_initializer import (
     AssignedProxyResolutionError,
     resolve_assigned_proxy_url,
@@ -35,7 +36,6 @@ from ...usapi_initializer import (
 from ..dependencies import get_backend_manager, get_config
 from ._auth_event_utils import publish_auth_updated
 from .orders import _spendable_balance
-from ...sites import ENABLED_SITE_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ class AuthListResponse(BaseModel):
     """Response for listing auth credentials."""
 
     success: bool
-    auths: List[AuthCredential] = []
+    auths: list[AuthCredential] = []
     total: int = 0
     error: str | None = None
 
@@ -213,7 +213,7 @@ async def _apply_onlyfans_email_notifications(
             status_code=400,
             detail=f"Failed to update email notifications: {exc}",
         ) from exc
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise HTTPException(
             status_code=504,
             detail="Updating email notifications timed out",
@@ -291,13 +291,12 @@ async def _fetch_return_ip(proxy_url: str | None) -> str | None:
     try:
         async with aiohttp.ClientSession(
             connector=connector, timeout=timeout
-        ) as session:
-            async with session.get("https://api.ipify.org?format=json") as response:
-                if response.status != 200:
-                    return None
-                payload = await response.json()
-                ip_value = payload.get("ip")
-                return str(ip_value) if ip_value else None
+        ) as session, session.get("https://api.ipify.org?format=json") as response:
+            if response.status != 200:
+                return None
+            payload = await response.json()
+            ip_value = payload.get("ip")
+            return str(ip_value) if ip_value else None
     except Exception:
         return None
 
@@ -328,7 +327,7 @@ def list_auths(
     try:
         db_manager = MultiSiteDatabaseManager()
 
-        all_auths: List[AuthCredential] = []
+        all_auths: list[AuthCredential] = []
 
         # Get sites to query
         sites_to_query = [site.lower()] if site else list(ENABLED_SITE_KEYS)
@@ -522,9 +521,9 @@ async def get_auth_balance(
                 return None
             raw_balance = None
             if hasattr(user_obj, "credit_balance"):
-                raw_balance = getattr(user_obj, "credit_balance")
+                raw_balance = user_obj.credit_balance
             if raw_balance is None and hasattr(user_obj, "balance"):
-                raw_balance = getattr(user_obj, "balance")
+                raw_balance = user_obj.balance
             if raw_balance is None:
                 return None
             try:
@@ -544,18 +543,18 @@ async def get_auth_balance(
                     else None
                 )
             except Exception as exc:
-                logger.debug(f"Balance fetch via get_user failed: {exc}")
+                logger.debug(f"Balance fetch via get_user failed: {exc}", exc_info=True)
                 user_from_api = None
 
             if user_from_api is not None:
                 schedule_user_sync(user_from_api, site_lower)
                 raw_balance = None
                 if hasattr(user_from_api, "credit_balance"):
-                    raw_balance = getattr(user_from_api, "credit_balance")
+                    raw_balance = user_from_api.credit_balance
                 if raw_balance is None and hasattr(user_from_api, "creditBalance"):
-                    raw_balance = getattr(user_from_api, "creditBalance")
+                    raw_balance = user_from_api.creditBalance
                 if raw_balance is None and hasattr(user_from_api, "balance"):
-                    raw_balance = getattr(user_from_api, "balance")
+                    raw_balance = user_from_api.balance
                 if raw_balance is None and hasattr(user_from_api, "__raw__"):
                     raw_balance = getattr(user_from_api, "__raw__", {}).get(
                         "creditBalance"
@@ -584,7 +583,7 @@ async def get_auth_balance(
             balance = _extract_balance(me)
 
         if balance is None and hasattr(auth, "user"):
-            balance = _extract_balance(getattr(auth, "user"))
+            balance = _extract_balance(auth.user)
 
         if balance is not None:
             balance = await _spendable_balance(
@@ -886,7 +885,7 @@ async def test_auth(
                 ).first()
                 if auth:
                     auth.status = "error"
-                    auth.last_tested_at = datetime.now(timezone.utc)
+                    auth.last_tested_at = datetime.now(UTC)
                     auth.touch()
                     session.add(auth)
                     session.commit()
@@ -905,7 +904,7 @@ async def test_auth(
                     ).first()
                     if auth:
                         auth.status = "error"
-                        auth.last_tested_at = datetime.now(timezone.utc)
+                        auth.last_tested_at = datetime.now(UTC)
                         auth.touch()
                         session.add(auth)
                         session.commit()
@@ -947,7 +946,7 @@ async def test_auth(
                     ).first()
                     if auth:
                         auth.status = "valid"
-                        auth.last_tested_at = datetime.now(timezone.utc)
+                        auth.last_tested_at = datetime.now(UTC)
                         auth.is_age_verified = is_age_verified
                         auth.age_verification_required = age_verification_required
                         auth.touch()
@@ -967,7 +966,7 @@ async def test_auth(
                     status="valid",
                     message="Authentication is valid",
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 status = "timeout"
                 message = "Auth test timed out"
             except Exception as auth_error:
@@ -980,7 +979,7 @@ async def test_auth(
                 ).first()
                 if auth:
                     auth.status = status
-                    auth.last_tested_at = datetime.now(timezone.utc)
+                    auth.last_tested_at = datetime.now(UTC)
                     auth.touch()
                     session.add(auth)
                     session.commit()
@@ -1034,7 +1033,7 @@ async def test_auth(
                             ).first()
                             if auth:
                                 auth.status = "valid"
-                                auth.last_tested_at = datetime.now(timezone.utc)
+                                auth.last_tested_at = datetime.now(UTC)
                                 if site_lower == "onlyfans":
                                     auth.is_age_verified = is_age_verified
                                     auth.age_verification_required = (
@@ -1065,7 +1064,7 @@ async def test_auth(
                         ).first()
                         if auth:
                             auth.status = "invalid"
-                            auth.last_tested_at = datetime.now(timezone.utc)
+                            auth.last_tested_at = datetime.now(UTC)
                             auth.touch()
                             session.add(auth)
                             session.commit()
@@ -1076,14 +1075,14 @@ async def test_auth(
                         message="Authentication failed - credentials may be expired",
                     )
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             with site_db.get_session() as session:
                 auth = session.exec(
                     select(UserAuthModel).where(UserAuthModel.id == auth_id)
                 ).first()
                 if auth:
                     auth.status = "error"
-                    auth.last_tested_at = datetime.now(timezone.utc)
+                    auth.last_tested_at = datetime.now(UTC)
                     auth.touch()
                     session.add(auth)
                     session.commit()
@@ -1101,7 +1100,7 @@ async def test_auth(
                 ).first()
                 if auth:
                     auth.status = "error"
-                    auth.last_tested_at = datetime.now(timezone.utc)
+                    auth.last_tested_at = datetime.now(UTC)
                     auth.touch()
                     session.add(auth)
                     session.commit()
@@ -1109,7 +1108,7 @@ async def test_auth(
             return AuthTestResult(
                 success=False,
                 status="error",
-                message=f"Test failed: {str(auth_error)}",
+                message=f"Test failed: {auth_error!s}",
             )
         finally:
             # Ensure all websocket connections are closed
@@ -1228,7 +1227,7 @@ async def get_age_verification_url(
                     error="No verification URL returned - verification may not be required",
                 )
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return AgeVerificationResponse(
                 success=False,
                 error="Request timed out",
@@ -1237,7 +1236,7 @@ async def get_age_verification_url(
         except Exception as auth_error:
             return AgeVerificationResponse(
                 success=False,
-                error=f"Failed to get verification URL: {str(auth_error)}",
+                error=f"Failed to get verification URL: {auth_error!s}",
             )
 
     except HTTPException:
@@ -1311,7 +1310,7 @@ async def get_identity_verification_url(
                     error="No verification URL returned",
                 )
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return AgeVerificationResponse(
                 success=False,
                 error="Request timed out",
@@ -1320,7 +1319,7 @@ async def get_identity_verification_url(
         except Exception as auth_error:
             return AgeVerificationResponse(
                 success=False,
-                error=f"Failed to get identity verification URL: {str(auth_error)}",
+                error=f"Failed to get identity verification URL: {auth_error!s}",
             )
 
     except HTTPException:

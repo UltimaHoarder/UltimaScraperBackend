@@ -98,7 +98,7 @@ async def upload_media(
             thumbnail=request.thumbnail,
             upload_original=request.upload_original,
         )
-    except Exception as exc:  # noqa: BLE001 - the bucket refused or can't be reached
+    except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Upload failed: {exc}") from exc
     return UploadResponse(**vars(result))
 

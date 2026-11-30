@@ -36,14 +36,14 @@ class PluginRecord:
     """Runtime state for a single plugin."""
 
     __slots__ = (
-        "manifest",
-        "status",
-        "manifest_path",
-        "loaded_at",
-        "enabled_at",
         "disabled_at",
+        "enabled_at",
         "last_error",
+        "loaded_at",
+        "manifest",
+        "manifest_path",
         "revision",
+        "status",
     )
 
     def __init__(
@@ -152,7 +152,7 @@ class PluginRegistry:
                 self._plugins[plugin_id] = record
                 loaded.append(plugin_id)
             except Exception as exc:
-                logger.error("Failed to load plugin %s: %s", plugin_id, exc)
+                logger.exception("Failed to load plugin %s", plugin_id)
                 self._mark_invalid(plugin_id, str(exc))
 
         return loaded

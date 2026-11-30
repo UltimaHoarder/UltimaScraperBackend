@@ -35,7 +35,6 @@ from ultima_scraper_api import MediaType as APIMediaType
 from ultima_scraper_api.apis.onlyfans.classes.only_drm import (
     DRMMedia,
 )
-
 from ultima_scraper_db_archive import content_types as db_content_types
 
 from .path_formatter import FormatAttributes, PathFormatter
@@ -62,7 +61,7 @@ def _image_request_filename(segment: str) -> str | None:
     return None
 
 
-_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 
 
 def _is_fastevo_token(value: object) -> bool:
@@ -204,7 +203,7 @@ class MediaMetadata:
     content_metadata: ContentMetadata | None = field(default=None, repr=False)
 
     # Raw API data for debugging
-    __raw__: dict[str, Any] = field(default_factory=lambda: {}, repr=False)
+    __raw__: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_api_media(
@@ -438,7 +437,7 @@ class MediaMetadata:
         active_directory_format = Path(
             directory_format_override or download_setup.directory_format
         )
-        usernames = list(getattr(api_user, "get_usernames", lambda: [])() or [])
+        usernames = list(getattr(api_user, "get_usernames", list)() or [])
         user_username = usernames[0] if usernames else f"u{self.user_id}"
         if directory_hint is not None:
             for username in usernames:
@@ -840,9 +839,8 @@ class ContentMetadata:
                     media_metadata.content_metadata = content_metadata
                     content_metadata.medias.append(media_metadata)
                 except Exception as e:
-                    logger.error(
-                        f"Failed to convert media for content {content_id}: {e}",
-                        exc_info=True,
+                    logger.exception(
+                        f"Failed to convert media for content {content_id}",
                     )
 
         return content_metadata
@@ -1028,6 +1026,6 @@ class ContentMetadata:
                     if urlparse(media_url).path == target_path:
                         return media
         except Exception as e:
-            logger.warning(f"Failed to parse URL in find_media_by_url: {e}")
+            logger.warning(f"Failed to parse URL in find_media_by_url: {e}", exc_info=True)
 
         return None

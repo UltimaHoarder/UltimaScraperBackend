@@ -11,7 +11,7 @@ import json
 from collections import Counter, deque
 from collections.abc import Sequence
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import delete, func, select, text, update
@@ -176,7 +176,7 @@ class MPSTaskDefinitions:
                 })
             session.execute(insert(MPSTaskDefinitionModel), rows)
             stage.total += len(rows)
-            stage.updated_at = datetime.now(timezone.utc)
+            stage.updated_at = datetime.now(UTC)
             uploaded = stage.total
             if db_session is None:
                 session.commit()
@@ -288,7 +288,7 @@ class MPSTaskDefinitions:
         if manifest_id is not None:
             stage = self._locked_plan(session, manifest_id)
             stage.total = plan.total
-            stage.updated_at = datetime.now(timezone.utc)
+            stage.updated_at = datetime.now(UTC)
         session.execute(text("""
             UPDATE management.jobs SET args_json =
               (args_json::jsonb || CAST(:changes AS jsonb))::text WHERE job_id=:job_id
@@ -460,7 +460,7 @@ class MPSTaskDefinitions:
             source.summary_json = json.dumps({"candidate_count": total, "explicit_tasks": True})
             source.total, source.cursor, source.completed, source.failed = total, 0, 0, 0
             source.status = "ready"
-            source.updated_at = datetime.now(timezone.utc)
+            source.updated_at = datetime.now(UTC)
             stage.status = "definition"
             stage.updated_at = source.updated_at
             session.execute(delete(MPSCandidateRangeModel).where(MPSCandidateRangeModel.job_id == job_id))

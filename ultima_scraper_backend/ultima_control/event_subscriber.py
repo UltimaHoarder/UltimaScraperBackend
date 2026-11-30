@@ -23,10 +23,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import (
     Any,
-    Awaitable,
-    Callable,
     TypeVar,
     get_args,
     get_origin,
@@ -117,7 +116,7 @@ def _extract_event_type_from_handler(
         return None
 
     except Exception as e:
-        logger.debug(f"Could not extract event type from handler: {e}")
+        logger.debug(f"Could not extract event type from handler: {e}", exc_info=True)
         return None
 
 
@@ -322,7 +321,7 @@ class EventSubscriber:
                 await self._pubsub.unsubscribe()  # type: ignore
                 await self._pubsub.close()
             except Exception as e:
-                logger.debug(f"Error closing pubsub: {e}")
+                logger.debug(f"Error closing pubsub: {e}", exc_info=True)
             self._pubsub = None
 
         if self._task and not self._task.done():
@@ -342,7 +341,7 @@ class EventSubscriber:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.error(f"EventSubscriber error: {e}", exc_info=True)
+                logger.exception(f"EventSubscriber error")
 
             if self._running:
                 logger.info(
@@ -413,10 +412,10 @@ class EventSubscriber:
                 # Route to handlers
                 await self._route_event(channel, event_data)
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
             except Exception as e:
-                logger.error(f"Error processing message: {e}", exc_info=True)
+                logger.exception(f"Error processing message")
                 break  # Break to trigger reconnect
 
     async def _route_event(self, channel: str, event_data: dict[str, Any]) -> None:
@@ -438,10 +437,9 @@ class EventSubscriber:
         try:
             event = self._parse_event(event_data)
         except Exception as e:
-            logger.error(
-                f"Failed to parse event from channel {channel}: {e}\n"
+            logger.exception(
+                f"Failed to parse event from channel {channel}\n"
                 f"Event data: {event_data}",
-                exc_info=True,
             )
             return
 
@@ -451,7 +449,7 @@ class EventSubscriber:
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
         except Exception as e:
-            logger.error(f"Error dispatching event to handlers: {e}", exc_info=True)
+            logger.exception(f"Error dispatching event to handlers")
 
     def _parse_event(self, event_data: dict[str, Any]) -> BaseJobEvent:
         """Parse raw event dict into typed Pydantic model.

@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import exists, select, text
 from sqlalchemy.exc import IntegrityError
 from ultima_scraper_db_archive import UserModel
-from ultima_scraper_db_archive.favourites_models import FavouriteModel, SITES, TARGETS
+from ultima_scraper_db_archive.favourites_models import SITES, TARGETS, FavouriteModel
 
 
 def validate_key(site: str, entity_type: str, entity_id: int | None = None) -> None:

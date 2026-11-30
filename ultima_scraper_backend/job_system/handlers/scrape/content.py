@@ -9,16 +9,19 @@ from __future__ import annotations
 import inspect
 import json
 import logging
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import urlparse
 
 from ultima_scraper_api import ContentType
 
-from ....database.media_selection import BoundedPreview, page_byte_budget, positive_budget
-from ...metadata_models import ContentMetadata, MediaMetadata
+from ....database.media_selection import (
+    BoundedPreview,
+    page_byte_budget,
+    positive_budget,
+)
 from ....database.write_executor import serialize_content_write_item
 from ....database.write_queue import (
     DatabaseWriteClient,
@@ -26,6 +29,7 @@ from ....database.write_queue import (
     DatabaseWriteOperation,
     stable_command_id,
 )
+from ...metadata_models import ContentMetadata, MediaMetadata
 
 if TYPE_CHECKING:
     from ultima_scraper_api import content_types, user_types
@@ -771,7 +775,7 @@ async def _write_scrape_evidence(writer, selection, offset, errors):
 
 async def _iter_content_batches(
     user, content_type, max_items, job_id, worker_id, *, batch_size, on_progress=None
-) -> AsyncGenerator[list[Any], None]:
+) -> AsyncGenerator[list[Any]]:
     method = {
         ContentType.POSTS: "iter_posts",
         ContentType.ARCHIVED_POSTS: "iter_posts",
@@ -1044,9 +1048,8 @@ def _extract_media_urls(
                 if media_entry:
                     media_urls.append(media_entry)
             except Exception as exc:
-                logger.error(
-                    f"[{worker_id}] ❌ Failed to convert media to metadata for item {item_id}: {exc}",
-                    exc_info=True,
+                logger.exception(
+                    f"[{worker_id}] ❌ Failed to convert media to metadata for item {item_id}",
                 )
                 raise
 
@@ -1078,7 +1081,7 @@ def _extract_preview_media_ids(item: Any) -> list[int]:
                 f"Content has {len(preview_media_ids)} preview media IDs from get_previews(): {preview_media_ids}"
             )
         except Exception as e:
-            logger.warning(f"Failed to get previews via get_previews(): {e}")
+            logger.warning(f"Failed to get previews via get_previews(): {e}", exc_info=True)
             # Fall back to direct attribute access
             preview_media_ids = _coerce_preview_ids(
                 getattr(item, "previews", None) or getattr(item, "preview", [])

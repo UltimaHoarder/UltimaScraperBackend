@@ -11,11 +11,12 @@ import json
 import logging
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 import psutil
 from ultima_scraper_core.processes import finish_owned, run_blocking
+
 from ultima_scraper_backend.cluster import publish_presence
 from ultima_scraper_backend.redis.client import RedisManager
 
@@ -73,7 +74,7 @@ class SystemStats:
 
     backend_id: str
     timestamp: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
 
     # CPU stats
@@ -178,7 +179,7 @@ class SystemStatsReporter:
         try:
             disk_io = psutil.disk_io_counters(perdisk=True)
         except Exception as exc:
-            logger.debug(f"Could not read disk I/O counters: {exc}")
+            logger.debug(f"Could not read disk I/O counters: {exc}", exc_info=True)
             disk_io = {}
 
         current_timestamp = time.monotonic()
@@ -250,7 +251,7 @@ class SystemStatsReporter:
         try:
             net_io = psutil.net_io_counters(pernic=True)
         except Exception as exc:
-            logger.debug(f"Could not read network I/O counters: {exc}")
+            logger.debug(f"Could not read network I/O counters: {exc}", exc_info=True)
             self._prev_network_io.clear()
             self._prev_network_timestamp = None
             return []
@@ -314,7 +315,7 @@ class SystemStatsReporter:
             stats.network = self._collect_network_stats()
 
         except Exception as exc:
-            logger.error(f"Error collecting system stats: {exc}", exc_info=True)
+            logger.exception(f"Error collecting system stats")
 
         return stats
 
@@ -353,13 +354,13 @@ class SystemStatsReporter:
                     )
 
                 except Exception as exc:
-                    logger.error(f"Error in stats reporting loop: {exc}", exc_info=True)
+                    logger.exception(f"Error in stats reporting loop")
 
                 # Wait for next interval or stop signal
                 try:
                     await asyncio.wait_for(self._stop_event.wait(), timeout=self.interval)
                     break  # Stop signal received
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass  # Continue to next iteration
         finally:
             self._running = False
@@ -394,7 +395,7 @@ class SystemStatsReporter:
             async def finish() -> None:
                 try:
                     await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     logger.warning("Stats reporter did not stop gracefully, cancelling")
                     task.cancel()
                 except asyncio.CancelledError:
@@ -455,5 +456,5 @@ class SystemStatsReporter:
             if data:
                 return SystemStats.from_json(data)
         except Exception as exc:
-            logger.error(f"Error fetching stats for {backend_id}: {exc}")
+            logger.exception(f"Error fetching stats for {backend_id}")
         return None

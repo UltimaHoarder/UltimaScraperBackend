@@ -48,16 +48,16 @@ class PluginSecret:
     """A single secret entry for one endpoint / target."""
 
     __slots__ = (
+        "active_secret_hash",
+        "active_secret_value",
+        "created_at",
+        "grace_deadline",
         "plugin_id",
+        "previous_secret_hash",
+        "previous_secret_value",
+        "rotated_at",
         "scope_kind",
         "scope_name",
-        "active_secret_value",
-        "active_secret_hash",
-        "previous_secret_value",
-        "previous_secret_hash",
-        "grace_deadline",
-        "created_at",
-        "rotated_at",
     )
 
     def __init__(

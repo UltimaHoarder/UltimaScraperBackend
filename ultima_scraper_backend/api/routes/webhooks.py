@@ -8,9 +8,19 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from ...config_settings_sync import ConfigVersionConflict, ConfigVersionRequired, persist_config_snapshot
+from ...config_settings_sync import (
+    ConfigVersionConflict,
+    ConfigVersionRequired,
+    persist_config_snapshot,
+)
 from ...security import validate_outbound_url
-from ...webhook_config import HOOK_CATALOG, HookDefinition, SiteName, SiteWebhookRouting, effective_site_routing
+from ...webhook_config import (
+    HOOK_CATALOG,
+    HookDefinition,
+    SiteName,
+    SiteWebhookRouting,
+    effective_site_routing,
+)
 from ..dependencies import get_config
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])

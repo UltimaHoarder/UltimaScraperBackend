@@ -1,5 +1,6 @@
 """Shared creator and availability filters for favourite pages and counts."""
 from typing import Annotated, Literal
+
 from fastapi import HTTPException, Query
 
 Availability = Literal["available", "inactive", "deleted", "expired", "unavailable"]

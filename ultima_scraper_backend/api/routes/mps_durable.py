@@ -4,12 +4,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
-
+from datetime import UTC, datetime
 from typing import Any
+
 from fastapi import HTTPException
-from ...database.write_queue import DatabaseWriteClient, DatabaseWriteOperation, stable_command_id
+
+from ...database.write_queue import (
+    DatabaseWriteClient,
+    DatabaseWriteOperation,
+    stable_command_id,
+)
 from ...job_system import Job, JobStorage, TaskState, durable
+
 
 async def _prepare_retry_job(plan: dict[str, Any], *, request: Any, backend: Any) -> dict[str, Any]:
     """Clone under the source edit lease using SQL history and its live window."""
@@ -133,7 +139,7 @@ async def create_job(
     )
     default_job_name = (
         f"MPS {scope.site_display} "
-        f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S UTC}"
+        f"{datetime.now(UTC):%Y-%m-%d %H:%M:%S UTC}"
     )
     job = Job.create(
         name=(

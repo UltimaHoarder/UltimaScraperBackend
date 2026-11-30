@@ -15,13 +15,12 @@ import os
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import text
-
 from ultima_scraper_db_archive.global_db import get_global_engine
 
 from ...models.backend import BackendInstance
+from ...redis_events import publish_ws_event
 from ...runtime_mode import is_api_only_runtime
 from ..dependencies import get_backend_instance
-from ...redis_events import publish_ws_event
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +165,7 @@ async def toggle_distributed_mode(
         )
 
     except Exception as e:
-        logger.error(f"Failed to toggle distributed mode: {e}", exc_info=True)
+        logger.exception(f"Failed to toggle distributed mode")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 

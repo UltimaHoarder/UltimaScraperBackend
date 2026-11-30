@@ -99,7 +99,7 @@ def ledger_archiver_main() -> None:
             if client is not None:
                 try:
                     await client.aclose()
-                except Exception:  # noqa: BLE001 - shutting down
+                except Exception:
                     logger.debug("Archiver Redis close failed", exc_info=True)
 
     asyncio.run(main(), loop_factory=uvloop.new_event_loop)

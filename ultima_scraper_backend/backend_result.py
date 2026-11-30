@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
 
 @dataclass(slots=True)
@@ -12,4 +12,4 @@ class BackendResult:
 
     success: bool
     message: str
-    payload: Optional[dict[str, Any]] = None
+    payload: dict[str, Any] | None = None

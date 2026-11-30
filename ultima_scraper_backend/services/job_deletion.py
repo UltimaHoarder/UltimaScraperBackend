@@ -10,8 +10,8 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import text
 
-from ..database.threads import run_database_call
 from ..database.receipt_retention import pending_write_inventory
+from ..database.threads import run_database_call
 from ..job_system.ledger import ExecutionLedger
 from ..job_system.ledger_runtime import _ServiceRetry, database_unavailable
 from ..job_system.storage import JobStorage
@@ -70,7 +70,7 @@ def _lease_heartbeat(lease):
         while not stop.wait(LEASE_HEARTBEAT_SECONDS):
             try:
                 lease.execute(text("SELECT 1"))
-            except Exception:  # noqa: BLE001 - the caller's next lease read reports it
+            except Exception:
                 logger.warning("Job deletion lease heartbeat failed", exc_info=True)
                 return
 

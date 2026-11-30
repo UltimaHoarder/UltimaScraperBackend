@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 class StateEntry:
     """A single stored value."""
 
-    __slots__ = ("key", "value", "updated_at", "updated_by", "reason")
+    __slots__ = ("key", "reason", "updated_at", "updated_by", "value")
 
     def __init__(
         self,
@@ -72,7 +72,7 @@ class StateEntry:
 
 
 class AuditEntry:
-    __slots__ = ("key", "old_value", "new_value", "actor", "reason", "timestamp")
+    __slots__ = ("actor", "key", "new_value", "old_value", "reason", "timestamp")
 
     def __init__(
         self,

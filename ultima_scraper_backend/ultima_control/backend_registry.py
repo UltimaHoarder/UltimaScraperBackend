@@ -7,9 +7,10 @@ import json
 import logging
 import platform
 import socket
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Callable, Protocol, TypeGuard
+from datetime import UTC, datetime
+from typing import Any, Protocol, TypeGuard
 
 from ultima_scraper_backend.cluster import get_cluster_id, public_api_url
 
@@ -111,10 +112,10 @@ class BackendInfo:
     capabilities: list[str] = field(default_factory=_empty_capabilities)
     metadata: dict[str, object] = field(default_factory=_empty_metadata)
     started_at: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
     last_heartbeat: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
     # Shared by every backend on the same database (see ultima_scraper_backend.cluster).
     cluster_id: str | None = None
@@ -148,7 +149,7 @@ class BackendInfo:
     @classmethod
     def from_dict(cls, data: dict[str, object]) -> BackendInfo:
         """Create from dictionary."""
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         return cls(
             backend_id=_coerce_str(data.get("backend_id")),
             hostname=_coerce_str(data.get("hostname")),
@@ -318,7 +319,7 @@ class BackendRegistry:
             await self._refresh_cluster_id()
             info = self._get_backend_info()
             info.status = "online"
-            info.last_heartbeat = datetime.now(timezone.utc).isoformat()
+            info.last_heartbeat = datetime.now(UTC).isoformat()
 
             # Store backend info with TTL
             backend_key = self._backend_key()
@@ -334,7 +335,7 @@ class BackendRegistry:
             logger.info(f"Backend {self.backend_id} registered successfully")
             return True
         except Exception as exc:
-            logger.error(f"Failed to register backend: {exc}")
+            logger.exception(f"Failed to register backend")
             return False
 
     async def unregister(self) -> bool:
@@ -354,7 +355,7 @@ class BackendRegistry:
             logger.info(f"Backend {self.backend_id} unregistered successfully")
             return True
         except Exception as exc:
-            logger.error(f"Failed to unregister backend: {exc}")
+            logger.exception(f"Failed to unregister backend")
             return False
 
     async def update_status(
@@ -378,7 +379,7 @@ class BackendRegistry:
             info.status = status
             info.load = load
             info.worker_count = worker_count
-            info.last_heartbeat = datetime.now(timezone.utc).isoformat()
+            info.last_heartbeat = datetime.now(UTC).isoformat()
 
             backend_key = self._backend_key()
             await self.redis.set(backend_key, info.to_json(), ex=self.ttl)
@@ -386,7 +387,7 @@ class BackendRegistry:
             logger.debug(f"Backend {self.backend_id} status updated: {status}")
             return True
         except Exception as exc:
-            logger.error(f"Failed to update backend status: {exc}")
+            logger.exception(f"Failed to update backend status")
             return False
 
     async def update_max_workers(self, max_workers: int) -> bool:
@@ -402,7 +403,7 @@ class BackendRegistry:
             self.max_workers = max_workers
             info = self._get_backend_info()
             info.max_workers = max_workers
-            info.last_heartbeat = datetime.now(timezone.utc).isoformat()
+            info.last_heartbeat = datetime.now(UTC).isoformat()
 
             backend_key = self._backend_key()
             await self.redis.set(backend_key, info.to_json(), ex=self.ttl)
@@ -411,7 +412,7 @@ class BackendRegistry:
             )
             return True
         except Exception as exc:
-            logger.error(f"Failed to update max workers: {exc}")
+            logger.exception(f"Failed to update max workers")
             return False
 
     async def heartbeat(self) -> bool:
@@ -424,7 +425,7 @@ class BackendRegistry:
             # Update heartbeat timestamp
             heartbeat_data = {
                 "backend_id": self.backend_id,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             }
             heartbeat_key = self._heartbeat_key()
             await self.redis.set(heartbeat_key, json.dumps(heartbeat_data), ex=self.ttl)
@@ -442,7 +443,7 @@ class BackendRegistry:
             logger.debug(f"Backend {self.backend_id} heartbeat sent")
             return True
         except Exception as exc:
-            logger.error(f"Failed to send heartbeat: {exc}")
+            logger.exception(f"Failed to send heartbeat")
             return False
 
     async def start_heartbeat(self) -> None:
@@ -476,7 +477,7 @@ class BackendRegistry:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                logger.error(f"Heartbeat loop error: {exc}")
+                logger.exception(f"Heartbeat loop error")
                 await asyncio.sleep(self.heartbeat_interval)
 
     @staticmethod
@@ -493,7 +494,7 @@ class BackendRegistry:
             backend_ids = await redis_manager.smembers(BackendRegistry.BACKENDS_SET)
             return sorted(backend_ids)
         except Exception as exc:
-            logger.error(f"Failed to list backends: {exc}")
+            logger.exception(f"Failed to list backends")
             return []
 
     @staticmethod
@@ -517,7 +518,7 @@ class BackendRegistry:
                 return BackendInfo.from_json(data)
             return None
         except Exception as exc:
-            logger.error(f"Failed to get backend info for {backend_id}: {exc}")
+            logger.exception(f"Failed to get backend info for {backend_id}")
             return None
 
     @staticmethod
@@ -540,7 +541,7 @@ class BackendRegistry:
                 if info:
                     backends[backend_id] = info
         except Exception as exc:
-            logger.error(f"Failed to get all backends: {exc}")
+            logger.exception(f"Failed to get all backends")
         return backends
 
     @staticmethod
@@ -565,5 +566,5 @@ class BackendRegistry:
                     cleanup_count += 1
                     logger.info(f"Cleaned up dead backend: {backend_id}")
         except Exception as exc:
-            logger.error(f"Failed to cleanup dead backends: {exc}")
+            logger.exception(f"Failed to cleanup dead backends")
         return cleanup_count

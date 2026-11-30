@@ -14,7 +14,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Generator
-from typing import Any, Literal, Optional, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from urllib.parse import parse_qs, urlparse
 
 from sqlalchemy import Engine, event, text
@@ -23,7 +23,6 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool, QueuePool
 from sqlmodel import Session, create_engine
 from ultima_scraper_core import runtime_env_value
-
 from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgres_site import (
     metadata_obj as db_metadata,
 )
@@ -103,7 +102,7 @@ class PostgreSQLDatabaseManager(BaseDatabaseManager):
         connection_string: str,
         auto_create: bool = False,
         read_only: bool = False,
-        engine: Optional[Engine] = None,
+        engine: Engine | None = None,
         use_async: bool = False,
         pool_size: int = 8,
         max_overflow: int = 8,
@@ -540,7 +539,7 @@ class PostgreSQLDatabaseManager(BaseDatabaseManager):
         return self._session_factory()
 
     @contextlib.contextmanager
-    def session_scope(self) -> Generator[Session, None, None]:
+    def session_scope(self) -> Generator[Session]:
         """Yield a session wrapped in ``Session.begin()`` with timing logs."""
         session = self.get_session()
         start = time.perf_counter()

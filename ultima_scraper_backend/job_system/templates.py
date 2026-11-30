@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional, cast
+from datetime import UTC, datetime
+from typing import Any, cast
 
 from ultima_scraper_api import ContentType
 
@@ -26,19 +27,19 @@ _TEMPLATE_PAYLOAD_METADATA_KEYS = frozenset(
 )
 
 
-def _default_str_list() -> List[str]:
+def _default_str_list() -> list[str]:
     return []
 
 
-def _default_any_dict() -> Dict[str, Any]:
+def _default_any_dict() -> dict[str, Any]:
     return {}
 
 
-def _default_payload() -> Dict[str, Any]:
+def _default_payload() -> dict[str, Any]:
     return {}
 
 
-def _default_parameter_list() -> List["TemplateParameterDefinition"]:
+def _default_parameter_list() -> list[TemplateParameterDefinition]:
     return []
 
 
@@ -51,7 +52,7 @@ def _strip_template_payload_metadata(value: Any) -> Any:
             if str(key) not in _TEMPLATE_PAYLOAD_METADATA_KEYS
         }
     if isinstance(value, list):
-        sequence = cast(List[Any], value)
+        sequence = cast(list[Any], value)
         return [_strip_template_payload_metadata(item) for item in sequence]
     return value
 
@@ -94,7 +95,7 @@ class RetryPolicy:
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any] | None) -> "RetryPolicy":
+    def from_dict(cls, data: Mapping[str, Any] | None) -> RetryPolicy:
         if not data:
             return cls()
         return cls(
@@ -107,13 +108,13 @@ class RetryPolicy:
 @dataclass
 class BackendStrategy:
     mode: str = "auto"  # auto, fixed, prompt
-    backend_id: Optional[str] = None
+    backend_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {"mode": self.mode, "backend_id": self.backend_id}
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any] | None) -> "BackendStrategy":
+    def from_dict(cls, data: Mapping[str, Any] | None) -> BackendStrategy:
         if not data:
             return cls()
         return cls(
@@ -128,7 +129,7 @@ class TemplateParameterDefinition:
     required: bool = True
     default: Any = None
     description: str = ""
-    choices: Optional[List[Any]] = None
+    choices: list[Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -141,7 +142,7 @@ class TemplateParameterDefinition:
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "TemplateParameterDefinition":
+    def from_dict(cls, data: Mapping[str, Any]) -> TemplateParameterDefinition:
         return cls(
             name=str(data["name"]),
             type=str(data.get("type", "string")),
@@ -202,18 +203,18 @@ class TemplateParameterDefinition:
 
 @dataclass
 class JobTemplateTaskDefinition:
-    name: Optional[str]
+    name: str | None
     task_type: TaskType
     site_name_template: str
     user_id_template: str
     content_type_template: str
-    user_username_template: Optional[str] = None
-    auth_id_template: Optional[str] = None
+    user_username_template: str | None = None
+    auth_id_template: str | None = None
     payload_template: Mapping[str, Any] = field(default_factory=_default_payload)
-    capabilities: List[str] = field(default_factory=_default_str_list)
-    depends_on: List[str] = field(default_factory=_default_str_list)
-    ip_lock_key_template: Optional[str] = None
-    max_attempts: Optional[int] = None
+    capabilities: list[str] = field(default_factory=_default_str_list)
+    depends_on: list[str] = field(default_factory=_default_str_list)
+    ip_lock_key_template: str | None = None
+    max_attempts: int | None = None
     dedupe_override: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -240,7 +241,7 @@ class JobTemplateTaskDefinition:
                 mapping = cast(Mapping[str, Any], obj)
                 return {str(key): _convert(value) for key, value in mapping.items()}
             if isinstance(obj, list):
-                sequence = cast(List[Any], obj)
+                sequence = cast(list[Any], obj)
                 return [_convert(item) for item in sequence]
             return obj
 
@@ -248,7 +249,7 @@ class JobTemplateTaskDefinition:
         return cast(dict[str, Any], _strip_template_payload_metadata(converted))
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "JobTemplateTaskDefinition":
+    def from_dict(cls, data: Mapping[str, Any]) -> JobTemplateTaskDefinition:
         return cls(
             name=data.get("name"),
             task_type=TaskType(data["task_type"]),
@@ -276,12 +277,12 @@ class JobTemplateTaskDefinition:
 
 @dataclass
 class TemplateOverrides:
-    priority: Optional[int] = None
-    backend_strategy: Optional[BackendStrategy] = None
-    retry_policy: Optional[RetryPolicy] = None
-    schedule_at: Optional[str] = None
-    job_name: Optional[str] = None
-    metadata: Optional[dict[str, Any]] = None
+    priority: int | None = None
+    backend_strategy: BackendStrategy | None = None
+    retry_policy: RetryPolicy | None = None
+    schedule_at: str | None = None
+    job_name: str | None = None
+    metadata: dict[str, Any] | None = None
 
 
 @dataclass
@@ -289,11 +290,11 @@ class JobTemplateInstantiation:
     template_id: str
     template_name: str
     job_name: str
-    tasks: List[Task]
+    tasks: list[Task]
     priority: int
     retry_policy: RetryPolicy
     backend_strategy: BackendStrategy
-    schedule_at: Optional[str]
+    schedule_at: str | None
     metadata: dict[str, Any]
     parameter_values: dict[str, Any]
 
@@ -303,24 +304,24 @@ class JobTemplate:
     name: str
     description: str
     created_by: str
-    tasks: List[JobTemplateTaskDefinition]
-    parameters: List[TemplateParameterDefinition] = field(
+    tasks: list[JobTemplateTaskDefinition]
+    parameters: list[TemplateParameterDefinition] = field(
         default_factory=_default_parameter_list
     )
     template_id: str = field(
         default_factory=lambda: f"template-{uuid.uuid4().hex[:10]}"
     )
     created_at: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
     updated_at: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+        default_factory=lambda: datetime.now(UTC).isoformat()
     )
     default_priority: int = 0
     retry_policy: RetryPolicy = field(default_factory=RetryPolicy)
     backend_strategy: BackendStrategy = field(default_factory=BackendStrategy)
-    job_name_template: Optional[str] = None
-    default_schedule_at: Optional[str] = None
+    job_name_template: str | None = None
+    default_schedule_at: str | None = None
     metadata: dict[str, Any] = field(default_factory=_default_any_dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -342,17 +343,17 @@ class JobTemplate:
         }
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "JobTemplate":
+    def from_dict(cls, data: Mapping[str, Any]) -> JobTemplate:
         return cls(
             template_id=str(data["template_id"]),
             name=str(data["name"]),
             description=str(data.get("description", "")),
             created_by=str(data.get("created_by", "system")),
             created_at=str(
-                data.get("created_at", datetime.now(timezone.utc).isoformat())
+                data.get("created_at", datetime.now(UTC).isoformat())
             ),
             updated_at=str(
-                data.get("updated_at", datetime.now(timezone.utc).isoformat())
+                data.get("updated_at", datetime.now(UTC).isoformat())
             ),
             default_priority=int(data.get("default_priority", 0)),
             retry_policy=RetryPolicy.from_dict(data.get("retry_policy")),
@@ -375,7 +376,7 @@ class JobTemplate:
         parameter_values: ParameterDict,
         *,
         created_by: str,
-        overrides: Optional[TemplateOverrides] = None,
+        overrides: TemplateOverrides | None = None,
     ) -> JobTemplateInstantiation:
         usable_params = self._prepare_parameters(parameter_values)
         tokens = self._build_tokens(usable_params, created_by)
@@ -448,12 +449,12 @@ class JobTemplate:
             "template_id": self.template_id,
             "template_name": self.name,
             "created_by": created_by,
-            "now": datetime.now(timezone.utc).isoformat(),
+            "now": datetime.now(UTC).isoformat(),
         }
         return tokens
 
-    def _instantiate_tasks(self, tokens: Mapping[str, Any]) -> List[Task]:
-        instantiated: List[Task] = []
+    def _instantiate_tasks(self, tokens: Mapping[str, Any]) -> list[Task]:
+        instantiated: list[Task] = []
         alias_map: dict[str, str] = {}
         # A scrape with its own download task here must not get another from
         # download_media when the job is expanded (the built-in template sets both).
@@ -506,7 +507,7 @@ class JobTemplate:
                 else None
             )
 
-            depends_on_ids: List[str] = []
+            depends_on_ids: list[str] = []
             for dependency in definition.depends_on:
                 if dependency not in alias_map:
                     raise ValueError(
@@ -537,7 +538,7 @@ class JobTemplate:
 
         return instantiated
 
-    def _render(self, template: Optional[str], tokens: Mapping[str, Any]) -> Any:
+    def _render(self, template: str | None, tokens: Mapping[str, Any]) -> Any:
         if template is None:
             return None
         try:
@@ -557,7 +558,7 @@ class JobTemplate:
                 key: self._render_value(val, tokens) for key, val in mapping.items()
             }
         if isinstance(value, list):
-            sequence = cast(List[Any], value)
+            sequence = cast(list[Any], value)
             return [self._render_value(item, tokens) for item in sequence]
         return value
 
@@ -580,7 +581,7 @@ class JobTemplateStore:
         if existing:
             raise ValueError(f"Template name '{template.name}' already exists")
 
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         template.created_at = template.created_at or now
         template.updated_at = now
 
@@ -590,26 +591,26 @@ class JobTemplateStore:
         )
         await self.redis.zadd(
             _TEMPLATE_SET_KEY,
-            {template.template_id: datetime.now(timezone.utc).timestamp()},
+            {template.template_id: datetime.now(UTC).timestamp()},
         )
         return template
 
-    async def get_template(self, template_id: str) -> Optional[JobTemplate]:
+    async def get_template(self, template_id: str) -> JobTemplate | None:
         raw = await self.redis.get(self._template_key(template_id))
         if not raw:
             return None
         data = json.loads(raw)
         return JobTemplate.from_dict(data)
 
-    async def get_template_by_name(self, name: str) -> Optional[JobTemplate]:
+    async def get_template_by_name(self, name: str) -> JobTemplate | None:
         template_id = await self.redis.get(self._name_key(name))
         if not template_id:
             return None
         return await self.get_template(str(template_id))
 
-    async def list_templates(self) -> List[JobTemplate]:
+    async def list_templates(self) -> list[JobTemplate]:
         template_ids = await self.redis.zrange(_TEMPLATE_SET_KEY, 0, -1)
-        results: List[JobTemplate] = []
+        results: list[JobTemplate] = []
         for template_id in template_ids:
             if isinstance(template_id, tuple):
                 template_id = template_id[0]
@@ -624,7 +625,7 @@ class JobTemplateStore:
         parameter_values: ParameterDict,
         *,
         created_by: str,
-        overrides: Optional[TemplateOverrides] = None,
+        overrides: TemplateOverrides | None = None,
     ) -> JobTemplateInstantiation:
         template = await self.get_template(template_id)
         if not template:

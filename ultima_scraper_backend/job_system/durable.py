@@ -6,23 +6,35 @@ import json
 import logging
 from collections import Counter
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
+
 from redis.exceptions import WatchError
-from ..redis_channels import KEY_PREFIX
+
 from ..database.mps_manifest import MPSManifestStore
 from ..database.write_queue import (
     DatabaseWriteClient,
     DatabaseWriteOperation,
-    stable_command_id,
     _positive_int_env,
+    stable_command_id,
 )
-from . import Job, JobManager, JobSchedule, JobStorage, JobState, Task, TaskState, mps_attempt, mps_state
+from ..redis_channels import KEY_PREFIX
+from . import (
+    Job,
+    JobManager,
+    JobSchedule,
+    JobState,
+    JobStorage,
+    Task,
+    TaskState,
+    mps_attempt,
+    mps_state,
+    runtime_admission,
+)
 from .payloads import ScrapeTaskPayload
 from .resources import terminal_job_state, window_policy
 from .task_sources import ready_tasks
-from . import runtime_admission
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +217,7 @@ async def cancel_waiting_job(manager: JobManager, job_id: str, *, reason: str) -
         job = job_from_plan(plan)
         if job.state in {JobState.COMPLETED, JobState.CANCELLED}:
             raise RuntimeError(f"Job is already {job.state.value}")
-        completed_at = datetime.now(timezone.utc).isoformat()
+        completed_at = datetime.now(UTC).isoformat()
         result = await manager.database_writes.submit(
             DatabaseWriteOperation.SYNC_JOB_STATUS,
             {"job_id": job_id, "status": "cancelled", "completed_at": completed_at,
@@ -331,8 +343,8 @@ async def ensure_job(
     if schedule_pending(job) and job.schedule.scheduled_for:
         due = datetime.fromisoformat(job.schedule.scheduled_for)
         if due.tzinfo is None:
-            due = due.replace(tzinfo=timezone.utc)
-        if due > datetime.now(timezone.utc):
+            due = due.replace(tzinfo=UTC)
+        if due > datetime.now(UTC):
             raise runtime_admission.RuntimeAdmissionDeferred(f"Job {job_id} is waiting for its scheduled time")
     config = job.to_config(include_task_ids=False).to_dict()
     state = {

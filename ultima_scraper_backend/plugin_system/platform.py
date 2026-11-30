@@ -409,6 +409,7 @@ class PluginPlatform(PluginServices):
                 logger.warning(
                     "Plugin %s shutdown state could not be saved: %s",
                     plugin_id, type(error).__name__,
+                    exc_info=True,
                 )
 
     def runtime_tasks(self) -> list[asyncio.Task[None]]:
@@ -721,7 +722,7 @@ class PluginPlatform(PluginServices):
                             websocket_client.recv(),
                             timeout=float(rd.websocket.heartbeat_interval_seconds),
                         )
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         await self._send_session_heartbeat(plugin_id, rd)
                         continue
 
@@ -745,6 +746,7 @@ class PluginPlatform(PluginServices):
                         "Websocket supervisor for %s exceeded max retries (%s)",
                         plugin_id,
                         max_retries,
+                        exc_info=True,
                     )
                     return
                 await asyncio.sleep(backoff_seconds)

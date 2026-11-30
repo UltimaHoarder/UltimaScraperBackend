@@ -7,10 +7,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import uuid4
+
 from redis.exceptions import WatchError
+
 from ..models.backend import BackendInstance
 from ..redis_channels import KEY_PREFIX
 from ..redis_events import publish_ws_event
@@ -70,7 +72,7 @@ async def _set_mps_materialization_state(
         "materialization_status": status,
         "materialized_tasks": completed,
         "materialization_total": total,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
     }
     if error:
         updates["materialization_error"] = error[:1000]

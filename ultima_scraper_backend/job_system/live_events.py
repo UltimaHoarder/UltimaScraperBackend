@@ -65,7 +65,7 @@ def _after_commit(session) -> None:
         return
     try:
         publisher(payloads)
-    except Exception:  # noqa: BLE001 - live hints never fail a committed write
+    except Exception:
         logger.debug("Could not queue live task events", exc_info=True)
 
 
@@ -120,7 +120,7 @@ class RedisPublisher:
                     for payload in payloads:
                         pipeline.publish(HOOKS_CHANNEL, json.dumps(payload))
                 pipeline.execute()
-            except Exception:  # noqa: BLE001 - drop this batch; reconnect next time
+            except Exception:
                 client = None
                 self.dropped += sum(len(payloads) for payloads in batches)
                 if time.monotonic() - warned_at > 60:

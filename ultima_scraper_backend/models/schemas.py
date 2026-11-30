@@ -13,9 +13,9 @@ from ..job_system.payloads import (
 )
 
 __all__ = [
-    "DefaultPayload",
-    "ScrapeTaskPayload",
-    "DownloadTaskPayload",
     "APICommandTaskPayload",
+    "DefaultPayload",
+    "DownloadTaskPayload",
+    "ScrapeTaskPayload",
 ]
 

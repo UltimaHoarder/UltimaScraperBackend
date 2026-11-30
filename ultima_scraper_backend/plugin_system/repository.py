@@ -826,7 +826,7 @@ class PluginRepository(DurablePluginRepository):
             connection.execute("DELETE FROM plugin_repository_meta WHERE key LIKE ?", (f"plugin:{plugin_id}:host:%",))
             for table in tables:
                 cursor = connection.execute(
-                    f"DELETE FROM {table} WHERE plugin_id = ?",  # noqa: S608
+                    f"DELETE FROM {table} WHERE plugin_id = ?",
                     (plugin_id,),
                 )
                 counts[table] = cursor.rowcount
@@ -989,7 +989,7 @@ class PluginRepository(DurablePluginRepository):
                 return None
             try:
                 return json.loads(path.read_text(encoding="utf-8"))
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 raise RuntimeError(
                     f"Could not import legacy plugin runtime file {path}; "
                     "the source was retained and must be repaired before retrying"

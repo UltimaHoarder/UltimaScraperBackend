@@ -14,8 +14,9 @@ from __future__ import annotations
 import json
 import logging
 from collections import deque
-from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol, Union, cast
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sqlmodel import Session, select
 from ultima_scraper_api import get_site_title
@@ -26,10 +27,11 @@ from ultima_scraper_api.apis.onlyfans.classes.websocket.messages.toast import (
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Engine
+    from ultima_scraper_api import UltimaScraperAPI
+
+    from ultima_scraper_backend.workers.worker_pool import Worker
 
     from .manager import BackendManager
-    from ultima_scraper_backend.workers.worker_pool import Worker
-    from ultima_scraper_api import UltimaScraperAPI
 
 from ultima_scraper_core.typings.guards import (
     has_auth_id,
@@ -40,10 +42,12 @@ from ultima_scraper_core.typings.guards import (
     has_subscriptions,
     has_ultima_scraper_api,
 )
+from ultima_scraper_db_archive.site import SubscriptionModel, UserModel
+
 from ultima_scraper_backend.helpers.background_tasks import spawn_background_task
 from ultima_scraper_backend.redis.keys import WATCHES_PAUSED_KEY
 from ultima_scraper_backend.redis_channels import HOOKS_CHANNEL, KEY_PREFIX
-from ultima_scraper_db_archive.site import SubscriptionModel, UserModel
+
 from .sites import SUPPORTED_SITE_KEYS
 
 logger = logging.getLogger(__name__)
@@ -55,10 +59,10 @@ DEFAULT_SUBSCRIPTION_DAYS = 30
 
 def _renew_lapsed_subscription(subscription: SubscriptionModel) -> bool:
     """Reactivate a saved subscription that a new subscribed event shows has lapsed."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires_at = subscription.expires_at
     if expires_at is not None and expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
+        expires_at = expires_at.replace(tzinfo=UTC)
     if subscription.active and (expires_at is None or expires_at > now):
         return False
     subscription.active = True
@@ -73,7 +77,7 @@ class UserInfoProtocol(Protocol):
     def is_performer(self) -> bool: ...
 
 
-def _extract_source_id(source_id: Optional[Union[str, int]]) -> Optional[int]:
+def _extract_source_id(source_id: str | int | None) -> int | None:
     """Extract and convert source_id to integer.
 
     Handles formats like:
@@ -106,7 +110,7 @@ def _extract_source_id(source_id: Optional[Union[str, int]]) -> Optional[int]:
     return None
 
 
-def _extract_site_name(source_id: Optional[Union[str, int]]) -> str:
+def _extract_site_name(source_id: str | int | None) -> str:
     """Extract site name from source_id.
 
     Handles formats like:
@@ -158,7 +162,7 @@ class WebSocketActionHandler:
     - Messages are routed to correct site API based on source_id prefix
     """
 
-    def __init__(self, backend_or_worker: Union[BackendManager, Worker]) -> None:
+    def __init__(self, backend_or_worker: BackendManager | Worker) -> None:
         """Initialize the WebSocket action handler.
 
         Args:
@@ -184,26 +188,26 @@ class WebSocketActionHandler:
             )
 
         # Get database engine for persistence
-        self.engine: Optional[Engine] = (
+        self.engine: Engine | None = (
             backend_or_worker.engine if has_engine(backend_or_worker) else None
         )
 
         # Get Redis instance for distributed locking
-        self.redis: Optional[Any] = None
+        self.redis: Any | None = None
         if has_redis_manager(backend_or_worker):
             self.redis = backend_or_worker.get_redis()
         elif hasattr(backend_or_worker, "redis"):
-            redis_attr = getattr(backend_or_worker, "redis")
+            redis_attr = backend_or_worker.redis
             self.redis = redis_attr() if callable(redis_attr) else redis_attr
 
-        self._database_writes: Optional[Any] = None
+        self._database_writes: Any | None = None
 
         if self.redis is not None:
             logger.info("✅ Redis locking enabled for WebSocket message deduplication")
         else:
             logger.warning("No Redis available - using local deduplication only")
 
-    def _resolve_ultima_scraper_api(self) -> Optional[UltimaScraperAPI]:
+    def _resolve_ultima_scraper_api(self) -> UltimaScraperAPI | None:
         """Resolve the UltimaScraperAPI instance from backend object.
 
         Naming convention:
@@ -227,7 +231,7 @@ class WebSocketActionHandler:
         )
         return None
 
-    def _get_site_api(self, site_name: str) -> Optional[Any]:
+    def _get_site_api(self, site_name: str) -> Any | None:
         """Get site API instance by site name.
 
         Args:
@@ -250,7 +254,7 @@ class WebSocketActionHandler:
                 logger.warning(f"✗ {site_title} site API not found in api_instances")
                 return None
         except Exception as exc:
-            logger.warning(f"Error getting site API for {site_name}: {exc}")
+            logger.warning(f"Error getting site API for {site_name}: {exc}", exc_info=True)
             return None
 
     async def _acquire_message_lock(
@@ -275,7 +279,7 @@ class WebSocketActionHandler:
             acquired = await self.redis.set(lock_key, b"1", nx=True, ex=ttl)
             return bool(acquired)
         except Exception as exc:
-            logger.warning(f"Redis lock failed, allowing message through: {exc}")
+            logger.warning(f"Redis lock failed, allowing message through: {exc}", exc_info=True)
             return True  # Fail open - better to process twice than not at all
 
     async def process_message(self, message: dict[str, Any]) -> None:
@@ -330,7 +334,7 @@ class WebSocketActionHandler:
             # Debug: Log received event types (exclude metadata fields)
             event_keys = [
                 k
-                for k in message.keys()
+                for k in message
                 if k not in ["id", "stored_at", "source_id", "username"]
             ]
             logger.debug(
@@ -389,13 +393,13 @@ class WebSocketActionHandler:
                 self._processed_message_ids.append(message_id)
 
         except Exception as exc:
-            logger.error(f"Error processing WebSocket message: {exc}", exc_info=True)
+            logger.exception(f"Error processing WebSocket message")
 
     async def _handle_new_message(
         self,
         message_data: dict[str, Any],
-        source_id: Optional[int],
-        username: Optional[str],
+        source_id: int | None,
+        username: str | None,
         site_name: str,
     ) -> None:
         """Handle 'new_message' event - includes new subscriber notifications.
@@ -465,8 +469,8 @@ class WebSocketActionHandler:
     async def _handle_toasts_event(
         self,
         toast_collection: ToastCollectionModel,
-        source_id: Optional[int],
-        username: Optional[str],
+        source_id: int | None,
+        username: str | None,
         site_name: str,
     ) -> None:
         """Handle 'toasts' event - includes toast notifications.
@@ -540,8 +544,8 @@ class WebSocketActionHandler:
     async def _handle_online_event(
         self,
         online_data: dict[str, Any],
-        source_id: Optional[int],
-        username: Optional[str],
+        source_id: int | None,
+        username: str | None,
         site_name: str,
     ) -> None:
         """Handle 'online' event - user coming online.
@@ -553,7 +557,7 @@ class WebSocketActionHandler:
             site_name: Site name for routing to correct API (required: "onlyfans", "fansly", "loyalfans")
         """
 
-    def _get_database_writes(self) -> Optional[Any]:
+    def _get_database_writes(self) -> Any | None:
         """Return the durable write client, reusing the worker's when it has one."""
         existing = getattr(self.backend, "database_writes", None)
         if existing is not None:
@@ -608,7 +612,7 @@ class WebSocketActionHandler:
     async def _handle_chat_message(
         self,
         message_data: dict[str, Any],
-        source_id: Optional[int],
+        source_id: int | None,
         site_name: str,
     ) -> None:
         """Handle 'api2_chat_message' event by saving the message to the DB.
@@ -657,16 +661,15 @@ class WebSocketActionHandler:
                 site_name=site_name,
             )
         except Exception as exc:
-            logger.error(
-                f"Error saving WebSocket chat message {message_data.get('id')}: {exc}",
-                exc_info=True,
+            logger.exception(
+                f"Error saving WebSocket chat message {message_data.get('id')}",
             )
 
     async def _handle_post_published(
         self,
         post_data: dict[str, Any],
-        source_id: Optional[int],
-        username: Optional[str],
+        source_id: int | None,
+        username: str | None,
         site_name: str,
     ) -> None:
         """Handle 'post_published' event by fetching the post and saving it to the DB.
@@ -704,15 +707,13 @@ class WebSocketActionHandler:
                 site_name=site_name,
             )
         except Exception as exc:
-            logger.error(
-                f"Error saving published post {post_id}: {exc}", exc_info=True
+            logger.exception(
+                f"Error saving published post {post_id}"
             )
 
     async def _get_authed_for_account(
-        self, account_id: Optional[Union[int, str]], site_name: str
-    ) -> Optional[
-        Any
-    ]:  # Returns auth_types (OnlyFansAuthModel | FanslyAuthModel | etc)
+        self, account_id: int | str | None, site_name: str
+    ) -> Any | None:  # Returns auth_types (OnlyFansAuthModel | FanslyAuthModel | etc)
         """Get the authenticated API instance for an account on a specific site.
 
         Args:
@@ -766,9 +767,7 @@ class WebSocketActionHandler:
         self,
         authed: Any,  # Changed from auth_types to Any to fix type error
         user_id: int,
-        user_data: Optional[
-            Union[dict[str, Any], Any]
-        ] = None,  # Changed user_types to Any
+        user_data: dict[str, Any] | Any | None = None,  # Changed user_types to Any
         *,
         site_name: str,
     ) -> bool:
@@ -853,7 +852,7 @@ class WebSocketActionHandler:
             return True
 
         except Exception as exc:
-            logger.error(f"Error adding user {user_id}: {exc}", exc_info=True)
+            logger.exception(f"Error adding user {user_id}")
 
         return False
 
@@ -922,7 +921,7 @@ class WebSocketActionHandler:
                 if existing_sub:
                     # Update existing subscription
                     existing_sub.active = True
-                    existing_sub.expires_at = datetime.now(timezone.utc) + timedelta(
+                    existing_sub.expires_at = datetime.now(UTC) + timedelta(
                         days=DEFAULT_SUBSCRIPTION_DAYS
                     )
                     logger.debug(
@@ -938,7 +937,7 @@ class WebSocketActionHandler:
                         subscriber_id=subscriber_id,  # The fan subscribing to you
                         paid_content=True,  # Assume paid unless we know otherwise
                         active=True,
-                        expires_at=datetime.now(timezone.utc)
+                        expires_at=datetime.now(UTC)
                         + timedelta(days=DEFAULT_SUBSCRIPTION_DAYS),
                     )
                     session.add(new_sub)
@@ -956,7 +955,7 @@ class WebSocketActionHandler:
                             "auth_id": authed_id,
                             "subscriber_id": subscriber_id,
                             "username": username,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "timestamp": datetime.now(UTC).isoformat(),
                         }
 
                         await self.redis.publish(HOOKS_CHANNEL, json.dumps(event))
@@ -965,11 +964,12 @@ class WebSocketActionHandler:
                         )
                     except Exception as pub_exc:
                         logger.warning(
-                            f"Failed to publish subscription_added event: {pub_exc}"
+                            f"Failed to publish subscription_added event: {pub_exc}",
+                            exc_info=True,
                         )
 
         except Exception as exc:
-            logger.error(f"Error saving subscription to database: {exc}", exc_info=True)
+            logger.exception(f"Error saving subscription to database")
 
     async def _save_toast_subscription_to_db(
         self,
@@ -1043,7 +1043,7 @@ class WebSocketActionHandler:
                             subscriber_id=authed_id,  # You (the subscriber)
                             paid_content=True,
                             active=True,
-                            expires_at=datetime.now(timezone.utc)
+                            expires_at=datetime.now(UTC)
                             + timedelta(days=DEFAULT_SUBSCRIPTION_DAYS),
                         )
                         session.add(new_sub)
@@ -1072,7 +1072,7 @@ class WebSocketActionHandler:
                             subscriber_id=subscriber_id,  # They (the subscriber)
                             paid_content=True,
                             active=True,
-                            expires_at=datetime.now(timezone.utc)
+                            expires_at=datetime.now(UTC)
                             + timedelta(days=DEFAULT_SUBSCRIPTION_DAYS),
                         )
                         session.add(new_sub)
@@ -1096,7 +1096,7 @@ class WebSocketActionHandler:
                             "username": username,
                             "subscribed_by": subscribed_by,
                             "subscribed_on": subscribed_on,
-                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "timestamp": datetime.now(UTC).isoformat(),
                         }
 
                         await self.redis.publish(HOOKS_CHANNEL, json.dumps(event))
@@ -1105,17 +1105,18 @@ class WebSocketActionHandler:
                         )
                     except Exception as pub_exc:
                         logger.warning(
-                            f"Failed to publish subscription_added event: {pub_exc}"
+                            f"Failed to publish subscription_added event: {pub_exc}",
+                            exc_info=True,
                         )
 
         except Exception as exc:
-            logger.error(
-                f"Error saving toast subscription to database: {exc}", exc_info=True
+            logger.exception(
+                f"Error saving toast subscription to database"
             )
 
 
 async def create_websocket_action_handler(
-    backend_or_worker: Union[BackendManager, Worker],
+    backend_or_worker: BackendManager | Worker,
 ) -> WebSocketActionHandler:
     """Create and initialize a WebSocket action handler.
 

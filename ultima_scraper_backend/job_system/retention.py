@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from hashlib import sha256
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Any
 
 from redis.exceptions import ResponseError
@@ -146,6 +146,7 @@ def sql_assert_current(session: Any, job_id: str) -> None:
         return
     from sqlalchemy import select
     from ultima_scraper_db_archive.global_db import CentralJobModel
+
     from .ordinary_edit import sql_definition_expression
 
     row = session.execute(

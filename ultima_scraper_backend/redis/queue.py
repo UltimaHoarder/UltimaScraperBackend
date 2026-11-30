@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,7 @@ class RedisQueue:
         await self.client.lpush(key, payload)
         logger.debug(f"Enqueued to {key}: {data.get('job_id', 'unknown')}")
 
-    async def dequeue(self, queue_name: str, timeout: int = 0) -> Optional[dict[str, Any]]:
+    async def dequeue(self, queue_name: str, timeout: int = 0) -> dict[str, Any] | None:
         """Pop an item from a queue (BRPOP).
         
         Args:

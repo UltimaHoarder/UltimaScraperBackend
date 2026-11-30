@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-from collections.abc import Iterable, Iterator
-from datetime import datetime, timezone
 import json
-from typing import Any, Mapping, Sequence, cast
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any, cast
+
 from ...job_system import JobStatus, Task, TaskType
 from ...job_system.payloads import ScrapeTaskPayload
-from ...job_system.resources import task_insert_max_bytes as _central_task_insert_max_bytes
+from ...job_system.resources import (
+    task_insert_max_bytes as _central_task_insert_max_bytes,
+)
 from .job_schemas import TaskDetail
-from .job_views import ACTIVE_LIVE_JOB_STATUSES, ACTIVE_MATERIALIZATION_STATUSES, GHOST_JOB_ERROR, _central_task_row_to_detail, _enum_value, _optional_enum_value
 from .job_template_requests import SupportedSiteName, _normalize_site_name
-
-if TYPE_CHECKING:
-    pass
+from .job_views import (
+    ACTIVE_LIVE_JOB_STATUSES,
+    ACTIVE_MATERIALIZATION_STATUSES,
+    GHOST_JOB_ERROR,
+    _central_task_row_to_detail,
+    _enum_value,
+    _optional_enum_value,
+)
 
 
 def _mark_central_jobs_failed_sync(
@@ -32,7 +38,7 @@ def _mark_central_jobs_failed_sync(
     if not unique_ids:
         return
 
-    failure_time = datetime.now(timezone.utc)
+    failure_time = datetime.now(UTC)
     with global_session() as session:
         from sqlmodel import select as sql_select
 
@@ -92,7 +98,7 @@ def _restore_central_ghost_jobs_sync(job_statuses: Mapping[str, str]) -> None:
             row.result_error = None
             row.completed_at = None
             row.result_completed_at = None
-            row.last_event_at = datetime.now(timezone.utc)
+            row.last_event_at = datetime.now(UTC)
             updated = True
         if updated:
             session.commit()
@@ -165,7 +171,6 @@ def _fetch_central_task_details_sync(
     limit: int | None = None,
 ) -> list[TaskDetail]:
     from sqlmodel import select as sql_select
-
     from ultima_scraper_db_archive.global_db import (
         CentralTaskModel,
         global_session,
@@ -193,6 +198,7 @@ def _fetch_central_task_detail_sync(
     """Load one archived task without scanning the job's task history."""
 
     from ultima_scraper_db_archive.global_db import global_session
+
     from ...database.job_history import task_records
     from .mps_history import record_detail
 
@@ -246,7 +252,10 @@ def _find_job_ids_older_than_sync(cutoff: datetime) -> list[str]:
 def _purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
     """Purge tasks in bounded batches with intermediate commits to avoid locking."""
     import time
-    from sqlalchemy import delete as sql_delete, select as sql_select, text
+
+    from sqlalchemy import delete as sql_delete
+    from sqlalchemy import select as sql_select
+    from sqlalchemy import text
     from ultima_scraper_db_archive.global_db import CentralTaskModel, global_session
 
     total_deleted = 0
@@ -261,7 +270,10 @@ def _purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
     """)
     while True:
         with global_session() as session:
-            from ...database.job_partitions import drop_history_partition, purge_identity_batch
+            from ...database.job_partitions import (
+                drop_history_partition,
+                purge_identity_batch,
+            )
             drop_history_partition(session, job_id, "job_tasks", allow_orphan=True)
             try:
                 with session.begin_nested():

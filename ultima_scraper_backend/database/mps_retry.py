@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, deque
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -33,7 +33,7 @@ def reset_task(task: Task, job_id: str, auth_id: int | None) -> None:
     task.state = TaskState.PENDING
     task.worker_id = task.started_at = task.completed_at = task.result = None
     task.deferred_dedup_key = None
-    task.created_at = task.updated_at = datetime.now(timezone.utc).isoformat()
+    task.created_at = task.updated_at = datetime.now(UTC).isoformat()
     task.attempts = 0
     if auth_id is not None:
         task.auth_id = auth_id

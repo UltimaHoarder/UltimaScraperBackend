@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from .redis_channels import AUTH_EVENTS_CHANNEL
 
@@ -58,7 +59,7 @@ class AuthEventPublisher:
     async def publish_auth_added(
         self,
         auth_id: int,
-        username: Optional[str] = None,
+        username: str | None = None,
         site: str = "onlyfans",
     ) -> None:
         """
@@ -79,7 +80,7 @@ class AuthEventPublisher:
     async def publish_auth_updated(
         self,
         auth_id: int,
-        username: Optional[str] = None,
+        username: str | None = None,
         site: str = "onlyfans",
     ) -> None:
         """
@@ -102,7 +103,7 @@ class AuthEventPublisher:
         event_type: AuthEventType,
         auth_id: int,
         site: str,
-        username: Optional[str] = None,
+        username: str | None = None,
     ) -> None:
         """
         Publish an auth management event.
@@ -114,13 +115,13 @@ class AuthEventPublisher:
             username: Username (optional)
         """
         try:
-            from datetime import datetime, timezone
+            from datetime import datetime
 
             event = {
                 "event": event_type.value,
                 "auth_id": auth_id,
                 "site": site,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             }
 
             if username:
@@ -131,7 +132,7 @@ class AuthEventPublisher:
 
             logger.info(f"Published {event_type.value} event for auth {auth_id}")
         except Exception as exc:
-            logger.error(f"Failed to publish auth event: {exc}", exc_info=True)
+            logger.exception(f"Failed to publish auth event")
 
 
 class AuthEventHandler:
@@ -241,7 +242,6 @@ class AuthEventHandler:
 
             # Build auth_json from database
             from sqlmodel import Session, select
-
             from ultima_scraper_db_archive import UserAuthModel
 
             with Session(self.engine) as session:
@@ -281,7 +281,7 @@ class AuthEventHandler:
                 logger.warning(f"Failed to load auth {auth_id}")
 
         except Exception as exc:
-            logger.error(f"Error handling auth_added event: {exc}", exc_info=True)
+            logger.exception(f"Error handling auth_added event")
 
     async def _handle_auth_removed(self, auth_id: int) -> None:
         """
@@ -300,7 +300,7 @@ class AuthEventHandler:
                 logger.debug(f"Auth {auth_id} not loaded, nothing to remove")
 
         except Exception as exc:
-            logger.error(f"Error handling auth_removed event: {exc}", exc_info=True)
+            logger.exception(f"Error handling auth_removed event")
 
     async def _handle_auth_updated(self, auth_id: int, event: dict[str, Any]) -> None:
         """
