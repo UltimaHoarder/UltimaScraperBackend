@@ -9,16 +9,17 @@ import asyncio
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, TypeAlias, cast
+from typing import Annotated, Any, Protocol, TypeAlias, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, literal, or_, union_all
 from sqlalchemy import func as sa_func
+from sqlalchemy import select as sa_select
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 from ultima_scraper_db_archive import (
@@ -49,6 +50,17 @@ from ...helpers.background_tasks import spawn_background_task
 from ...sites import ENABLED_SITE_KEYS
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _MediaTotals:
+    """One user's archived media, summed over its categories."""
+
+    downloaded_count: int = 0
+    downloaded_bytes: int = 0
+    types: dict[str, int] = field(default_factory=dict[str, int])
+    last_content_at: datetime | None = None
+
 
 router = APIRouter(prefix="/database", tags=["database"])
 
@@ -955,10 +967,10 @@ def archive_metrics(
                         continue
                     if Path(str(filepath)).is_file():
                         card_media_by_user[normalized_user_id] = int(media_id)
-            media_by_user: dict[int, dict[str, object]] = {}
+            media_by_user: dict[int, _MediaTotals] = {}
             if user_ids:
-                media_rows = session.exec(
-                    select(
+                media_rows = session.execute(
+                    sa_select(
                         MediaModel.user_id,
                         MediaModel.category,
                         sa_func.count(MediaModel.id),
@@ -987,31 +999,18 @@ def archive_metrics(
                     downloaded_bytes,
                     last_content_at,
                 ) in media_rows:
-                    bucket = media_by_user.setdefault(
-                        int(user_id),
-                        {
-                            "downloaded_count": 0,
-                            "downloaded_bytes": 0,
-                            "types": {},
-                            "last_content_at": None,
-                        },
-                    )
-                    bucket["downloaded_count"] = int(bucket["downloaded_count"]) + int(
-                        downloaded_count or 0
-                    )
-                    bucket["downloaded_bytes"] = int(bucket["downloaded_bytes"]) + int(
-                        downloaded_bytes or 0
-                    )
-                    media_types = cast(dict[str, int], bucket["types"])
+                    bucket = media_by_user.setdefault(int(user_id), _MediaTotals())
+                    bucket.downloaded_count += int(downloaded_count or 0)
+                    bucket.downloaded_bytes += int(downloaded_bytes or 0)
                     media_key = str(category or "unknown").lower()
-                    media_types[media_key] = media_types.get(media_key, 0) + int(
+                    bucket.types[media_key] = bucket.types.get(media_key, 0) + int(
                         media_count or 0
                     )
-                    prior_date = bucket["last_content_at"]
+                    prior_date = bucket.last_content_at
                     if last_content_at and (
                         prior_date is None or last_content_at > prior_date
                     ):
-                        bucket["last_content_at"] = last_content_at
+                        bucket.last_content_at = last_content_at
 
             post_rows = (
                 session.exec(
@@ -1024,7 +1023,7 @@ def archive_metrics(
                     .group_by(PostModel.user_id)
                 ).all()
                 if user_ids
-                else []
+                else ()
             )
             message_rows = (
                 session.exec(
@@ -1036,7 +1035,7 @@ def archive_metrics(
                     .group_by(MessageModel.user_id)
                 ).all()
                 if user_ids
-                else []
+                else ()
             )
             post_counts: dict[int, list[int]] = {
                 user_id: [0, 0] for user_id in user_ids
@@ -1087,7 +1086,7 @@ def archive_metrics(
                     )
                 ).all()
             else:
-                bought_with_position = []
+                bought_with_position = ()
             bought_rows = [row for row, _position in bought_with_position]
             bought_post_ids = {
                 int(row.post_id) for row in bought_rows if row.post_id is not None
@@ -1104,7 +1103,7 @@ def archive_metrics(
                         )
                     ).all()
                     if bought_post_ids
-                    else []
+                    else ()
                 )
             }
             message_prices = {
@@ -1116,7 +1115,7 @@ def archive_metrics(
                         )
                     ).all()
                     if bought_message_ids
-                    else []
+                    else ()
                 )
             }
             for bought, supplier_position in bought_with_position:
@@ -1136,21 +1135,13 @@ def archive_metrics(
                 purchase_next_cursor[supplier_id] = int(bought.id)
 
             for user, info in page_rows:
-                media = media_by_user.get(
-                    user.id,
-                    {
-                        "downloaded_count": 0,
-                        "downloaded_bytes": 0,
-                        "types": {},
-                        "last_content_at": None,
-                    },
-                )
+                media = media_by_user.get(user.id) or _MediaTotals()
                 source_count = (
                     int(info.media_count)
                     if info is not None and info.media_count is not None
                     else None
                 )
-                downloaded_count = int(media["downloaded_count"])
+                downloaded_count = media.downloaded_count
                 completeness = _archive_completeness(source_count, downloaded_count)
                 downloaded_at = user.downloaded_at or (
                     info.downloaded_at if info else None
@@ -1192,15 +1183,15 @@ def archive_metrics(
                             if info is not None and info.size is not None
                             else None
                         ),
-                        downloaded_bytes=int(media["downloaded_bytes"]),
-                        media_types=cast(dict[str, int], media["types"]),
+                        downloaded_bytes=media.downloaded_bytes,
+                        media_types=media.types,
                         completeness=completeness,
                         purchase_facts=purchase_facts,
                         purchase_facts_complete=facts_complete,
                         purchase_facts_next_cursor=facts_next_cursor,
                         last_content_at=(
-                            media["last_content_at"].isoformat()
-                            if media["last_content_at"]
+                            media.last_content_at.isoformat()
+                            if media.last_content_at
                             else None
                         ),
                         refreshed_at=refreshed_at.isoformat() if refreshed_at else None,
@@ -1264,7 +1255,7 @@ def archive_purchase_facts(
                     )
                 ).all()
                 if post_ids
-                else []
+                else ()
             )
         }
         message_prices = {
@@ -1276,7 +1267,7 @@ def archive_purchase_facts(
                     )
                 ).all()
                 if message_ids
-                else []
+                else ()
             )
         }
         facts = [
@@ -1301,62 +1292,42 @@ def archive_purchase_facts(
 
 @router.get("/users", response_model=UserBrowserResponse)
 def browse_users(
-    site: str | None = Query(None, description="Filter by site"),
-    search: str | None = Query(None, description="Search by username"),
-    user_ids: str | None = Query(
-        None, description="Filter by comma-separated user IDs"
-    ),
-    active_only: bool = Query(False, description="Only show active users"),
-    performer_only: bool = Query(False, description="Only show performers"),
-    order_by: str | None = Query(
-        None, description="Sort column (media_count, post_count, id, username)"
-    ),
-    order_direction: str = Query("asc", description="Sort direction: asc or desc"),
-    page: int = Query(1, ge=1, description="Page number"),
-    page_size: int = Query(50, ge=1, le=200, description="Items per page"),
+    site: Annotated[str | None, Query(description="Filter by site")] = None,
+    search: Annotated[str | None, Query(description="Search by username")] = None,
+    user_ids: Annotated[
+        str | None, Query(description="Filter by comma-separated user IDs")
+    ] = None,
+    active_only: Annotated[bool, Query(description="Only show active users")] = False,
+    performer_only: Annotated[bool, Query(description="Only show performers")] = False,
+    order_by: Annotated[
+        str | None,
+        Query(description="Sort column (media_count, post_count, id, username)"),
+    ] = None,
+    order_direction: Annotated[
+        str, Query(description="Sort direction: asc or desc")
+    ] = "asc",
+    page: Annotated[int, Query(ge=1, description="Page number")] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200, description="Items per page")] = 50,
 ) -> UserBrowserResponse:
     """Browse users in the database."""
     try:
         db_manager = MultiSiteDatabaseManager()
         all_users: list[UserBrowserItem] = []
 
-        site_str = str(site).lower() if site and isinstance(site, str) else None
+        site_str = site.lower() if site else None
         sites_to_query = [site_str] if site_str else list(ENABLED_SITE_KEYS)
         single_site = len(sites_to_query) == 1
         total = 0
 
-        search_str = str(search).strip() if search and isinstance(search, str) else None
-        user_ids_str = (
-            str(user_ids).strip() if user_ids and isinstance(user_ids, str) else None
-        )
-        order_by_str = (
-            str(order_by).strip() if order_by and isinstance(order_by, str) else None
-        )
-        order_dir_str = (
-            str(order_direction).strip().lower()
-            if order_direction and isinstance(order_direction, str)
-            else "asc"
-        )
-        performer_only_bool = (
-            bool(performer_only) if not hasattr(performer_only, "default") else False
-        )
-        active_only_bool = (
-            bool(active_only) if not hasattr(active_only, "default") else False
-        )
+        search_str = search.strip() if search else None
+        user_ids_str = user_ids.strip() if user_ids else None
+        order_by_str = order_by.strip() if order_by else None
+        order_dir_str = order_direction.strip().lower() if order_direction else "asc"
+        performer_only_bool = performer_only
+        active_only_bool = active_only
 
-        page_int = (
-            int(page)
-            if (isinstance(page, int) or (isinstance(page, str) and page.isdigit()))
-            else 1
-        )
-        page_size_int = (
-            int(page_size)
-            if (
-                isinstance(page_size, int)
-                or (isinstance(page_size, str) and page_size.isdigit())
-            )
-            else 50
-        )
+        page_int = page
+        page_size_int = page_size
 
         for site_name in sites_to_query:
             site_db = db_manager.get_or_create_manager(site_name)
@@ -1544,15 +1515,17 @@ def browse_users(
 @router.get("/users/{user_id}/content", response_model=ContentBrowserResponse)
 def browse_user_content(
     user_id: int,
-    site: str = Query(..., description="Site name"),
-    content_type: str | None = Query(None, description="Filter by content type"),
-    page: int = Query(1, ge=1, description="Page number"),
-    page_size: int = Query(50, ge=1, le=200, description="Items per page"),
+    site: Annotated[str, Query(description="Site name")],
+    content_type: Annotated[
+        str | None, Query(description="Filter by content type")
+    ] = None,
+    page: Annotated[int, Query(ge=1, description="Page number")] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200, description="Items per page")] = 50,
 ) -> ContentBrowserResponse:
     """Browse content for a specific user."""
     try:
         db_manager = MultiSiteDatabaseManager()
-        site_str = str(site).lower() if site and isinstance(site, str) else "onlyfans"
+        site_str = site.lower() if site else "onlyfans"
         site_db = db_manager.get_or_create_manager(site_str)
 
         if not site_db:
@@ -1568,24 +1541,9 @@ def browse_user_content(
             "mass_message": MassMessageModel,
         }
 
-        content_type_str = (
-            str(content_type).strip()
-            if content_type and isinstance(content_type, str)
-            else None
-        )
-        page_int = (
-            int(page)
-            if (isinstance(page, int) or (isinstance(page, str) and page.isdigit()))
-            else 1
-        )
-        page_size_int = (
-            int(page_size)
-            if (
-                isinstance(page_size, int)
-                or (isinstance(page_size, str) and page_size.isdigit())
-            )
-            else 50
-        )
+        content_type_str = content_type.strip() if content_type else None
+        page_int = page
+        page_size_int = page_size
 
         if content_type_str and content_type_str not in _CONTENT_MODELS:
             return ContentBrowserResponse(

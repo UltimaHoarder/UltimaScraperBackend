@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import HTTPException
-from sqlalchemy import exists, select, text
+from sqlalchemy import Exists, exists, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ultima_scraper_db_archive import UserModel
 from ultima_scraper_db_archive.favourites_models import SITES, TARGETS, FavouriteModel
+
+
+class _Identified(Protocol):
+    """An archived user (or a test stand-in) identified by ``id``."""
+
+    @property
+    def id(self) -> int: ...
 
 
 def validate_key(site: str, entity_type: str, entity_id: int | None = None) -> None:
@@ -32,12 +40,12 @@ def ensure_active(session: Session, site: str | None = None) -> None:
         raise HTTPException(503, "Favourites backfill/cutover is incomplete")
 
 
-def user_expression(site: str):
+def user_expression(site: str) -> Exists:
     """SQL projection/filter over canonical favourites; the legacy column is never read."""
     return exists(select(1).where(FavouriteModel.site == site, FavouriteModel.entity_type == "user", FavouriteModel.entity_id == UserModel.id))
 
 
-def user_states(session: Session, site: str, users) -> set[int]:
+def user_states(session: Session, site: str, users: Iterable[_Identified]) -> set[int]:
     users = list(users)
     ensure_active(session, site)
     ids = [u.id for u in users]
@@ -46,7 +54,7 @@ def user_states(session: Session, site: str, users) -> set[int]:
     return set(session.execute(select(FavouriteModel.entity_id).where(FavouriteModel.site == site, FavouriteModel.entity_type == "user", FavouriteModel.entity_id.in_(ids))).scalars())
 
 
-def user_state(session: Session, site: str, user) -> bool:
+def user_state(session: Session, site: str, user: _Identified) -> bool:
     return user.id in user_states(session, site, [user])
 
 
@@ -84,7 +92,7 @@ def set_state(session: Session, site: str, entity_type: str, entity_id: int, des
     return state(session, site, entity_type, entity_id)
 
 
-def set_user_state(session: Session, site: str, user, desired: bool) -> None:
+def set_user_state(session: Session, site: str, user: _Identified, desired: bool) -> None:
     ensure_active(session, site)
     set_state(session, site, "user", user.id, desired)
 
@@ -100,7 +108,7 @@ def batch_states(session: Session, keys: list[dict[str, Any]]) -> list[dict[str,
         jsonb_to_recordset(CAST(:keys AS jsonb)) AS k(site text,entity_type text,entity_id bigint)
         USING (site,entity_type,entity_id)"""), {"keys": json.dumps(keys)}).mappings().all()
     lookup = {(r["site"],r["entity_type"],r["entity_id"]): r for r in rows}
-    result = []
+    result: list[dict[str, Any]] = []
     for key in keys:
         row = lookup.get((key["site"],key["entity_type"],key["entity_id"]))
         result.append({**key, "favourited": row is not None, "favourite_id": row["id"] if row else None,
@@ -114,17 +122,17 @@ def filters(site: str | None, entity_type: str | None, search: str, advanced: di
         raise HTTPException(422, "Unsupported site")
     if entity_type is not None and entity_type not in TARGETS:
         raise HTTPException(422, "Unsupported entity type")
-    advanced: dict[str, Any] = advanced or {}
-    clauses, params = ["true"], dict(advanced)
+    options: dict[str, Any] = advanced or {}
+    clauses, params = ["true"], dict(options)
     if site:
         clauses.append("f.site=:site"); params["site"] = site
     if entity_type:
         clauses.append("f.entity_type=:kind"); params["kind"] = entity_type
-    if search or advanced:
+    if search or options:
         # OFFSET 0 keeps these indexed entity/author probes correlated instead
         # of allowing hashed scans of every user/content row in the archive.
         params["pattern"] = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        branches = []
+        branches: list[str] = []
         for s in ([site] if site else SITES):
             for kind in ([entity_type] if entity_type else TARGETS):
                 table = TARGETS[kind]
@@ -136,15 +144,15 @@ def filters(site: str | None, entity_type: str | None, search: str, advanced: di
                     tests.append(f"""(c.id::text ILIKE :pattern ESCAPE '\\'
                       OR {author}.username ILIKE :pattern ESCAPE '\\' OR i.name ILIKE :pattern ESCAPE '\\'
                       OR EXISTS (SELECT 1 FROM {s}.user_aliases a WHERE a.user_id={author}.id AND a.username ILIKE :pattern ESCAPE '\\' OFFSET 0) {content})""")
-                if advanced.get("active_only"): tests.append(f"{author}.active IS TRUE")
-                if advanced.get("performer"): tests.append(f"{author}.performer IS {'TRUE' if advanced['performer'] == 'include' else 'FALSE'}")
-                if advanced.get("subscribed"):
-                    negate = "NOT " if advanced["subscribed"] == "exclude" else ""
+                if options.get("active_only"): tests.append(f"{author}.active IS TRUE")
+                if options.get("performer"): tests.append(f"{author}.performer IS {'TRUE' if options['performer'] == 'include' else 'FALSE'}")
+                if options.get("subscribed"):
+                    negate = "NOT " if options["subscribed"] == "exclude" else ""
                     tests.append(f"{negate}EXISTS (SELECT 1 FROM {s}.subscriptions sub WHERE sub.user_id={author}.id AND sub.active IS TRUE OFFSET 0)")
                 for name in ("sex", "gender", "profile_type", "sexual_content"):
-                    values = advanced.get(name)
+                    values = options.get(name)
                     if not values: continue
-                    choices = []
+                    choices: list[str] = []
                     concrete = [value for value in values if value != -1]
                     if concrete:
                         params[name + "_values"] = concrete
@@ -155,11 +163,11 @@ def filters(site: str | None, entity_type: str | None, search: str, advanced: di
                 for name in ("price", "post_count", "image_count", "video_count"):
                     for bound, operator in (("min", ">="), ("max", "<=")):
                         key = f"{bound}_{name}"
-                        if key in advanced: tests.append(f"coalesce(i.{name},0) {operator} :{key}")
-                availability = advanced.get("availability")
+                        if key in options: tests.append(f"coalesce(i.{name},0) {operator} :{key}")
+                availability = options.get("availability")
                 if availability:
                     if availability == "unavailable":
-                        branches.append(f"(f.site='{s}' AND f.entity_type='{kind}' AND NOT EXISTS (SELECT 1 FROM {s}.{table} c WHERE c.id=f.entity_id OFFSET 0))" if len(advanced) == 1 and not search else "false")
+                        branches.append(f"(f.site='{s}' AND f.entity_type='{kind}' AND NOT EXISTS (SELECT 1 FROM {s}.{table} c WHERE c.id=f.entity_id OFFSET 0))" if len(options) == 1 and not search else "false")
                         continue
                     status = "CASE WHEN c.active IS NOT TRUE THEN 'inactive' ELSE 'available' END" if kind == "user" else (
                         "CASE " + ("WHEN c.deleted IS TRUE THEN 'deleted' " if kind in {"post", "message"} else "") +
@@ -188,12 +196,21 @@ def decode_cursor(cursor: str, signature: list[Any]) -> dict[str, Any]:
         raise HTTPException(400, "Invalid favourites cursor") from exc
 
 
-def list_favourites(session: Session, site=None, entity_type=None, search="", order="desc", limit: int=50, cursor=None, advanced=None) -> dict[str, Any]:
+def list_favourites(
+    session: Session,
+    site: str | None = None,
+    entity_type: str | None = None,
+    search: str = "",
+    order: str = "desc",
+    limit: int = 50,
+    cursor: str | None = None,
+    advanced: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     if order not in {"asc", "desc"} or not 1 <= limit <= 100:
         raise HTTPException(422, "Invalid pagination")
     search = search.strip()
     where, params = filters(site, entity_type, search, advanced)
-    signature = [site,entity_type,search,order]
+    signature: list[Any] = [site,entity_type,search,order]
     if advanced: signature.append(advanced)
     if cursor:
         params.update(decode_cursor(cursor, signature))
@@ -204,7 +221,7 @@ def list_favourites(session: Session, site=None, entity_type=None, search="", or
     has_more = len(rows) > limit
     rows = rows[:limit]
     metadata = resolve_metadata(session, rows)
-    items = []
+    items: list[dict[str, Any]] = []
     for row in rows:
         item = dict(row)
         item["created_at"] = item["created_at"].isoformat()
@@ -223,22 +240,28 @@ def list_favourites(session: Session, site=None, entity_type=None, search="", or
     return {"items": items, "has_more": has_more, "next_cursor": next_cursor}
 
 
-def counts(session: Session, site=None, entity_type=None, search="", advanced=None) -> dict[str, Any]:
+def counts(
+    session: Session,
+    site: str | None = None,
+    entity_type: str | None = None,
+    search: str = "",
+    advanced: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     where, params = filters(site,entity_type,search.strip(),advanced)
     rows = session.execute(text(f"SELECT entity_type,count(*) AS count FROM management.favourites f WHERE {where} GROUP BY entity_type"), params).all()
-    by_type = {kind:0 for kind in TARGETS}
-    by_type.update(dict(rows))
+    by_type: dict[str, int] = {kind:0 for kind in TARGETS}
+    by_type.update((kind, count) for kind, count in rows)
     return {"total": sum(by_type.values()), "by_type": by_type}
 
 
-def resolve_metadata(session: Session, rows, *, favourite_users: bool = True) -> dict[tuple[str, str, int], dict[str, Any]]:
+def resolve_metadata(session: Session, rows: Sequence[Mapping[Any, Any]], *, favourite_users: bool = True) -> dict[tuple[str, str, int], dict[str, Any]]:
     """Three bounded SQL statements for any mix of sites/types/page size."""
     if not rows:
         return {}
     keys = [{"site":r["site"],"entity_type":r["entity_type"],"entity_id":r["entity_id"]} for r in rows]
     params = {"keys": json.dumps(keys)}
     cte = "WITH keys AS MATERIALIZED (SELECT * FROM jsonb_to_recordset(CAST(:keys AS jsonb)) AS k(site text,entity_type text,entity_id bigint)) "
-    branches = []
+    branches: list[str] = []
     for site,kind in sorted({(r["site"],r["entity_type"]) for r in rows}):
         validate_key(site,kind)
         if kind == "user":
@@ -269,7 +292,7 @@ def resolve_metadata(session: Session, rows, *, favourite_users: bool = True) ->
                 WHERE k.site='{site}' AND k.entity_type='{kind}'""")
     metadata_rows = session.execute(text(cte + " UNION ALL ".join(branches)),params).mappings().all()
     lookup = {(r["site"],r["entity_type"],r["entity_id"]):r["entity"] for r in metadata_rows}
-    branches = []
+    branches: list[str] = []
     for site,kind in sorted({(r["site"],r["entity_type"]) for r in rows if r["entity_type"] != "user"}):
         branches.append(f"""SELECT k.site,k.entity_type,k.entity_id,m.* FROM keys k JOIN LATERAL (
             SELECT m.id,m.category,m.preview,m.duration FROM {site}.content_media_asso a

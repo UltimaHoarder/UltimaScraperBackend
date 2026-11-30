@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 
 logger = logging.getLogger(__name__)
 
@@ -151,10 +151,8 @@ class PluginStateStore:
             return
         if not is_json_object(raw):
             return
-        self._quotas = {
-            str(plugin_id): int(quota)
-            for plugin_id, quota in (raw.get("quotas") or {}).items()
-        }
+        quotas: dict[str, Any] = raw.get("quotas") or {}
+        self._quotas = {str(plugin_id): int(quota) for plugin_id, quota in quotas.items()}
         stores: dict[str, dict[str, StateEntry]] = {}
         stores_map: dict[str, Any] = raw.get("stores") or {}
         for plugin_id, entries in stores_map.items():
@@ -174,7 +172,7 @@ class PluginStateStore:
         audits: dict[str, list[AuditEntry]] = {}
         audit_log: dict[str, Any] = raw.get("audit_log") or {}
         for plugin_id, entries in audit_log.items():
-            if not isinstance(entries, list):
+            if not is_json_array(entries):
                 continue
             audits[str(plugin_id)] = []
             for entry_data in entries:

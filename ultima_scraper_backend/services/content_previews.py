@@ -1,6 +1,6 @@
-from typing import Any
-
 """Small shared preview projection; media endpoints own storage resolution."""
+
+from typing import Any
 
 
 def media_preview(site: str, media_id: int, category: str | None, preview: bool, duration: float | None) -> dict[str, Any]:

@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import AsyncIterator, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
@@ -19,7 +21,14 @@ from ultima_scraper_db_archive.global_db import get_global_session
 from ..config import PluginProxyOwner, Proxy, UltimaScraperCollectionConfig
 from ..database.factory import MultiSiteDatabaseManager
 from ..database.threads import run_database_call
+from ..helpers.json_values import is_json_array, is_json_object
 from ..plugin_system.permissions import PluginCapability
+
+if TYPE_CHECKING:
+    from ..plugin_system.platform import PluginPlatform
+
+# One account using a proxy: proxy_id, user_id, username and site.
+AssignedAccount = dict[str, Any]
 
 
 class ProviderProxy(BaseModel):
@@ -31,7 +40,7 @@ class ProviderProxy(BaseModel):
 
     @field_validator("url")
     @classmethod
-    def endpoint(cls, value):
+    def endpoint(cls, value: str) -> str:
         parts = urlsplit(value)
         if (
             parts.scheme not in {"http", "https", "socks5"}
@@ -61,7 +70,7 @@ class ProxySyncRequest(BaseModel):
 
 
 @contextmanager
-def proxy_assignment_lock():
+def proxy_assignment_lock() -> Generator[None]:
     """All control-plane assignment writers share this management DB lock.
 
     It is a transaction lock, so it also works behind transaction PgBouncer.
@@ -74,18 +83,18 @@ def proxy_assignment_lock():
         yield
 
 
-async def guard_proxy_assignment(request: Request):
+async def guard_proxy_assignment(request: Request) -> AsyncIterator[None]:
     """FastAPI dependency held until an assignment-writing request completes."""
     body = await request.json()
 
-    def requested_proxies(value):
-        if isinstance(value, dict):
+    def requested_proxies(value: object) -> Iterator[str]:
+        if is_json_object(value):
             for key, item in value.items():
                 if key in {"proxy_id", "proxy_url"} and isinstance(item, str) and item:
                     yield item
-                elif isinstance(item, (dict, list)):
+                elif is_json_object(item) or is_json_array(item):
                     yield from requested_proxies(item)
-        elif isinstance(value, list):
+        elif is_json_array(value):
             for item in value:
                 yield from requested_proxies(item)
 
@@ -122,7 +131,7 @@ async def guard_proxy_assignment(request: Request):
         )
 
 
-def assigned_accounts(urls):
+def assigned_accounts(urls: Iterable[str]) -> list[AssignedAccount]:
     """Fail closed: an unavailable site cannot prove that a proxy is unused."""
     if not urls:
         return []
@@ -132,14 +141,12 @@ def assigned_accounts(urls):
     sites = set(manager.get_all_sites()) | {
         site.lower() for site in get_enabled_sites()
     }
-    records = []
+    records: list[AssignedAccount] = []
     for site in sites:
         try:
             database = manager.get_or_create_manager(site)
         except Exception as error:
             raise ValueError("Cannot verify proxy account assignments") from error
-        if database is None:
-            raise ValueError("Cannot verify proxy account assignments")
         try:
             with database.get_session() as session:
                 for auth in session.exec(
@@ -159,8 +166,14 @@ def assigned_accounts(urls):
 
 
 def reconcile_proxies(
-    existing, incoming, *, plugin_id, source, default_group, accounts
-):
+    existing: Sequence[Proxy],
+    incoming: Sequence[ProviderProxy],
+    *,
+    plugin_id: str,
+    source: str,
+    default_group: str,
+    accounts: Iterable[AssignedAccount],
+) -> tuple[list[Proxy], dict[str, int], set[str]]:
     """Pure reconciliation used by the broker and regression tests."""
     targets = {item.url: item for item in incoming}
     if len(targets) != len(incoming) or len(
@@ -181,8 +194,8 @@ def reconcile_proxies(
         ],
         0,
     )
-    result = []
-    changed = set()
+    result: list[Proxy] = []
+    changed: set[str] = set()
     for original in existing:
         proxy = original.model_copy(deep=True)
         owner = proxy.managed_by
@@ -241,10 +254,12 @@ def reconcile_proxies(
     return result, counts, changed
 
 
-def sync_plugin_proxies(platform, plugin_id, request):
+def sync_plugin_proxies(
+    platform: PluginPlatform, plugin_id: str, request: ProxySyncRequest
+) -> tuple[UltimaScraperCollectionConfig, dict[str, Any], list[AssignedAccount], bool]:
     from ..api.routes.proxies import _persist_proxy_config
 
-    def require_permission():
+    def require_permission() -> None:
         record = platform.require_scope(plugin_id, "proxy_sources", request.source)
         if not platform._has_capability(record, PluginCapability.PROXIES_SYNC):
             raise PermissionError("Proxy sync permission is required")
@@ -284,7 +299,7 @@ def sync_plugin_proxies(platform, plugin_id, request):
         )
         require_permission()
         network.proxies = proxies
-        result = {"status": "success", **counts}
+        result: dict[str, Any] = {"status": "success", **counts}
         network.plugin_sync_receipts[receipt_key] = {
             "idempotency_key": request.idempotency_key,
             "fingerprint": fingerprint,

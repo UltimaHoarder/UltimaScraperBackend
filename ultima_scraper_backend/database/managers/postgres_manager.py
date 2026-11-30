@@ -17,7 +17,7 @@ from collections.abc import Generator
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import parse_qs, urlparse
 
-from sqlalchemy import Engine, event, text
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool, QueuePool
@@ -79,9 +79,7 @@ def _is_pgbouncer_connection_url(url: str) -> bool:
 
     if (parsed.hostname or "").strip().lower() == "pgbouncer":
         return True
-    if parsed.port == 6432:
-        return True
-    return False
+    return parsed.port == 6432
 
 
 class PostgreSQLDatabaseManager(BaseDatabaseManager):
@@ -341,13 +339,11 @@ class PostgreSQLDatabaseManager(BaseDatabaseManager):
         else:
             event.listen(self.engine, "connect", _set_search_path)
             if self.read_only:
-                event.listen(
-                    self.engine,
-                    "begin",
-                    lambda connection: connection.exec_driver_sql(
-                        "SET TRANSACTION READ ONLY"
-                    ),
-                )
+
+                def _set_read_only(connection: Connection) -> None:
+                    connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+
+                event.listen(self.engine, "begin", _set_read_only)
 
         # Only bootstrap schema/extension/tables when auto_create is enabled.
         # Worker readers never run DDL.

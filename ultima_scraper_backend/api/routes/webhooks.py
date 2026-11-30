@@ -8,6 +8,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from ...config import UltimaScraperCollectionConfig
 from ...config_settings_sync import (
     ConfigVersionConflict,
     ConfigVersionRequired,
@@ -67,11 +68,13 @@ class WebhooksResponse(BaseModel):
     configuration: WebhookConfigurationResponse
 
 
-def _get_site_webhooks(site_name: str, config=None) -> WebhooksInfo:
+def _get_site_webhooks(
+    site_name: SiteName, config: UltimaScraperCollectionConfig | None = None
+) -> WebhooksInfo:
     config = config or get_config()
     if getattr(config.settings.webhook_routing, site_name) is not None:
         routing = effective_site_routing(config, site_name)
-        hooks = {}
+        hooks: dict[str, WebhookInfo] = {}
         for name in ("auth", "download"):
             rules = [rule for rule in routing.rules if name in rule.hooks]
             destinations = [destination for destination in routing.destinations if any(destination.id in rule.destination_ids for rule in rules)]
@@ -93,7 +96,7 @@ def _get_site_webhooks(site_name: str, config=None) -> WebhooksInfo:
     )
 
 
-def _configuration_response(config) -> WebhookConfigurationResponse:
+def _configuration_response(config: UltimaScraperCollectionConfig) -> WebhookConfigurationResponse:
     return WebhookConfigurationResponse(
         version=config._settings_version,
         catalog=HOOK_CATALOG,
@@ -124,7 +127,7 @@ async def update_webhook_configuration(site: SiteName, update: WebhookConfigurat
     for destination in update.routing.destinations:
         await asyncio.to_thread(validate_outbound_url, destination.url)
 
-    def persist():
+    def persist() -> WebhookConfigurationResponse:
         config = get_config()
         if not config.is_configured or config._settings_version is None:
             raise HTTPException(status_code=409, detail="Complete backend setup before saving webhook configuration.")

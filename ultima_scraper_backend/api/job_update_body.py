@@ -6,15 +6,16 @@ import codecs
 import io
 import json
 import tempfile
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import Any, BinaryIO
 
-import anyio
+from anyio import to_thread
 from anyio.lowlevel import RunVar
 from fastapi import HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 
@@ -33,7 +34,7 @@ _upload_usage: RunVar[dict[str, _UploadUsage]] = RunVar("job_upload_usage")
 @contextmanager
 def _admit_upload(
     byte_limit: int, default_inflight_bytes: int | None, resource_prefix: str
-):
+) -> Generator[int]:
     from ..database.write_queue import _positive_int_env
 
     max_bytes = _positive_int_env(
@@ -46,7 +47,7 @@ def _admit_upload(
     )
     pools = _upload_usage.get(None)
     if pools is None:
-        pools = {}
+        pools = dict[str, _UploadUsage]()
         _upload_usage.set(pools)
     usage = pools.setdefault(resource_prefix, _UploadUsage())
     # No await between checking and reserving: all requests on this event loop
@@ -64,9 +65,9 @@ def _admit_upload(
         usage.reserved_bytes -= byte_limit
 
 
-async def _file_call(function, *args):
-    async with anyio.to_thread.current_default_thread_limiter():
-        return await run_owned_thread_call(function, *args)
+async def _file_call[**P, R](function: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+    async with to_thread.current_default_thread_limiter():
+        return await run_owned_thread_call(function, *args, **kwargs)
 
 
 def _invalid(message: str, offset: int = 0) -> RequestValidationError:
@@ -160,18 +161,27 @@ class _Reader:
             )
 
 
-class _TaskArray:
-    def __init__(self, source, start, count, *, byte_limit, batch_limit, model):
+class _TaskArray[TaskT: BaseModel]:
+    def __init__(
+        self,
+        source: BinaryIO,
+        start: int,
+        count: int,
+        *,
+        byte_limit: int,
+        batch_limit: int,
+        model: type[TaskT],
+    ) -> None:
         source.seek(start)
         self.reader = _Reader(source, byte_limit)
         self.remaining = count
         self.batch_limit = batch_limit
         self.model = model
         self.index = 0
-        self.pending = None
+        self.pending: tuple[Any, int] | None = None
 
-    def page(self):
-        page = []
+    def page(self) -> list[TaskT]:
+        page: list[TaskT] = []
         occupied = 0
         while self.remaining or self.pending is not None:
             if self.pending is not None:
@@ -200,18 +210,25 @@ class _TaskArray:
                 break
         return page
 
-    async def __aiter__(self):
+    async def __aiter__(self) -> AsyncIterator[TaskT]:
         while page := await _file_call(self.page):
             for item in page:
                 yield item
 
 
-def _scan(source, byte_limit, batch_limit, request_model, task_model, required_tasks=False):
+def _scan[RequestT: BaseModel, TaskT: BaseModel](
+    source: BinaryIO,
+    byte_limit: int,
+    batch_limit: int,
+    request_model: type[RequestT],
+    task_model: type[TaskT],
+    required_tasks: bool = False,
+) -> tuple[RequestT, _TaskArray[TaskT] | None]:
     source.seek(0)
     reader = _Reader(source, byte_limit)
     reader.take(b"{")
-    metadata = {}
-    tasks = None
+    metadata: dict[str, Any] = {}
+    tasks: tuple[int, int] | None = None
     if reader.peek() != b"}":
         while True:
             key, _ = reader.value()
@@ -264,17 +281,17 @@ def _scan(source, byte_limit, batch_limit, request_model, task_model, required_t
 
 
 @asynccontextmanager
-async def read_job_update(
+async def read_job_update[RequestT: BaseModel, TaskT: BaseModel](
     request: Request,
     *,
     byte_limit: int,
     batch_limit: int,
-    request_model,
-    task_model,
+    request_model: type[RequestT],
+    task_model: type[TaskT],
     default_inflight_bytes: int | None = None,
     resource_prefix: str = "ULTIMA_MPS_UPLOAD",
     required_tasks: bool = False,
-):
+) -> AsyncGenerator[tuple[RequestT, _TaskArray[TaskT] | None]]:
     # TemporaryFile follows the deployment's TMPDIR. Thread operations are
     # shielded until completion so cancellation cannot close an in-use file.
     with (
@@ -297,12 +314,12 @@ async def read_job_update(
         yield parsed
 
 
-def request_body_schema(model) -> dict[str, Any]:
+def request_body_schema(model: type[BaseModel]) -> dict[str, Any]:
     """Keep the existing HTTP contract visible when parsing the body manually."""
     schema = model.model_json_schema()
-    definitions = schema.pop("$defs", {})
+    definitions: dict[str, Any] = schema.pop("$defs", {})
 
-    def inline(value):
+    def inline(value: object) -> object:
         if is_json_object(value):
             if "$ref" in value:
                 return inline(definitions[value["$ref"].rsplit("/", 1)[1]])

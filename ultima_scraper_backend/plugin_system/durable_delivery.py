@@ -67,7 +67,7 @@ class DurableDeliveryRuntime:
             await run_database_call(
                 self.repository.enqueue_deliveries,
                 record.plugin_id,
-                self.deliveries(record.manifest, event),
+                self.deliveries(record.loaded_manifest, event),
                 record.loaded_manifest.model_dump(mode="json"),
             )
 
@@ -235,7 +235,7 @@ class DurableDeliveryRuntime:
                 )
                 # Approval is checked against current policy as well as the
                 # pinned version; an upgrade cannot resurrect revoked access.
-                await self.platform._validate_http_target(record.manifest, url)
+                await self.platform._validate_http_target(record.loaded_manifest, url)
                 self.platform.require_outbound_scope(record.plugin_id, url)
                 payload = self.repository._decode(item["payload_json"])
                 payload.pop("delivery_id", None)

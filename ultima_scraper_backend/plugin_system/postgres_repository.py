@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import sqlite3
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, Self
 
-from sqlalchemy import text
+from sqlalchemy import Result, TextClause, text
 from sqlalchemy.exc import DBAPIError
 
 from .repository import SCHEMA_VERSION, PluginRepository
@@ -30,12 +31,12 @@ _active_connection: ContextVar[_Connection | None] = ContextVar(
 )
 
 
-def _statement(sql: str, parameters: tuple[Any, ...]) -> tuple[Any, dict[str, Any]]:
+def _statement(sql: str, parameters: tuple[Any, ...]) -> tuple[TextClause, dict[str, Any]]:
     parts = sql.split("?")
     if len(parts) != len(parameters) + 1:
         raise ValueError("Plugin SQL parameter count does not match")
     bound = parts[0]
-    values = {}
+    values: dict[str, Any] = {}
     for index, (value, suffix) in enumerate(zip(parameters, parts[1:], strict=True)):
         name = f"p{index}"
         bound += f":{name}" + suffix
@@ -66,12 +67,15 @@ class _Connection:
             raise
         self._context_token = _active_connection.set(self)
 
-    def execute(self, sql: str, parameters: tuple[Any, ...] = ()):
+    def execute(self, sql: str, parameters: tuple[Any, ...] = ()) -> Any:
+        """Row mappings for a query, the plain result otherwise (sqlite3-style)."""
         statement, values = _statement(sql, parameters)
         result = self.session.execute(statement, values)
         return result.mappings() if result.returns_rows else result
 
-    def executemany(self, sql: str, parameters):
+    def executemany(
+        self, sql: str, parameters: Iterable[tuple[Any, ...]]
+    ) -> Result[Any] | None:
         parameters = list(parameters)
         if not parameters:
             return None
@@ -81,25 +85,35 @@ class _Connection:
             [{f"p{i}": value for i, value in enumerate(row)} for row in parameters],
         )
 
-    def commit(self):
+    def commit(self) -> None:
         self.session.commit()
 
-    def rollback(self):
+    def rollback(self) -> None:
         self.session.rollback()
 
-    def close(self):
+    def close(self) -> None:
         self._finish_context(None, None, None)
 
-    def _finish_context(self, kind, value, traceback):
+    def _finish_context(
+        self,
+        kind: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
         try:
             self.context.__exit__(kind, value, traceback)
         finally:
             _active_connection.reset(self._context_token)
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, kind, value, traceback):
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
         try:
             self.session.rollback() if kind else self.session.commit()
         finally:
@@ -135,17 +149,17 @@ class PostgresPluginRepository(PluginRepository):
             self._import_sqlite_once(legacy_runtime_dir / "plugin-runtime.sqlite3")
             self._import_legacy_json_once(legacy_runtime_dir)
 
-    def _connect(self):
+    def _connect(self) -> _Connection:
         return _Connection(self.session_factory)
 
-    def now(self):
+    def now(self) -> datetime:
         connection = _active_connection.get()
         if connection is not None and connection.factory is self.session_factory:
             return connection.session.scalar(text("SELECT clock_timestamp()")).astimezone(UTC)
         with self.session_factory() as session:
             return session.scalar(text("SELECT clock_timestamp()")).astimezone(UTC)
 
-    def _transaction(self, callback: Callable[..., Any]):
+    def _transaction[T](self, callback: Callable[..., T]) -> T:
         # Legacy quota/import operations need serializable read-modify-write
         # semantics. Queue claims use their own short row-lock transactions.
         for attempt in range(4):
@@ -166,13 +180,14 @@ class PostgresPluginRepository(PluginRepository):
                 raise
             finally:
                 connection.close()
+        raise AssertionError("the last attempt returns or raises")
 
     def _import_sqlite_once(self, path: Path) -> None:
         if not path.is_file():
             return
         from ultima_scraper_db_archive.plugin_models import PLUGIN_TABLES
 
-        def migrate(connection):
+        def migrate(connection: _Connection) -> None:
             if connection.execute(
                 "SELECT value FROM plugin_repository_meta WHERE key = 'legacy_sqlite_imported'"
             ).fetchone():

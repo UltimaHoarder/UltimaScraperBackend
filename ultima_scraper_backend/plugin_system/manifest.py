@@ -22,7 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from ultima_scraper_backend.helpers.json_values import is_json_array
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 
 from .permissions import PluginCapability
 from .sdk import SDKContract, TaskHandler, reject_external_refs
@@ -121,7 +121,7 @@ class PluginTaskType(ManifestModel):
 
     @field_validator("input_schema", "output_schema")
     @classmethod
-    def _validate_schema(cls, value):
+    def _validate_schema(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         if value is not None:
             from jsonschema import Draft202012Validator
             Draft202012Validator.check_schema(value)
@@ -315,7 +315,7 @@ def _validate_mapping_tree(
     allowed_prefixes: tuple[str, ...] | None,
     field_name: str,
 ) -> None:
-    if isinstance(value, dict):
+    if is_json_object(value):
         keys = set(value.keys())
         if keys & _MAPPING_OBJECT_KEYS:
             if keys not in ({"source_path"}, {"literal"}):
@@ -903,7 +903,7 @@ class PluginManifest(ManifestModel):
 
     # Task types
     task_types: list[PluginTaskType] = Field(
-        default_factory=list,
+        default_factory=list[PluginTaskType],
         validation_alias=AliasChoices("task_types", "job_types"),
         serialization_alias="task_types",
     )
@@ -932,7 +932,9 @@ class PluginManifest(ManifestModel):
 
     @field_validator("configuration_schema")
     @classmethod
-    def _validate_configuration_schema(cls, value):
+    def _validate_configuration_schema(
+        cls, value: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
         return SDKContract.valid_schema(value) if value is not None else None
 
     @field_validator("plugin_id")
@@ -999,7 +1001,7 @@ class PluginManifest(ManifestModel):
                 raise ValueError("HTTP services require http.request")
             if self.sdk.access.proxy_sources and "proxies.sync" not in cap_values:
                 raise ValueError("Proxy sources require proxies.sync")
-            credentials = {item.name for item in self.sdk.setup.credentials} if self.sdk.setup else set()
+            credentials = {item.name for item in self.sdk.setup.credentials} if self.sdk.setup else set[str]()
             if self.sdk.setup and len(credentials) != len(self.sdk.setup.credentials):
                 raise ValueError("Duplicate setup credential names")
             for service in services.values():

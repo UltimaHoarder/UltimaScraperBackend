@@ -553,8 +553,7 @@ async def sync_user_from_api(
             info.location = location
         if website is not None:
             info.website = website
-        if promotion is not None:
-            info.promotion = promotion
+        info.promotion = promotion
 
         if avatar_url or header_url:
             latest_media = (
@@ -631,7 +630,7 @@ async def sync_user_from_api(
         if owns_session:
             active_session.close()
         return True
-    except Exception as exc:
+    except Exception:
         if owns_session and active_session is not None:
             with contextlib.suppress(Exception):
                 active_session.rollback()

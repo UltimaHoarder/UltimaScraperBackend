@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from packaging.specifiers import SpecifierSet
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ..helpers.json_values import is_json_array, is_json_object
 
 SDK_VERSION = "1.1.0"
 SLOTS = {
@@ -18,11 +20,14 @@ SLOTS = {
 }
 
 
+ProfileField = Literal["name", "username", "description", "site", "user_id"]
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-def validate_schema(schema: dict[str, Any], value: Any, *, name="payload") -> None:
+def validate_schema(schema: dict[str, Any], value: Any, *, name: str = "payload") -> None:
     from jsonschema import Draft202012Validator, FormatChecker
 
     validator = Draft202012Validator(schema, format_checker=FormatChecker())
@@ -34,9 +39,7 @@ def validate_schema(schema: dict[str, Any], value: Any, *, name="payload") -> No
 
 
 class AccessScopes(Contract):
-    profile_fields: list[
-        Literal["name", "username", "description", "site", "user_id"]
-    ] = Field(default_factory=list)
+    profile_fields: list[ProfileField] = Field(default_factory=list[ProfileField])
     task_types: list[str] = Field(default_factory=list[str])
     outbound_domains: list[str] = Field(default_factory=list[str])
     state_keys: list[str] = Field(default_factory=list[str], max_length=128)
@@ -46,7 +49,7 @@ class AccessScopes(Contract):
 
     @field_validator("outbound_domains")
     @classmethod
-    def domains(cls, values):
+    def domains(cls, values: list[str]) -> list[str]:
         domains = [value.strip().lower().rstrip(".") for value in values]
         if any(
             not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", value)
@@ -58,7 +61,7 @@ class AccessScopes(Contract):
 
     @field_validator("state_keys")
     @classmethod
-    def keys(cls, values):
+    def keys(cls, values: list[str]) -> list[str]:
         if any(not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", value) for value in values):
             raise ValueError("State scopes must name exact state keys")
         return sorted(set(values))
@@ -73,7 +76,7 @@ class TaskHandler(Contract):
     response_limit_bytes: int = Field(default=1_048_576, ge=1024, le=16_777_216)
 
     @model_validator(mode="after")
-    def check_transport(self):
+    def check_transport(self) -> Self:
         if self.kind == "http" and (not self.url or self.command):
             raise ValueError("HTTP handlers require a URL and cannot declare a command")
         if self.kind == "process" and (not self.command or self.url):
@@ -96,7 +99,7 @@ class UIContribution(Contract):
 
     @field_validator("slot")
     @classmethod
-    def valid_slot(cls, value):
+    def valid_slot(cls, value: str) -> str:
         if value not in SLOTS:
             raise ValueError(f"Unknown UI slot {value!r}")
         return value
@@ -115,7 +118,7 @@ class HTTPService(Contract):
 
     @field_validator("url")
     @classmethod
-    def fixed_url(cls, value):
+    def fixed_url(cls, value: str) -> str:
         from urllib.parse import urlsplit
 
         parts = urlsplit(value)
@@ -134,7 +137,7 @@ class HTTPService(Contract):
 
     @field_validator("query_schema")
     @classmethod
-    def query_contract(cls, value):
+    def query_contract(cls, value: dict[str, Any]) -> dict[str, Any]:
         from jsonschema import Draft202012Validator
 
         Draft202012Validator.check_schema(value)
@@ -174,13 +177,13 @@ class SDKContract(Contract):
 
     @field_validator("compatibility")
     @classmethod
-    def valid_compatibility(cls, value):
+    def valid_compatibility(cls, value: str) -> str:
         SpecifierSet(value)
         return value
 
     @field_validator("configuration_schema")
     @classmethod
-    def valid_schema(cls, value):
+    def valid_schema(cls, value: dict[str, Any]) -> dict[str, Any]:
         from jsonschema import Draft202012Validator
 
         Draft202012Validator.check_schema(value)
@@ -189,8 +192,8 @@ class SDKContract(Contract):
         return value
 
 
-def reject_external_refs(value):
-    if isinstance(value, dict):
+def reject_external_refs(value: object) -> None:
+    if is_json_object(value):
         for key, item in value.items():
             if (
                 key in {"$ref", "$dynamicRef"}
@@ -199,6 +202,6 @@ def reject_external_refs(value):
             ):
                 raise ValueError("Plugin schemas may only use local references")
             reject_external_refs(item)
-    elif isinstance(value, list):
+    elif is_json_array(value):
         for item in value:
             reject_external_refs(item)

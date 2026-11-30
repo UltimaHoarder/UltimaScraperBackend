@@ -11,12 +11,13 @@ import socket
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, SupportsFloat, cast
 
 import aiohttp
 from aiohttp_socks import ProxyConnector
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import Select as SQLSelect
 from sqlalchemy import func
 from sqlmodel import select
 from ultima_scraper_db_archive import UserAuthModel, UserModel
@@ -220,15 +221,15 @@ async def _apply_onlyfans_email_notifications(
         ) from exc
 
 
-def _apply_auth_filters(
-    query: Any,
+def _apply_auth_filters[Q: SQLSelect[Any]](
+    query: Q,
     *,
     site_name: str,
     active_only: bool,
     status_filter: str | None,
     username: str | None,
     user_id: int | None,
-) -> Any:
+) -> Q:
     """Apply common auth filters to a SQLModel query."""
     query = query.where(UserAuthModel.site == site_name)
 
@@ -519,12 +520,11 @@ async def get_auth_balance(
         def _extract_balance(user_obj: object | None) -> float | None:
             if user_obj is None:
                 return None
-            raw_balance = None
-            if hasattr(user_obj, "credit_balance"):
-                raw_balance = user_obj.credit_balance
-            if raw_balance is None and hasattr(user_obj, "balance"):
-                raw_balance = user_obj.balance
+            # Site user objects differ; read whichever balance field exists.
+            raw_balance: object = getattr(user_obj, "credit_balance", None)
             if raw_balance is None:
+                raw_balance = getattr(user_obj, "balance", None)
+            if not isinstance(raw_balance, str | SupportsFloat):
                 return None
             try:
                 return float(raw_balance)
@@ -817,6 +817,7 @@ async def _refresh_stored_account(
         cookie = getattr(get_details() if callable(get_details) else None, "cookie", None)
 
     changed = False
+    updated_account: tuple[int, str] | None = None
     with site_db.get_session() as session:
         auth = session.exec(select(UserAuthModel).where(UserAuthModel.id == auth_id)).first()
         if auth:
@@ -832,9 +833,10 @@ async def _refresh_stored_account(
                 auth.touch()
                 session.add(auth)
                 session.commit()
-            account_id, site_name = auth.user_id, auth.site
-    if changed:
+                updated_account = (auth.user_id, auth.site)
+    if updated_account is not None:
         # Workers holding the old sign-in pick up the new one.
+        account_id, site_name = updated_account
         await publish_auth_updated(
             backend_manager, account_id, username=username, site=site_name
         )

@@ -202,7 +202,7 @@ async def invoke_task(
             if isinstance(value, str):
                 url = url.replace("${config." + name + "}", value)
         await platform._validate_http_target(manifest, url)
-        await platform._validate_http_target(current.manifest, url)
+        await platform._validate_http_target(current.loaded_manifest, url)
         platform.require_outbound_scope(plugin_id, url)
         headers = {
             "Content-Type": "application/json",

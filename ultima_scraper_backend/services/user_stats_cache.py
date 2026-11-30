@@ -1,26 +1,37 @@
 """Bounded, short-lived exact user totals with single-flight SQL execution."""
 from collections import OrderedDict
+from collections.abc import Callable, Hashable
 from concurrent.futures import Future
 from threading import Lock
 from time import monotonic
+from typing import Any
+
+# A cache key starts with the site name; the rest identifies the query.
+CacheKey = tuple[Hashable, ...]
 
 
 class UserStatsCache:
-    def __init__(self, ttl=30.0, capacity=128, clock=monotonic):
+    def __init__(
+        self,
+        ttl: float = 30.0,
+        capacity: int = 128,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
         self.ttl, self.capacity, self.clock = ttl, capacity, clock
         self.lock = Lock()
-        self.values = OrderedDict()
-        self.pending = {}
-        self.epochs = {}
+        # Each key's loader decides its result type, so entries hold Any.
+        self.values: OrderedDict[CacheKey, tuple[float, Any]] = OrderedDict()
+        self.pending: dict[CacheKey, Future[Any]] = {}
+        self.epochs: dict[Hashable, int] = {}
 
-    def invalidate_site(self, site):
+    def invalidate_site(self, site: str) -> None:
         with self.lock:
             self.epochs[site] = self.epochs.get(site, 0) + 1
             for key in list(self.values):
                 if key[0] == site:
                     self.values.pop(key)
 
-    def get(self, key, load):
+    def get[T](self, key: CacheKey, load: Callable[[], T]) -> T:
         with self.lock:
             generation = self.epochs.get(key[0], 0)
             key = (*key, generation)
@@ -29,10 +40,13 @@ class UserStatsCache:
                 self.values.move_to_end(key)
                 return cached[1]
             self.values.pop(key, None)
-            future = self.pending.get(key)
-            owner = future is None
-            if owner:
+            pending = self.pending.get(key)
+            if pending is not None:
+                future: Future[Any] = pending
+                owner = False
+            else:
                 future = self.pending[key] = Future()
+                owner = True
         if not owner:
             return future.result()
         try:

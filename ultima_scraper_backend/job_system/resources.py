@@ -1,7 +1,3 @@
-from typing import Any
-
-from sqlalchemy.orm import Session
-
 """Resolve shared execution windows and producer-specific input settings.
 
 Stored MPS keys and ordinary settings remain compatible. New submissions name
@@ -10,7 +6,9 @@ here, rather than teaching dispatch, attempts and checkpoints producer names.
 """
 
 from dataclasses import dataclass
+from typing import Any
 
+from sqlalchemy.orm import Session
 from ultima_scraper_core.environment import runtime_env_value
 
 from ..database.write_queue import DatabaseWriteClient, _positive_int_env

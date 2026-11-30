@@ -14,13 +14,14 @@ import json
 import logging
 import os
 import time
+from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from ...config import UltimaScraperCollectionConfig
+from ...config import DownloadPathSetup, UltimaScraperCollectionConfig
 from ...job_system import consolidation
 from ...models.backend import BackendInstance
 from ..dependencies import get_backend_instance, get_config
@@ -106,14 +107,14 @@ def _redis(backend: BackendInstance) -> Any | None:
     return getattr(manager, "client", None)
 
 
-def _setup(config: UltimaScraperCollectionConfig):
+def _setup(config: UltimaScraperCollectionConfig) -> DownloadPathSetup:
     return config.settings.download_setup
 
 
 def _still_split(performers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A scan's performers without the folders that are gone since, such as those
     consolidated or deleted; a performer left on one drive is no longer split."""
-    current = []
+    current: list[dict[str, Any]] = []
     for performer in performers:
         folders = [folder for folder in performer["folders"] if os.path.isdir(folder["path"])]
         if len(folders) > 1:
@@ -122,7 +123,7 @@ def _still_split(performers: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def _find(
-    backend: BackendInstance, setup, site_name: str, relative_path: str
+    backend: BackendInstance, setup: DownloadPathSetup, site_name: str, relative_path: str
 ) -> consolidation.SplitPerformer:
     """The performer from the last scan, with each folder's current drive settings."""
     from ...job_system.drive_selection import _flatten_drive_directories
@@ -140,7 +141,7 @@ async def _find(
         raise HTTPException(status_code=404, detail=f"{relative_path} is no longer split across drives")
     entry = still_split[0]
     drives = {drive_dir.path.expanduser(): drive_dir.drive for drive_dir in _flatten_drive_directories(setup)}
-    folders = []
+    folders: list[consolidation.PerformerFolder] = []
     for folder in entry["folders"]:
         root = Path(folder["root"])
         if root not in drives:
@@ -153,7 +154,9 @@ async def _find(
     return consolidation.SplitPerformer(relative_path=Path(entry["relative_path"]), folders=tuple(folders))
 
 
-def _folder_info(folder: consolidation.PerformerFolder, plan=None) -> FolderInfo:
+def _folder_info(
+    folder: consolidation.PerformerFolder, plan: consolidation.ConsolidationPlan | None = None
+) -> FolderInfo:
     return FolderInfo(
         root=str(folder.root),
         path=str(folder.path),
@@ -204,7 +207,7 @@ def _scan_active(scan: dict[str, Any]) -> bool:
     return bool(scan.get("scanning")) and time.time() - beat < _STALE_SECONDS
 
 
-async def _scan(backend: BackendInstance, setup, site_name: str) -> None:
+async def _scan(backend: BackendInstance, setup: DownloadPathSetup, site_name: str) -> None:
     key = _scan_key(backend, site_name)
     previous = await _load(backend, key)
     roots = await asyncio.to_thread(consolidation.scan_roots, setup)
@@ -290,7 +293,7 @@ async def _load(backend: BackendInstance, key: str) -> dict[str, Any]:
     return json.loads(raw) if raw else {}
 
 
-def _start(coroutine) -> None:
+def _start(coroutine: Coroutine[Any, Any, None]) -> None:
     task = asyncio.create_task(coroutine)
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
@@ -403,7 +406,7 @@ async def _write_status(backend: BackendInstance, status: dict[str, Any]) -> Non
 
 async def _run(
     backend: BackendInstance,
-    setup,
+    setup: DownloadPathSetup,
     site_name: str,
     relative_paths: list[str],
     token: str,
@@ -440,7 +443,10 @@ async def _run(
 
                     reported = [0.0]
 
-                    def progress(result: consolidation.ConsolidationResult, entry=entry) -> None:
+                    def progress(
+                        result: consolidation.ConsolidationResult,
+                        entry: dict[str, Any] = entry,
+                    ) -> None:
                         entry.update(moved=result.moved, moved_bytes=result.moved_bytes, duplicates=result.duplicates)
                         if time.monotonic() - reported[0] >= _PROGRESS_SECONDS:
                             reported[0] = time.monotonic()
@@ -472,7 +478,7 @@ async def _run(
         held = None if redis is None else await redis.get(_lock_key(backend))
         if isinstance(held, bytes):
             held = held.decode()
-        if held == token:
+        if redis is not None and held == token:
             await redis.delete(_lock_key(backend))
 
 

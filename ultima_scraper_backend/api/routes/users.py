@@ -1135,7 +1135,7 @@ async def _get_authenticated_api(
         )
         return await _get_guest_api(site, proxy_url=guest_proxy_url)
 
-    except Exception as e:
+    except Exception:
         logger.exception(f"Failed to get authenticated API for {site}")
         return None
 
@@ -1611,12 +1611,14 @@ class UserCardsRequest(BaseModel):
 
 @router.post("/cards")
 async def user_cards(payload: UserCardsRequest, background_tasks: BackgroundTasks):
-    keys = [{"site": key.site.lower(), "entity_type": "user", "entity_id": key.user_id}
-            for key in payload.keys]
-    for key in keys:
-        favourites_service.validate_key(key["site"], "user", key["entity_id"])
+    for key in payload.keys:
+        favourites_service.validate_key(key.site.lower(), "user", key.user_id)
+    keys: list[dict[str, Any]] = [
+        {"site": key.site.lower(), "entity_type": "user", "entity_id": key.user_id}
+        for key in payload.keys
+    ]
 
-    def read_cards():
+    def read_cards() -> list[dict[str, Any]]:
         from ultima_scraper_db_archive.global_db import global_session
         with global_session() as session:
             metadata = favourites_service.resolve_metadata(session, keys, favourite_users=False)

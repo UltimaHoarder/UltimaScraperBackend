@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, TypeIs
 
 from ultima_scraper_api import ContentType
 
@@ -20,7 +20,7 @@ def resolve_path(payload: Any, path: str, default: Any = None) -> Any:
     """Resolve a dotted path from dict/list data."""
     current = payload
     for part in path.split("."):
-        if isinstance(current, dict):
+        if is_json_object(current):
             if part not in current:
                 return default
             current = current[part]
@@ -45,8 +45,8 @@ def render_template(template: str, context: dict[str, Any]) -> str:
     return _TEMPLATE_RE.sub(_replace, template)
 
 
-def _is_mapping_object(value: Any) -> bool:
-    return isinstance(value, dict) and bool(set(value.keys()) & _MAPPING_OBJECT_KEYS)
+def _is_mapping_object(value: object) -> TypeIs[dict[str, Any]]:
+    return is_json_object(value) and bool(set(value.keys()) & _MAPPING_OBJECT_KEYS)
 
 
 def evaluate_mapping_node(
@@ -57,12 +57,12 @@ def evaluate_mapping_node(
         if "literal" in mapping:
             return mapping["literal"]
         return resolve_path(context, str(mapping.get("source_path", "")))
-    if isinstance(mapping, dict):
+    if is_json_object(mapping):
         return {
             field_name: evaluate_mapping_node(field_mapping, context)
             for field_name, field_mapping in mapping.items()
         }
-    if isinstance(mapping, list):
+    if is_json_array(mapping):
         return [evaluate_mapping_node(item, context) for item in mapping]
     return mapping
 
@@ -148,11 +148,11 @@ def build_native_job_from_remote(
     remote_task_items: list[dict[str, Any]]
     if executor_mapping.remote_tasks_path:
         remote_tasks_value = resolve_path(remote_message, executor_mapping.remote_tasks_path)
-        if isinstance(remote_tasks_value, list):
+        if is_json_array(remote_tasks_value):
             remote_task_items = [
-                item for item in remote_tasks_value if isinstance(item, dict)
+                item for item in remote_tasks_value if is_json_object(item)
             ]
-        elif isinstance(remote_tasks_value, dict):
+        elif is_json_object(remote_tasks_value):
             remote_task_items = [remote_tasks_value]
         else:
             remote_task_items = []
@@ -202,7 +202,7 @@ def build_native_job_from_remote(
             )
             if dependency_value in (None, ""):
                 continue
-            if isinstance(dependency_value, list):
+            if is_json_array(dependency_value):
                 dependency_aliases = [
                     str(alias)
                     for alias in dependency_value

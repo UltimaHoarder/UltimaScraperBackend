@@ -28,7 +28,7 @@ import yaml
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 from ultima_scraper_backend.job_system.manager import JobManager
 from ultima_scraper_backend.redis_channels import JOB_EVENTS_CHANNEL
 
@@ -688,7 +688,7 @@ class PluginPlatform(PluginServices):
             record = self.registry.get(plugin_id)
             manifest = record.manifest if record is not None else None
             rd = manifest.remote_delegation if manifest is not None else None
-            if rd is None or rd.websocket is None:
+            if manifest is None or rd is None or rd.websocket is None:
                 return
 
             session_record = self.runtime_store.get_session(
@@ -1172,7 +1172,7 @@ class PluginPlatform(PluginServices):
             raise PermissionError("Access denied: path traversal detected") from exc
         if not target.is_file():
             raise FileNotFoundError(f"Asset {asset_path!r} not found")
-        declared = {record.loaded_manifest.webui.entry, *record.loaded_manifest.webui.styles} if record.loaded_manifest.webui else set()
+        declared = {record.loaded_manifest.webui.entry, *record.loaded_manifest.webui.styles} if record.loaded_manifest.webui else set[str]()
         # Only declared browser assets are public; backend code and package
         # manifests can contain configuration and are never served here.
         if asset_path not in declared:
@@ -1319,6 +1319,7 @@ class PluginPlatform(PluginServices):
             if record.manifest is not None
             else record.manifest_path.parent.name
         )
+        result: dict[str, Any]
         if record.manifest is not None:
             result = record.to_dict()
         else:
@@ -2632,7 +2633,7 @@ class PluginPlatform(PluginServices):
         for key, value in query_params.items():
             if value is None:
                 continue
-            if isinstance(value, list):
+            if is_json_array(value):
                 for item in value:
                     existing.append((key, self._stringify_mapping_value(item)))
             else:
@@ -2764,9 +2765,9 @@ class PluginPlatform(PluginServices):
 
     @staticmethod
     def _literal_mapping_value(mapping_value: Any) -> Any:
-        if isinstance(mapping_value, dict) and set(mapping_value.keys()) == {"literal"}:
+        if is_json_object(mapping_value) and set(mapping_value.keys()) == {"literal"}:
             return mapping_value["literal"]
-        return mapping_value if not isinstance(mapping_value, dict) else None
+        return mapping_value if not is_json_object(mapping_value) else None
 
     def _resolve_remote_endpoint(
         self,
@@ -3128,7 +3129,7 @@ class PluginPlatform(PluginServices):
         return stale_ids
 
     def _iter_remote_work_items(self, payload: Any) -> list[dict[str, Any]]:
-        if isinstance(payload, list):
+        if is_json_array(payload):
             return [item for item in payload if is_json_object(item)]
         if is_json_object(payload):
             direct_job = payload.get("job")
@@ -3138,8 +3139,8 @@ class PluginPlatform(PluginServices):
                 return []
             for key in ("jobs", "items", "results"):
                 value = payload.get(key)
-                if isinstance(value, list):
-                    return [item for item in value if isinstance(item, dict)]
+                if is_json_array(value):
+                    return [item for item in value if is_json_object(item)]
             return [payload]
         return []
 

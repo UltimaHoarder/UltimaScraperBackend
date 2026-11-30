@@ -1,25 +1,26 @@
-from collections.abc import Callable
-from typing import Any
-
-from sqlalchemy.orm import Session
-
 """SQL-checkpointed deletion, independent of the initiating HTTP connection."""
 
 import asyncio
 import json
 import logging
 import threading
+from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
-from ..database.receipt_retention import pending_write_inventory
+from ..database.receipt_retention import ReceiptQueueSnapshot, pending_write_inventory
 from ..database.threads import run_database_call
 from ..job_system.ledger import ExecutionLedger
 from ..job_system.ledger_runtime import _ServiceRetry, database_unavailable
 from ..job_system.storage import JobStorage
+
+if TYPE_CHECKING:
+    from ..redis.client import RedisManager
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +31,9 @@ class _DeletionPass:
     advanced: bool = False
 
 
-def _position(progress):
+def _position(saved: dict[str, Any] | None) -> tuple[Any, ...]:
     # Ignore heartbeat/error timestamps: a blocked job must retain its backoff.
-    progress: dict[str, Any] = progress or {}
+    progress: dict[str, Any] = saved or {}
     return tuple(progress.get(key) for key in (
         "rows", "completed_stages", "partitions_dropped", "identity_cursor",
         "identity_sweep_cursor", "receipt_cursor", "receipt_sweep",
@@ -61,7 +62,7 @@ LEASE_HEARTBEAT_SECONDS = 30.0
 
 
 @contextmanager
-def _lease_heartbeat(lease):
+def _lease_heartbeat(lease: Session) -> Generator[None]:
     """Keep the lease transaction active while a pass works in other sessions.
 
     One budgeted pass can outlast the pooler's idle-transaction timeout. A
@@ -71,7 +72,7 @@ def _lease_heartbeat(lease):
     """
     stop = threading.Event()
 
-    def beat():
+    def beat() -> None:
         while not stop.wait(LEASE_HEARTBEAT_SECONDS):
             try:
                 lease.execute(text("SELECT 1"))
@@ -88,7 +89,11 @@ def _lease_heartbeat(lease):
         thread.join()
 
 
-def _cleanup_pass(session_factory: Callable[[], AbstractContextManager[Session]] | None = None, *, receipt_queue=None):
+def _cleanup_pass(
+    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
+    *,
+    receipt_queue: ReceiptQueueSnapshot | None = None,
+) -> _DeletionPass:
     from ultima_scraper_db_archive.global_db import global_session
 
     factory = session_factory or global_session
@@ -101,7 +106,7 @@ def _cleanup_pass(session_factory: Callable[[], AbstractContextManager[Session]]
             return _DeletionPass()
         blocked_since = datetime.now() - timedelta(seconds=BLOCKED_RETRY_SECONDS)
         ids = list(lease.scalars(_NEXT, {"blocked_since": blocked_since.isoformat()}))
-        finished = []
+        finished: list[str] = []
         advanced = False
         ledger = ExecutionLedger(factory)
         for job_id in ids:
@@ -140,12 +145,16 @@ def _cleanup_pass(session_factory: Callable[[], AbstractContextManager[Session]]
         return _DeletionPass(tuple(finished), advanced)
 
 
-def cleanup_pending(session_factory: Callable[[], AbstractContextManager[Session]] | None = None, *, receipt_queue=None):
+def cleanup_pending(
+    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
+    *,
+    receipt_queue: ReceiptQueueSnapshot | None = None,
+) -> list[str]:
     """Dispose one bounded pass and return completed job IDs."""
     return list(_cleanup_pass(session_factory, receipt_queue=receipt_queue).finished)
 
 
-async def run_deletion_worker(redis_manager):
+async def run_deletion_worker(redis_manager: RedisManager | None) -> None:
     retry = _ServiceRetry("job deletion")
     while True:
         try:

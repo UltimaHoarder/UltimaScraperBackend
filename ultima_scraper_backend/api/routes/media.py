@@ -13,9 +13,9 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, SupportsInt, cast
 from urllib.parse import urlparse
 
 import aiohttp
@@ -23,9 +23,9 @@ from aiohttp_socks import ProxyConnector
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import or_
+from sqlalchemy import ColumnElement, or_
 from sqlalchemy.orm import selectinload
-from sqlmodel import select
+from sqlmodel import Session, select
 from ultima_scraper_api.apis.onlyfans.classes.only_drm import DRMMedia
 from ultima_scraper_api.apis.onlyfans.urls import APIRoutes
 from ultima_scraper_api.helpers.url_diagnostics import (
@@ -40,6 +40,7 @@ from ultima_scraper_db_archive import (
     MediaModel,
     MessageModel,
     PostModel,
+    UserAliasModel,
     UserModel,
 )
 from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgres_site import (
@@ -261,7 +262,7 @@ def _normalized_site(site_name: str) -> str:
 
 
 def _associated_content_for_media_ids(
-    session: Any, media_ids: set[int]
+    session: Session, media_ids: set[int]
 ) -> FilenameLookupResponse:
     media = session.exec(
         select(MediaModel).where(MediaModel.id.in_(sorted(media_ids)))
@@ -294,7 +295,7 @@ def _associated_content_for_media_ids(
         for content_type, ids in content_ids_by_type.items()
         for content_id in ids
     }
-    mention_conditions = []
+    mention_conditions: list[ColumnElement[bool]] = []
     if post_ids:
         mention_conditions.append(ContentMentionModel.post_id.in_(post_ids))
     if message_ids:
@@ -306,25 +307,25 @@ def _associated_content_for_media_ids(
     mention_rows = (
         session.exec(select(ContentMentionModel).where(or_(*mention_conditions))).all()
         if mention_conditions
-        else []
+        else ()
     )
 
     posts = (
         session.exec(select(PostModel).where(PostModel.id.in_(post_ids))).all()
         if post_ids
-        else []
+        else ()
     )
     messages = (
         session.exec(select(MessageModel).where(MessageModel.id.in_(message_ids))).all()
         if message_ids
-        else []
+        else ()
     )
     mass_messages = (
         session.exec(
             select(MassMessageModel).where(MassMessageModel.id.in_(mass_message_ids))
         ).all()
         if mass_message_ids
-        else []
+        else ()
     )
 
     return FilenameLookupResponse(
@@ -343,7 +344,7 @@ def _associated_content_for_media_ids(
         ],
         mentions=[
             AssociatedMentionResponse(
-                content_id=int(content_id),
+                content_id=content_id,
                 content_type=content_type,
                 mentioned_user_id=(
                     int(item.mentioned_user_id)
@@ -364,7 +365,8 @@ def _associated_content_for_media_ids(
                     else [("mass_message", item.mass_message_id)]
                 )
             )
-            if (content_type, int(content_id)) in content_type_by_id
+            if content_id is not None
+            and (content_type, content_id) in content_type_by_id
         ],
     )
 
@@ -428,8 +430,10 @@ class _MediaResolutionContext:
 
 
 def _coerce_int(value: object) -> int | None:
+    if not isinstance(value, str | bytes | SupportsInt):
+        return None
     try:
-        return int(value) if value is not None else None
+        return int(value)
     except (TypeError, ValueError):
         return None
 
@@ -438,7 +442,7 @@ def _is_expired_datetime(value: object) -> bool:
     if not isinstance(value, datetime):
         return False
     if value.tzinfo is None:
-        return value < datetime.utcnow()
+        return value < datetime.now(UTC).replace(tzinfo=None)
     return value < datetime.now(value.tzinfo)
 
 
@@ -525,7 +529,7 @@ def _iter_remote_stream_candidates(media: object) -> list[_RemoteStreamCandidate
     return candidates
 
 
-def _primary_content_info(session: Any, media_id: int) -> tuple[str | None, int | None]:
+def _primary_content_info(session: Session, media_id: int) -> tuple[str | None, int | None]:
     for content_type, content_id in _resolve_all_content_info(session, media_id):
         if content_id is not None:
             return content_type, content_id
@@ -565,7 +569,7 @@ def _select_drm_stream_candidate(
 
 
 async def _resolve_drm_stream_candidate(
-    session: Any | None,
+    session: Session | None,
     media: MediaModel,
     site: str,
     backend_manager: BackendManager,
@@ -584,11 +588,10 @@ async def _resolve_drm_stream_candidate(
     if not all((dash_manifest, dash_key_pair_id, dash_policy, dash_signature)):
         return None
 
-    content_type, content_id = (
-        primary_content
-        if primary_content is not None
-        else _primary_content_info(session, media.id)
-    )
+    if primary_content is None:
+        assert session is not None, "looking up the primary content needs a session"
+        primary_content = _primary_content_info(session, media.id)
+    content_type, content_id = primary_content
     if content_id is None:
         return None
 
@@ -846,7 +849,7 @@ async def get_media_by_filepath(
 
 
 def _build_media_resolution_context(
-    session: Any,
+    session: Session,
     media: Any,
 ) -> _MediaResolutionContext:
     """Snapshot all database-backed resolution data before slow I/O starts."""
@@ -858,9 +861,11 @@ def _build_media_resolution_context(
     ).first()
     username_value = getattr(user, "username", None)
     username = str(username_value).strip() if username_value else None
+    # Test doubles and partial rows may lack the relationship.
+    user_aliases: list[UserAliasModel] = getattr(user, "aliases", None) or []
     aliases = tuple(
         str(getattr(alias, "username", "")).strip()
-        for alias in (getattr(user, "aliases", None) or [])
+        for alias in user_aliases
         if getattr(alias, "username", None)
     )
 

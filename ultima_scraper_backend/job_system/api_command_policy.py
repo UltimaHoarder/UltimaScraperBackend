@@ -1,6 +1,6 @@
-from typing import Any
-
 """Retry policy for anonymous profile reads, separate from other API commands."""
+
+from typing import Any
 
 PROFILE_REFRESH_MAX_ATTEMPTS = 3
 WORKER_LEASE_EXHAUSTED = "Worker lease expired; attempt budget exhausted"
