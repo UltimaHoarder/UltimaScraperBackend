@@ -193,7 +193,7 @@ def find_split_performers(
     found: dict[str, list[PerformerFolder]] = {}
     for roots_done, (root, drive) in enumerate(scan_roots(setup)):
 
-        def children(parent: Path) -> list[str]:
+        def children(parent: Path, root: Path = root, roots_done: int = roots_done) -> list[str]:
             if checkpoint is not None:
                 checkpoint(root, roots_done)
             return _child_directories(parent, listings)

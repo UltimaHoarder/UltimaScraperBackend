@@ -1638,6 +1638,7 @@ async def complete_setup(
         # ---------------------------------------------------------- #
         auth_errors: list[str] = []
         if request.auths:
+            from ..dependencies import get_backend_manager
             from .curl_parser import AddAuthFromCurlRequest, add_auth_from_curl
 
             for auth_req in request.auths:
@@ -1647,7 +1648,8 @@ async def complete_setup(
                             curl_command=auth_req.curl_command,
                             site=auth_req.site,
                             proxy_id=auth_req.proxy_id,
-                        )
+                        ),
+                        get_backend_manager(),
                     )
                 except Exception as e:
                     logger.exception(f"Failed to process auth for {auth_req.site}")

@@ -11,6 +11,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from ..helpers.errors import UnsupportedObjectError
+
 if TYPE_CHECKING:
     from .grants import PluginCapabilityGrantStore
     from .http_transport import HTTPResponse
@@ -53,7 +55,7 @@ class PlatformCore:
         from .postgres_repository import PostgresPluginRepository
 
         if not isinstance(self.repository, PostgresPluginRepository):
-            raise RuntimeError("This plugin operation requires PostgreSQL")
+            raise UnsupportedObjectError("This plugin operation requires PostgreSQL")
         return self.repository
 
     # -- provided by PluginPlatform -------------------------------------------

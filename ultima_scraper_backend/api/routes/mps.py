@@ -796,43 +796,42 @@ async def _resolve_analysis_scope(
             include_invalid_bounds=request.include_invalid,
         )
     discovery_result: MPSBoundaryDiscoveryResult | None = None
-    if request.start_id is None and request.end_id is None:
-        if db_min_id is None or db_max_id is None:
-            if getattr(request, "enable_adaptive_discovery", None) is False:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        "No records found for the selected profile sources. "
-                        "Provide explicit start_id and end_id, or discover boundaries."
-                    ),
-                )
-            max_probes = (
-                getattr(request, "adaptive_discovery_max_probes", None)
-                or 60
+    if request.start_id is None and request.end_id is None and (db_min_id is None or db_max_id is None):
+        if getattr(request, "enable_adaptive_discovery", None) is False:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No records found for the selected profile sources. "
+                    "Provide explicit start_id and end_id, or discover boundaries."
+                ),
             )
-            ceiling = (
-                getattr(request, "adaptive_discovery_ceiling", None)
-                or 1_000_000_000
+        max_probes = (
+            getattr(request, "adaptive_discovery_max_probes", None)
+            or 60
+        )
+        ceiling = (
+            getattr(request, "adaptive_discovery_ceiling", None)
+            or 1_000_000_000
+        )
+        cfg = BoundaryDiscoveryConfig(
+            max_probes=max_probes,
+            max_id_ceiling=ceiling,
+        )
+        discovery_result = await discover_user_id_boundaries(
+            site=site_display,
+            backend_manager=backend_manager,
+            config=cfg,
+        )
+        if discovery_result.highest_observed_id is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Adaptive boundary discovery found no valid user IDs for site '{site_display}' "
+                    f"up to ceiling {cfg.max_id_ceiling}."
+                ),
             )
-            cfg = BoundaryDiscoveryConfig(
-                max_probes=max_probes,
-                max_id_ceiling=ceiling,
-            )
-            discovery_result = await discover_user_id_boundaries(
-                site=site_display,
-                backend_manager=backend_manager,
-                config=cfg,
-            )
-            if discovery_result.highest_observed_id is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Adaptive boundary discovery found no valid user IDs for site '{site_display}' "
-                        f"up to ceiling {cfg.max_id_ceiling}."
-                    ),
-                )
-            db_min_id = discovery_result.discovered_start_id
-            db_max_id = discovery_result.discovered_end_id
+        db_min_id = discovery_result.discovered_start_id
+        db_max_id = discovery_result.discovered_end_id
 
     start_id = request.start_id if request.start_id is not None else db_min_id
     end_id = request.end_id if request.end_id is not None else db_max_id
@@ -2964,13 +2963,16 @@ async def create_mps_job(
     request: MPSCreateJobRequest,
     backend: Annotated[BackendInstance, Depends(get_backend_instance)],
     backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    # FastAPI always injects the config; a direct caller may leave it out.
+    config: Annotated[UltimaScraperCollectionConfig | None, Depends(get_config)] = None,
 ) -> MPSCreateJobResponse:
     if backend.redis is None or not getattr(backend.redis, "is_connected", False):
         raise HTTPException(503, "Job execution requires connected Redis")
     from .mps_durable import create_job as create_durable_mps_job
 
-    return await create_durable_mps_job(request, backend, backend_manager, config)
+    return await create_durable_mps_job(
+        request, backend, backend_manager, config if config is not None else get_config()
+    )
 
 
 @router.post("/proxy-preview", response_model=MPSProxyPreviewResponse)
@@ -3009,8 +3011,8 @@ async def preview_mps_proxies(
 
 @router.get("/site-bounds", response_model=MPSSiteBoundsResponse)
 async def get_site_bounds_endpoint(
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     site: str = "OnlyFans",
-    backend_manager: BackendManager = Depends(get_backend_manager),
 ) -> MPSSiteBoundsResponse:
     site_display, site_key = _normalize_site_name(site)
     db_manager = (

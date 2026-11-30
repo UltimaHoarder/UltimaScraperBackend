@@ -98,8 +98,9 @@ async def acquire_partitions(
                 await redis_client.eval(
                     _RELEASE_LEADER_SCRIPT, 1, partition_lease_key(partition), token
                 )
-            except Exception:  # noqa: BLE001 - the lease expires on its own
-                pass
+            except Exception:
+                # The lease expires on its own; log why it could not be released.
+                logger.debug("Writer lease release failed", exc_info=True)
         raise
     return layout, held
 
@@ -136,15 +137,15 @@ def coordinate_partitions(
 
 def _switch_layout(client: Any, raw_value: str, current: int, processes: int) -> bool:
     switching = f"{current}>{processes}"
-    if raw_value != switching:
-        if client.eval(_SET_LAYOUT_SCRIPT, 1, DatabaseWriteClient.LAYOUT_KEY,
-                       raw_value, switching):
-            logger.info(
-                "Database writer layout switching from %d to %d partition(s); "
-                "bulk producers wait while the queue drains",
-                current,
-                processes,
-            )
+    if raw_value != switching and client.eval(
+        _SET_LAYOUT_SCRIPT, 1, DatabaseWriteClient.LAYOUT_KEY, raw_value, switching
+    ):
+        logger.info(
+            "Database writer layout switching from %d to %d partition(s); "
+            "bulk producers wait while the queue drains",
+            current,
+            processes,
+        )
     streams = [
         DatabaseWriteClient.partition_keys(partition)[0]
         for partition in range(max(current, processes))
@@ -267,7 +268,15 @@ def database_writer_main() -> None:
                 leader_lost = threading.Event()
                 reassign = threading.Event()
 
-                def renew_leader_lease() -> None:
+                def renew_leader_lease(
+                    lease_keys: list[str] = lease_keys,
+                    leader_token: str = leader_token,
+                    held: list[int] = held,
+                    layout: int = layout,
+                    heartbeat_stop: threading.Event = heartbeat_stop,
+                    leader_lost: threading.Event = leader_lost,
+                    reassign: threading.Event = reassign,
+                ) -> None:
                     redis_config = redis_manager.config
                     socket_timeout = max(
                         1.0,
@@ -352,7 +361,7 @@ def database_writer_main() -> None:
                         partitions=held,
                     )
                     await writer.run(
-                        stop_requested=lambda: (
+                        stop_requested=lambda leader_lost=leader_lost, reassign=reassign: (
                             shutdown_requested.is_set()
                             or leader_lost.is_set()
                             or reassign.is_set()

@@ -675,7 +675,8 @@ def apply_plan(plan: dict[str, Any], journal: Path, *, validate_only: bool = Fal
                         with src.open("rb") as input_stream:
                             if progress:
                                 class ProgressReader:
-                                    def __init__(self) -> None:
+                                    def __init__(self, report: dict[str, Any]) -> None:
+                                        self.report = report
                                         self.copied = 0
                                         self.last_update = 0.0
 
@@ -684,10 +685,10 @@ def apply_plan(plan: dict[str, Any], journal: Path, *, validate_only: bool = Fal
                                         self.copied += len(block)
                                         now = time.monotonic()
                                         if now - self.last_update >= 1 or not block:
-                                            progress({"phase": "copy", "source": str(src), "destination": str(target), "file_bytes": self.copied, "file_total": verified_source["size"]})
+                                            progress({**self.report, "file_bytes": self.copied})
                                             self.last_update = now
                                         return block
-                                shutil.copyfileobj(ProgressReader(), output, 1024 * 1024)
+                                shutil.copyfileobj(ProgressReader({"phase": "copy", "source": str(src), "destination": str(target), "file_total": verified_source["size"]}), output, 1024 * 1024)
                             else:
                                 shutil.copyfileobj(input_stream, output, 1024 * 1024)
                         output.flush()

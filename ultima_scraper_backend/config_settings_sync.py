@@ -30,6 +30,8 @@ from ultima_scraper_backend.config import (
 from ultima_scraper_backend.helpers.json_values import is_json_object
 from ultima_scraper_backend.services.settings_service import SettingsService
 
+from .helpers.errors import InvalidValueTypeError
+
 
 def load_job_execution_settings(session: Any) -> JobExecutionSettings:
     """Read non-secret live window controls on the caller's SQL connection."""
@@ -160,7 +162,7 @@ def get_canonical_storage_config_snapshot(
 
     raw_settings = raw_config.get("settings")
     if not isinstance(raw_settings, dict):
-        raise ValueError("canonical config row is missing its settings payload")
+        raise InvalidValueTypeError("canonical config row is missing its settings payload")
     settings_payload = cast(dict[str, object], raw_settings)
     payload: dict[str, object] = {}
     for section in supported_sections:

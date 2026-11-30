@@ -325,11 +325,11 @@ def split_tasks_by_auth(
 
     # Convert to results
     results: list[TaskSplitResult] = []
-    for auth_id, performers in auth_groups.items():
+    for group_auth_id, performers in auth_groups.items():
         results.append(
             TaskSplitResult(
-                auth_id=auth_id,
-                auth_username=auth_usernames[auth_id],
+                auth_id=group_auth_id,
+                auth_username=auth_usernames[group_auth_id],
                 performer_ids=performers,
                 task_count=len(performers),
             )

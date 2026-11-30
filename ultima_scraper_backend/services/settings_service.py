@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from typing import overload
+from typing import final, overload
 
 from sqlmodel import select
 from ultima_scraper_db_archive.crypto import (
@@ -27,6 +27,7 @@ _logger = logging.getLogger(__name__)
 SECRET_MASK = "********"
 
 
+@final
 class SettingsService:
     """Thread-safe, cached CRUD layer over the ``settings`` table.
 

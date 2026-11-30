@@ -839,7 +839,7 @@ def get_database_stats() -> list[DatabaseStats]:
                 total_size = session.exec(select(func.sum(MediaModel.size))).one() or 0
 
                 # Counts for new tables (safe — tables may not exist in old DBs)
-                def _safe_count(model: type[object]) -> int:
+                def _safe_count(model: type[object], session: Session = session) -> int:
                     try:
                         return int(
                             session.exec(select(func.count()).select_from(model)).one()

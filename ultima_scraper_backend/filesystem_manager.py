@@ -3,9 +3,9 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import ultima_scraper_api
 
@@ -38,7 +38,7 @@ class FilesystemManager:
         self.ignore_files = ["desktop.ini", ".DS_Store", ".DS_store", "@eaDir"]
         self.directory_manager: DirectoryManager | None = None
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         yield from self.__dict__.values()
 
     def check(self):
@@ -171,5 +171,5 @@ class FormatTypes:
 
         return string, bool_status
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[tuple[str, Any]]:
         yield from self.__dict__.items()

@@ -11,6 +11,8 @@ from typing import Any
 
 from redis.exceptions import ResponseError
 
+from ..helpers.errors import UnsupportedObjectError
+
 
 class StaleRetirement(RuntimeError):
     """The archived job header changed before runtime cleanup finished."""
@@ -111,7 +113,7 @@ def definition_id(job_id: str, config: dict[str, Any] | bytes | str | None) -> s
     if config is None:
         return job_id
     if not isinstance(config, dict) or not isinstance(config.get("metadata", {}), dict):
-        raise RuntimeError(f"Invalid stored job configuration for {job_id}")
+        raise UnsupportedObjectError(f"Invalid stored job configuration for {job_id}")
     value = config.get("metadata", {}).get("task_definition_id", job_id)
     if not isinstance(value, str) or not value:
         raise RuntimeError(f"Invalid task definition identity for {job_id}")

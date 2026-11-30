@@ -363,10 +363,8 @@ def recovery_plan(store: Store, application_id: str, progress: Progress) -> dict
     options["retained_sources"] = [src for src in options.get("retained_sources", []) if Path(src).is_file()]
     result = make_plan(fresh, [name for name in selected if name.casefold() in available],
                        isolate_performers=True, progress=progress, **options)
-    result["entries"] = [
-        finish.get(entry["source"], entry)
-        for entry in result["entries"]
-    ]
+    planned: list[dict[str, Any]] = result["entries"]
+    result["entries"] = [finish.get(entry["source"], entry) for entry in planned]
     bad = {item["performer"].casefold() for item in blocked}
     result["entries"] = [entry for entry in result["entries"] if entry["performer"].casefold() not in bad]
     result["cleanup_directories"] = {name: info for name, info in result["cleanup_directories"].items() if Path(info["source_root"]).name.casefold() not in bad}

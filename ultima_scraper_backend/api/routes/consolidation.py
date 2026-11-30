@@ -446,6 +446,7 @@ async def _run(
                     def progress(
                         result: consolidation.ConsolidationResult,
                         entry: dict[str, Any] = entry,
+                        reported: list[float] = reported,
                     ) -> None:
                         entry.update(moved=result.moved, moved_bytes=result.moved_bytes, duplicates=result.duplicates)
                         if time.monotonic() - reported[0] >= _PROGRESS_SECONDS:

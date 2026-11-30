@@ -31,6 +31,7 @@ from ....database.write_queue import (
     DatabaseWriteOperation,
     stable_command_id,
 )
+from ....helpers.errors import InvalidValueTypeError
 from ...metadata_models import ContentMetadata, MediaMetadata
 
 if TYPE_CHECKING:
@@ -449,7 +450,7 @@ async def _iter_paid_batches(authed, *, performer_id, max_items, job_id: str, ba
     if not callable(fetcher):
         fetcher = getattr(authed, "get_paid_content", None)
     if not callable(fetcher):
-        raise ValueError("Authenticated account does not support get_paid_content")
+        raise InvalidValueTypeError("Authenticated account does not support get_paid_content")
     items = await _invoke_fetch(
         fetcher, performer_id=performer_id, limit=max_items, job_id=job_id
     )

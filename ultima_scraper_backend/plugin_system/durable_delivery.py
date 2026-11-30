@@ -19,6 +19,7 @@ from .permissions import PluginCapability
 if TYPE_CHECKING:
     from .manifest import PluginManifest
     from .platform import PluginPlatform
+    from .registry import PluginRecord
 
 logger = logging.getLogger(__name__)
 # Events read per pass; the ledger's maximum page.
@@ -110,7 +111,10 @@ class DurableDeliveryRuntime:
                 skipped_to: int | None = None
 
                 async def commit(
-                    deliveries: list[tuple[str, dict[str, Any]]], sequence: int
+                    deliveries: list[tuple[str, dict[str, Any]]],
+                    sequence: int,
+                    record: PluginRecord = record,
+                    manifest_json: dict[str, Any] = manifest_json,
                 ) -> bool:
                     nonlocal cursor
                     committed = await run_database_call(

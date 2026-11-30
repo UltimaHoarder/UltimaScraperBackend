@@ -17,6 +17,7 @@ from ultima_scraper_backend.helpers.json_values import is_json_object
 
 from ..database.task_admission import create_task_plan
 from ..database.threads import run_database_call
+from ..helpers.errors import UnsupportedObjectError
 from ..job_system.ledger import Claim, ExecutionLedger, StaleAttempt
 from ..job_system.models import Job, Task, TaskResult, TaskState, TaskType
 from .manifest import load_manifest_from_dict
@@ -61,7 +62,7 @@ def submit_execution(
     record, _definition = validate_task(platform, plugin_id, task_type, payload)
     repository = platform.repository
     if not isinstance(repository, PostgresPluginRepository):
-        raise RuntimeError("Plugin task execution requires PostgreSQL")
+        raise UnsupportedObjectError("Plugin task execution requires PostgreSQL")
     request_hash = hashlib.sha256(
         json.dumps(
             {"task_type": task_type, "payload": payload}, sort_keys=True

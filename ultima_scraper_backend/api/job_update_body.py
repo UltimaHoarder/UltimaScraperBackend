@@ -297,7 +297,7 @@ async def read_job_update[RequestT: BaseModel, TaskT: BaseModel](
     with (
         _admit_upload(
             byte_limit, default_inflight_bytes, resource_prefix
-        ) as byte_limit,
+        ) as admitted_limit,
         tempfile.TemporaryFile(mode="w+b", prefix="usr-job-update-") as source,
     ):
         async for chunk in request.stream():
@@ -305,7 +305,7 @@ async def read_job_update[RequestT: BaseModel, TaskT: BaseModel](
         parsed = await _file_call(
             _scan,
             source,
-            byte_limit,
+            admitted_limit,
             batch_limit,
             request_model,
             task_model,

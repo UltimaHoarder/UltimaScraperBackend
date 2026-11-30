@@ -322,40 +322,39 @@ class IPGeolocationService:
         for attempt in range(self.max_retries + 1):
             try:
                 timeout = aiohttp.ClientTimeout(total=self.timeout_seconds)
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.get(url) as response:
-                        if response.status == 200:
-                            data = await response.json()
+                async with aiohttp.ClientSession(timeout=timeout) as session, session.get(url) as response:
+                    if response.status == 200:
+                        data = await response.json()
 
-                            if not data.get("success", True):
-                                _logger.warning(
-                                    f"[Geolocation] API error for {ip}: "
-                                    f"{data.get('message', 'Unknown')}"
-                                )
-                                return None
-
-                            connection = data.get("connection", {})
-                            _logger.info(
-                                f"[Geolocation] API response for {ip}: "
-                                f"{data.get('city', 'N/A')}, {data.get('country', 'N/A')} "
-                                f"({connection.get('isp', 'N/A')})"
-                            )
-                            return data
-
-                        elif response.status == 429:
-                            wait_time = 2**attempt
+                        if not data.get("success", True):
                             _logger.warning(
-                                f"[Geolocation] Rate limited for {ip}, "
-                                f"waiting {wait_time}s (attempt {attempt + 1}/{self.max_retries})"
-                            )
-                            await asyncio.sleep(wait_time)
-                            continue
-
-                        else:
-                            _logger.error(
-                                f"[Geolocation] HTTP {response.status} for {ip}"
+                                f"[Geolocation] API error for {ip}: "
+                                f"{data.get('message', 'Unknown')}"
                             )
                             return None
+
+                        connection = data.get("connection", {})
+                        _logger.info(
+                            f"[Geolocation] API response for {ip}: "
+                            f"{data.get('city', 'N/A')}, {data.get('country', 'N/A')} "
+                            f"({connection.get('isp', 'N/A')})"
+                        )
+                        return data
+
+                    elif response.status == 429:
+                        wait_time = 2**attempt
+                        _logger.warning(
+                            f"[Geolocation] Rate limited for {ip}, "
+                            f"waiting {wait_time}s (attempt {attempt + 1}/{self.max_retries})"
+                        )
+                        await asyncio.sleep(wait_time)
+                        continue
+
+                    else:
+                        _logger.error(
+                            f"[Geolocation] HTTP {response.status} for {ip}"
+                        )
+                        return None
 
             except TimeoutError:
                 _logger.error(f"[Geolocation] Timeout for {ip}")

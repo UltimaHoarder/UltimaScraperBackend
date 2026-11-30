@@ -45,6 +45,7 @@ from ultima_scraper_backend.ultima_control.redis_service import (
     publish_api_command_result,
 )
 
+from ...helpers.errors import InvalidValueTypeError, UnsupportedObjectError
 from ...helpers.user_summary import summarize_user
 from ...redis_channels import HOOKS_CHANNEL
 from ..events import APICommandEvent
@@ -370,7 +371,7 @@ async def _invoke_api_method(
 ) -> dict[str, Any]:
     target_ref = args.get("target")
     if not isinstance(target_ref, Mapping):
-        raise ValueError("API method invocation requires a target")
+        raise InvalidValueTypeError("API method invocation requires a target")
     target_kind = str(target_ref.get("kind") or "")
     method_name = str(args.get("method") or "")
     if method_name not in _REMOTE_METHODS.get(target_kind, frozenset()):
@@ -381,14 +382,14 @@ async def _invoke_api_method(
     target = await _resolve_remote_target(authed, target_ref)
     method = getattr(target, method_name, None)
     if not callable(method):
-        raise RuntimeError(
+        raise UnsupportedObjectError(
             f"API target '{target_kind}' does not support '{method_name}'"
         )
 
     call_args = _decode_worker_api_value(args.get("args") or [])
     call_kwargs = _decode_worker_api_value(args.get("kwargs") or {})
     if not isinstance(call_args, list) or not isinstance(call_kwargs, dict):
-        raise ValueError("API method arguments must be JSON arrays and objects")
+        raise InvalidValueTypeError("API method arguments must be JSON arrays and objects")
 
     if target_kind in {"auth_session", "requester"} and method_name in {
         "request",
@@ -456,7 +457,7 @@ async def _invoke_auth_method(
 ) -> Any:
     method = getattr(cast(Any, authed), method_name, None)
     if not callable(method):
-        raise RuntimeError(
+        raise UnsupportedObjectError(
             f"Authenticated session does not support '{method_name}' for this site."
         )
     return await _call_supported(method, method_name, *args, **kwargs)
@@ -822,7 +823,7 @@ async def _get_messages(
     try:
         get_messages = getattr(user, "get_messages", None)
         if not callable(get_messages):
-            raise RuntimeError("This site's users have no messages to fetch.")
+            raise UnsupportedObjectError("This site's users have no messages to fetch.")
         # Sites without message ids to page from (LoyalFans, Privacy,
         # DarkFans) take only a limit.
         messages = await _call_supported(
