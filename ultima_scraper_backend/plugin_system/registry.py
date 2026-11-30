@@ -18,6 +18,8 @@ from typing import Any
 
 import yaml
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from .manifest import PluginManifest, load_manifest_from_dict
 
 logger = logging.getLogger(__name__)
@@ -160,7 +162,7 @@ class PluginRegistry:
     def _load_manifest(self, plugin_id: str, manifest_path: Path) -> PluginRecord:
         raw = manifest_path.read_text(encoding="utf-8")
         data = yaml.safe_load(raw)
-        if not isinstance(data, dict):
+        if not is_json_object(data):
             raise ValueError("Manifest must be a YAML mapping")
         manifest = load_manifest_from_dict(data)
         if manifest.plugin_id != plugin_id:

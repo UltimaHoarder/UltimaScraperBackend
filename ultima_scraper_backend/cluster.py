@@ -21,6 +21,8 @@ from typing import Any
 from sqlalchemy import text
 from ultima_scraper_core import archive_database_url, runtime_env_value
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 logger = logging.getLogger(__name__)
 
 # Created by the migration; inserted here too for databases built without it.
@@ -196,6 +198,6 @@ async def read_presence(redis: Any) -> list[dict[str, Any]]:
             entry = json.loads(raw)
         except ValueError:
             continue
-        if isinstance(entry, dict) and entry.get("backend_id"):
+        if is_json_object(entry) and entry.get("backend_id"):
             entries.append(entry)
     return entries

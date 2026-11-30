@@ -37,6 +37,8 @@ from ultima_scraper_api.apis.onlyfans.classes.only_drm import (
 )
 from ultima_scraper_db_archive import content_types as db_content_types
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from .path_formatter import FormatAttributes, PathFormatter
 
 
@@ -55,7 +57,7 @@ def _image_request_filename(segment: str) -> str | None:
             request = json.loads(decode(padded))
         except (binascii.Error, ValueError):
             continue
-        key = request.get("key") if isinstance(request, dict) else None
+        key = request.get("key") if is_json_object(request) else None
         name = Path(key).name if isinstance(key, str) else ""
         return name or None
     return None

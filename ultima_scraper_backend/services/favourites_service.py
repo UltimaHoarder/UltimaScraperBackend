@@ -1,9 +1,11 @@
+
 """The shared archive favourites contract over ``management.favourites``."""
 from __future__ import annotations
 
 import base64
 import json
 from datetime import datetime
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import exists, select, text
@@ -111,7 +113,7 @@ def filters(site: str | None, entity_type: str | None, search: str, advanced: di
         raise HTTPException(422, "Unsupported site")
     if entity_type is not None and entity_type not in TARGETS:
         raise HTTPException(422, "Unsupported entity type")
-    advanced = advanced or {}
+    advanced: dict[str, Any] = advanced or {}
     clauses, params = ["true"], dict(advanced)
     if site:
         clauses.append("f.site=:site"); params["site"] = site

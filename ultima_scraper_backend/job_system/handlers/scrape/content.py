@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 
 from ultima_scraper_api import ContentType
 
+from ultima_scraper_backend.helpers.json_values import is_json_array
+
 from ....database.media_selection import (
     BoundedPreview,
     page_byte_budget,
@@ -185,7 +187,7 @@ def _summarize_auth_transport(authed: object) -> str:
     proxy_pool_size = 0
     current_proxy = None
     proxies = getattr(proxy_manager, "proxies", None)
-    if isinstance(proxies, list):
+    if is_json_array(proxies):
         proxy_pool_size = len(proxies)
     current_proxy_getter = getattr(proxy_manager, "get_current_proxy", None)
     if callable(current_proxy_getter):

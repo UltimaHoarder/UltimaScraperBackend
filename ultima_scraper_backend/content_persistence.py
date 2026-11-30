@@ -12,6 +12,8 @@ from sqlmodel import Session, select
 from ultima_scraper_api import content_types
 from ultima_scraper_db_archive import UserModel, utcnow
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from .backend_result import BackendResult
 
 # Records keep the logger name they had while this code lived in manager.py.
@@ -98,7 +100,7 @@ class ContentPersistenceMixin:
             if value is not None:
                 return value
             raw = getattr(content, "raw", None)
-            if isinstance(raw, dict):
+            if is_json_object(raw):
                 raw_value = raw.get(field_name)
                 if raw_value is not None:
                     return raw_value
@@ -215,7 +217,7 @@ class ContentPersistenceMixin:
         if normalized is not None:
             return normalized
 
-        if isinstance(value, dict):
+        if is_json_object(value):
             for key in ("id", "user_id", "userId"):
                 normalized = cls._normalise_identifier(value.get(key))
                 if normalized is not None:
@@ -796,7 +798,7 @@ class ContentPersistenceMixin:
 
                     linked_post = session.get(DBPostModel, linked_post_id)
                     if linked_post is None:
-                        linked_media = getattr(linked_content, "media", None) or []
+                        linked_media: list[Any] = getattr(linked_content, "media", None) or []
                         linked_post = DBPostModel(
                             id=linked_post_id,
                             user_id=linked_user_id,

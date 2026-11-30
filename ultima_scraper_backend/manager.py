@@ -39,6 +39,7 @@ from ultima_scraper_db_archive.global_db import get_global_engine
 from ultima_scraper_backend.config import UltimaScraperCollectionConfig
 from ultima_scraper_backend.database import MultiSiteDatabaseManager
 from ultima_scraper_backend.database.base_manager import BaseDatabaseManager
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 from ultima_scraper_backend.helpers.user_summary import summarize_user
 from ultima_scraper_backend.redis.client import RedisManager
 from ultima_scraper_backend.redis.worker_registry import WorkerRegistry
@@ -639,7 +640,7 @@ class _WorkerPoolAPIObject:
     @property
     def __raw__(self) -> dict[str, Any]:
         raw = self._snapshot.get("__raw__")
-        return raw if isinstance(raw, dict) else self._snapshot
+        return raw if is_json_object(raw) else self._snapshot
 
     def model_dump(self) -> dict[str, Any]:
         return dict(self.__raw__)
@@ -671,8 +672,8 @@ class _WorkerPoolAPIObject:
         )
 
     def _wrap_attribute(self, name: str, value: Any) -> Any:
-        if not isinstance(value, dict):
-            if isinstance(value, list):
+        if not is_json_object(value):
+            if is_json_array(value):
                 return [self._wrap_attribute(name, item) for item in value]
             return value
 
@@ -691,7 +692,7 @@ class _WorkerPoolAPIObject:
             owner_id = self._user_id
             if owner_id is None:
                 user = self._snapshot.get("user") or self._snapshot.get("withUser")
-                if isinstance(user, dict):
+                if is_json_object(user):
                     owner_id = user.get("id") or user.get("user_id")
             return self._manager._worker_api_object(
                 self._site,
@@ -753,8 +754,8 @@ class _WorkerPoolAPIObject:
                     self._site,
                     self._auth_id,
                     "user",
-                    identifier=(data.get("id") if isinstance(data, dict) else None),
-                    snapshot=(data if isinstance(data, dict) else None),
+                    identifier=(data.get("id") if is_json_object(data) else None),
+                    snapshot=(data if is_json_object(data) else None),
                     auth_override=self._auth_override,
                     guest=self._guest,
                 )
@@ -1293,7 +1294,7 @@ class BackendManager(ContentPersistenceMixin):
             raise RuntimeError(result.message or "Worker API operation failed")
         payload = result.payload or {}
         value = payload.get("value")
-        if payload.get("response") is True and isinstance(value, dict):
+        if payload.get("response") is True and is_json_object(value):
             return _WorkerPoolAPIResponse(value)
         kind = payload.get("kind")
         return self._wrap_worker_api_result(
@@ -1365,7 +1366,7 @@ class BackendManager(ContentPersistenceMixin):
                 )
                 for item in value
             ]
-        if not isinstance(value, dict):
+        if not is_json_object(value):
             return value
 
         identifier = value.get("id") or value.get("user_id")
@@ -2749,7 +2750,7 @@ class BackendManager(ContentPersistenceMixin):
                         {"job_id": job_id},
                     )
                 output = task_result.output
-                payload = output if isinstance(output, dict) else {"result": output}
+                payload = output if is_json_object(output) else {"result": output}
                 return BackendResult(
                     bool(task_result.success),
                     task_result.message or f"API command '{command}' completed.",

@@ -2067,7 +2067,7 @@ async def proxy_drm_segment(
             status_code=502, detail=f"Upstream segment returned {status}"
         )
 
-    upstream_headers = getattr(response, "headers", None) or {}
+    upstream_headers: dict[str, Any] = getattr(response, "headers", None) or {}
     content_type = (
         upstream_headers.get("Content-Type")
         or getattr(response, "content_type", None)

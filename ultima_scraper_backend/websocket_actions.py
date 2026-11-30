@@ -625,7 +625,7 @@ class WebSocketActionHandler:
         try:
             if site_name != "onlyfans":
                 return
-            from_user = message_data.get("fromUser") or {}
+            from_user: dict[str, Any] = message_data.get("fromUser") or {}
             if not message_data.get("id") or not from_user.get("id"):
                 logger.debug("Chat message without id/fromUser, not saving")
                 return

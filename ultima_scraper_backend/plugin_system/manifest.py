@@ -22,6 +22,8 @@ from pydantic import (
     model_validator,
 )
 
+from ultima_scraper_backend.helpers.json_values import is_json_array
+
 from .permissions import PluginCapability
 from .sdk import SDKContract, TaskHandler, reject_external_refs
 
@@ -340,7 +342,7 @@ def _validate_mapping_tree(
                 field_name=f"{field_name}.{key}",
             )
         return
-    if isinstance(value, list):
+    if is_json_array(value):
         for index, item in enumerate(value):
             _validate_mapping_tree(
                 item,

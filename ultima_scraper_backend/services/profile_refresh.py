@@ -5,6 +5,8 @@ from typing import Any
 
 from fastapi import BackgroundTasks
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from ..helpers.user_refresh import needs_user_refresh
 
 
@@ -13,9 +15,9 @@ def queue_cached_profile_refresh(background_tasks: BackgroundTasks | None, users
         return
     keys = set()
     for user in users:
-        site = user.get("site") if isinstance(user, dict) else user.site
-        user_id = user.get("user_id") if isinstance(user, dict) else user.user_id
-        checked = user.get("last_checked_at") if isinstance(user, dict) else user.last_checked_at
+        site = user.get("site") if is_json_object(user) else user.site
+        user_id = user.get("user_id") if is_json_object(user) else user.user_id
+        checked = user.get("last_checked_at") if is_json_object(user) else user.last_checked_at
         if isinstance(checked, str):
             checked = datetime.fromisoformat(checked)
         if needs_user_refresh(checked):

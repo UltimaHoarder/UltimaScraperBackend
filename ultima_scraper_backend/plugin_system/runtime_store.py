@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 if TYPE_CHECKING:
     from .repository import PluginRepository
 
@@ -293,15 +295,15 @@ class PluginRuntimeStore:
         except Exception:
             return
         for item in raw.get("correlations", []):
-            if isinstance(item, dict):
+            if is_json_object(item):
                 rec = RuntimeCorrelationRecord.from_dict(item)
                 self._correlations[rec.correlation_id] = rec
         for item in raw.get("sessions", []):
-            if isinstance(item, dict):
+            if is_json_object(item):
                 rec = WebSocketSessionRecord.from_dict(item)
                 self._sessions[rec.plugin_id] = rec
         for item in raw.get("registrations", []):
-            if isinstance(item, dict):
+            if is_json_object(item):
                 rec = CallbackRegistrationRecord.from_dict(item)
                 self._registrations[rec.plugin_id] = rec
 

@@ -7,6 +7,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from ..redis_channels import KEY_PREFIX
 
 QUEUE_KEY = f"{KEY_PREFIX}:mps:materialization:queue"
@@ -396,7 +398,7 @@ async def get_refill_trace(client: Any, job_id: str, *, limit: int = 256) -> lis
             event = json.loads(decoded)
         except (TypeError, ValueError, json.JSONDecodeError):
             continue
-        if isinstance(event, dict):
+        if is_json_object(event):
             events.append(event)
     return events
 

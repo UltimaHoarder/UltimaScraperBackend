@@ -7,6 +7,7 @@ from typing import Any
 
 from ultima_scraper_api import ContentType
 
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 from ultima_scraper_backend.job_system import TaskType, build_job, build_task
 
 from .manifest import ExecutorMapping, ExecutorTaskBinding
@@ -24,7 +25,7 @@ def resolve_path(payload: Any, path: str, default: Any = None) -> Any:
                 return default
             current = current[part]
             continue
-        if isinstance(current, list) and part.isdigit():
+        if is_json_array(current) and part.isdigit():
             idx = int(part)
             if idx >= len(current):
                 return default
@@ -131,7 +132,7 @@ def build_native_job_from_remote(
         str(remote_job_type_value) if remote_job_type_value is not None else None
     )
     remote_payload_raw = resolve_path(remote_message, executor_mapping.remote_payload_path)
-    remote_payload = remote_payload_raw if isinstance(remote_payload_raw, dict) else {}
+    remote_payload = remote_payload_raw if is_json_object(remote_payload_raw) else {}
     runtime = dict(runtime_context or {})
     context: dict[str, Any] = {
         "plugin_id": plugin_id,

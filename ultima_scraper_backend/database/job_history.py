@@ -24,6 +24,8 @@ from sqlalchemy import (
 from sqlalchemy.orm import aliased
 from ultima_scraper_db_archive.global_db import CentralTaskModel, MPSTaskDefinitionModel
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from ..job_system.storage import TaskPayloadBudgetExceeded
 from .write_queue import DatabaseWriteClient, _positive_int_env
 
@@ -108,7 +110,7 @@ def archive_runtime_header(session_factory, snapshot, *, max_bytes: int) -> None
             snapshot.job_id, size, max_bytes, phase="runtime job header"
         )
     runtime_config = json.loads(raw)
-    if not isinstance(runtime_config, dict) or not isinstance(
+    if not is_json_object(runtime_config) or not isinstance(
         runtime_config.get("metadata", {}), dict
     ):
         raise RuntimeError(f"Invalid runtime job header {snapshot.job_id}")

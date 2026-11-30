@@ -140,13 +140,15 @@ def _number(value: object) -> float | None:
 
 def parse_probe(data: dict[str, Any]) -> MediaInfo:
     """Size and length from ``ffprobe -of json``; a quarter-turned video swaps its size."""
-    streams = [s for s in data.get("streams") or [] if s.get("codec_type") == "video"]
+    raw_streams: list[dict[str, Any]] = data.get("streams") or []
+    streams = [s for s in raw_streams if s.get("codec_type") == "video"]
     if not streams:
         return MediaInfo(duration_seconds=_number((data.get("format") or {}).get("duration")))
     stream = streams[0]
     width, height = _number(stream.get("width")), _number(stream.get("height"))
     rotation = 0.0
-    for side in stream.get("side_data_list") or []:
+    side_data_list: list[dict[str, Any]] = stream.get("side_data_list") or []
+    for side in side_data_list:
         if "rotation" in side:
             rotation = float(side["rotation"])
     rotation = _number(stream.get("tags", {}).get("rotate")) or rotation

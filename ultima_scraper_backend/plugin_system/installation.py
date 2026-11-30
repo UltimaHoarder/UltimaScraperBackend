@@ -18,6 +18,8 @@ import yaml
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from .manifest import load_manifest_from_dict
 from .packages import package_content, package_directory, snapshot_package
 from .runtime_owner import PluginRuntimeOwnership
@@ -213,7 +215,7 @@ class PluginInstallations:
             data = yaml.safe_load(raw)
         except yaml.YAMLError as error:
             raise ValueError("Plugin manifest contains invalid YAML") from error
-        if not isinstance(data, dict):
+        if not is_json_object(data):
             raise ValueError("Plugin manifest must be a mapping")  # noqa: TRY004 - operator validation error
         return load_manifest_from_dict(data), declaration, raw.decode("utf-8")
 

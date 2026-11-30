@@ -28,6 +28,7 @@ import yaml
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
 from ultima_scraper_backend.job_system.manager import JobManager
 from ultima_scraper_backend.redis_channels import JOB_EVENTS_CHANNEL
 
@@ -905,7 +906,7 @@ class PluginPlatform(PluginServices):
             parsed = yaml.safe_load(manifest_yaml)
         except yaml.YAMLError as exc:
             raise ValueError(f"Invalid YAML: {exc}") from exc
-        if not isinstance(parsed, dict):
+        if not is_json_object(parsed):
             raise ValueError("Manifest must be a YAML mapping")
 
         manifest = load_manifest_from_dict(parsed)
@@ -2696,7 +2697,7 @@ class PluginPlatform(PluginServices):
             operation.request_mapping.headers,
             context,
         )
-        if isinstance(mapped_headers_raw, dict):
+        if is_json_object(mapped_headers_raw):
             for header_name, header_value in mapped_headers_raw.items():
                 if header_value is None:
                     continue
@@ -3127,10 +3128,10 @@ class PluginPlatform(PluginServices):
 
     def _iter_remote_work_items(self, payload: Any) -> list[dict[str, Any]]:
         if isinstance(payload, list):
-            return [item for item in payload if isinstance(item, dict)]
-        if isinstance(payload, dict):
+            return [item for item in payload if is_json_object(item)]
+        if is_json_object(payload):
             direct_job = payload.get("job")
-            if isinstance(direct_job, dict):
+            if is_json_object(direct_job):
                 return [direct_job]
             if payload.get("claimed") is False and payload.get("job") is None:
                 return []
@@ -3558,7 +3559,7 @@ class PluginPlatform(PluginServices):
                 rec.external_job_id,
                 payload,
             )
-            if isinstance(result, dict) and not result.get("success", True):
+            if is_json_object(result) and not result.get("success", True):
                 error_detail = result.get("error", "remote action returned failure")
                 rec.last_error = f"mirror {action}: {error_detail}"
                 self._persist_submission_record(rec)
@@ -3611,7 +3612,7 @@ class PluginPlatform(PluginServices):
                 raw_message = json.loads(raw_message)
             except json.JSONDecodeError:
                 return None
-        if not isinstance(raw_message, dict):
+        if not is_json_object(raw_message):
             return None
         assert rd.websocket is not None
         mapping = rd.websocket.message_envelope_mapping
@@ -3705,7 +3706,7 @@ class PluginPlatform(PluginServices):
             rd.role in ("executor", "bidirectional")
             and rd.executor_mapping is not None
             and action in _WS_INBOUND_REMOTE_ACTIONS
-            and isinstance(payload, dict)
+            and is_json_object(payload)
         ):
             await self._bridge_remote_work_item(
                 plugin_id,
@@ -3723,7 +3724,7 @@ class PluginPlatform(PluginServices):
             )
             return
 
-        if action in self._LIFECYCLE_STATUS_MAP and isinstance(payload, dict):
+        if action in self._LIFECYCLE_STATUS_MAP and is_json_object(payload):
             mapping = next(
                 (
                     item

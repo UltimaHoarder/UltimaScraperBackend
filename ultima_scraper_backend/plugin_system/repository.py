@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+
 from .durable_repository import DURABLE_SCHEMA, DurablePluginRepository
 
 logger = logging.getLogger(__name__)
@@ -227,7 +229,7 @@ class PluginRepository(DurablePluginRepository):
     @staticmethod
     def _decode(raw: str) -> dict[str, Any]:
         decoded = json.loads(raw)
-        if not isinstance(decoded, dict):
+        if not is_json_object(decoded):
             raise ValueError("Stored plugin payload must be a JSON object")
         return decoded
 
@@ -1026,7 +1028,7 @@ class PluginRepository(DurablePluginRepository):
             if imported is not None:
                 return False
 
-            if isinstance(enabled, list):
+            if is_json_array(enabled):
                 connection.executemany(
                     """
                     INSERT INTO plugin_installations(plugin_id, enabled, missing_since, updated_at)
@@ -1038,7 +1040,7 @@ class PluginRepository(DurablePluginRepository):
                     [(str(plugin_id), now) for plugin_id in enabled],
                 )
 
-            raw_grants = grants.get("grants", {}) if isinstance(grants, dict) else {}
+            raw_grants = grants.get("grants", {}) if is_json_object(grants) else {}
             if not isinstance(raw_grants, dict):
                 raise ValueError("Legacy capability grants must be an object")
             for plugin_id, capabilities in raw_grants.items():
@@ -1077,11 +1079,11 @@ class PluginRepository(DurablePluginRepository):
                     (str(plugin_id), now),
                 )
 
-            raw_secrets = secrets.get("secrets", []) if isinstance(secrets, dict) else []
+            raw_secrets = secrets.get("secrets", []) if is_json_object(secrets) else []
             if not isinstance(raw_secrets, list):
                 raise ValueError("Legacy secrets must be a list")
             for payload in raw_secrets:
-                if not isinstance(payload, dict):
+                if not is_json_object(payload):
                     raise ValueError("Legacy secret entries must be objects")
                 try:
                     connection.execute(
@@ -1103,9 +1105,9 @@ class PluginRepository(DurablePluginRepository):
                         "Legacy secret entry is missing an identity field"
                     ) from exc
 
-            if isinstance(state, dict):
+            if is_json_object(state):
                 quotas = state.get("quotas", {})
-                if not isinstance(quotas, dict):
+                if not is_json_object(quotas):
                     raise ValueError("Legacy plugin quotas must be an object")
                 connection.executemany(
                     """
@@ -1123,7 +1125,7 @@ class PluginRepository(DurablePluginRepository):
                             f"Legacy state store for {plugin_id!r} must be an object"
                         )
                     for key, payload in entries.items():
-                        if not isinstance(payload, dict):
+                        if not is_json_object(payload):
                             raise ValueError(
                                 f"Legacy state entry {plugin_id!r}/{key!r} "
                                 "must be an object"
@@ -1170,12 +1172,12 @@ class PluginRepository(DurablePluginRepository):
                         ],
                     )
 
-            if isinstance(runtime, dict):
+            if is_json_object(runtime):
                 correlations = runtime.get("correlations", [])
                 if not isinstance(correlations, list):
                     raise ValueError("Legacy runtime correlations must be a list")
                 for payload in correlations:
-                    if not isinstance(payload, dict) or "correlation_id" not in payload:
+                    if not is_json_object(payload) or "correlation_id" not in payload:
                         raise ValueError(
                             "Legacy runtime correlation entries require correlation_id"
                         )
@@ -1201,7 +1203,7 @@ class PluginRepository(DurablePluginRepository):
                     if not isinstance(entries, list):
                         raise ValueError(f"Legacy runtime {key} must be a list")
                     for payload in entries:
-                        if not isinstance(payload, dict) or "plugin_id" not in payload:
+                        if not is_json_object(payload) or "plugin_id" not in payload:
                             raise ValueError(
                                 f"Legacy runtime {key} entries require plugin_id"
                             )

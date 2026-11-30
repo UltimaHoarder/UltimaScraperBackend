@@ -1,3 +1,4 @@
+
 """Host-owned setup, scoped GET services and durable recurring plugin tasks."""
 
 from __future__ import annotations
@@ -6,6 +7,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta
+from typing import Any
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -76,7 +78,7 @@ class PluginExtensions:
         if not self._has_capability(record, PluginCapability.HTTP_REQUEST):
             raise PermissionError("HTTP request permission is required")
         requested = record.manifest.sdk.access.http_services
-        granted = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
+        granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
         if service_id not in requested or service_id not in granted.get(
             "http_services", []
         ):

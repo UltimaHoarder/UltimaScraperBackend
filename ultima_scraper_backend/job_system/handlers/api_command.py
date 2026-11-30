@@ -34,6 +34,8 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+
 if TYPE_CHECKING:
     from ultima_scraper_api import auth_types
 
@@ -168,9 +170,9 @@ _REMOTE_METHODS: dict[str, frozenset[str]] = {
 
 
 def _decode_worker_api_value(value: Any) -> Any:
-    if isinstance(value, list):
+    if is_json_array(value):
         return [_decode_worker_api_value(item) for item in value]
-    if not isinstance(value, dict):
+    if not is_json_object(value):
         return value
     if "__worker_bytes__" in value:
         return base64.b64decode(str(value["__worker_bytes__"]))
@@ -425,7 +427,7 @@ async def _invoke_api_method(
             raise RuntimeError(
                 f"Worker API response exceeded the {max_bytes}-byte response limit"
             )
-        headers = getattr(result, "headers", None) or {}
+        headers: dict[str, Any] = getattr(result, "headers", None) or {}
         return {
             "response": True,
             "value": {
@@ -513,7 +515,7 @@ def _format_content_item(item: Any, content_type: str) -> dict[str, Any]:
 
     # Add media info
     medias = getattr(item, "medias", None) or getattr(item, "media", None)
-    if isinstance(medias, list) and medias:
+    if is_json_array(medias) and medias:
         result["media_count"] = len(medias)
         result["media_types"] = list(
             {str(getattr(m, "type", "unknown")) for m in medias}

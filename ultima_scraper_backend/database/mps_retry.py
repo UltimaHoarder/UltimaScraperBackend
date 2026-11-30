@@ -300,7 +300,7 @@ def retry_batch_limits(job_config: dict[str, Any] | None = None) -> tuple[int, i
     from ..job_system.resources import window_policy
     from ..job_system.storage import JobStorage
 
-    metadata = (job_config or {}).get("metadata") or {}
+    metadata: dict[str, Any] = (job_config or {}).get("metadata") or {}
     return (
         window_policy(metadata, JobStorage).replacement_rows,
         _positive_int_env(

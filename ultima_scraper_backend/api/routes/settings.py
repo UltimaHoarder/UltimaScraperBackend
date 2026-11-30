@@ -44,6 +44,7 @@ from ultima_scraper_backend.config_settings_sync import (
     ConfigVersionRequired,
     persist_config_snapshot,
 )
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 from ultima_scraper_backend.models.backend import BackendInstance
 from ultima_scraper_backend.redis_channels import (
     CONFIG_EVENTS_CHANNEL,
@@ -195,7 +196,7 @@ def _merge_model_update(
         value = getattr(patch, field_name)
         current_value = getattr(target, field_name, None)
         if (
-            isinstance(raw_value, dict)
+            is_json_object(raw_value)
             and isinstance(value, BaseModel)
             and isinstance(current_value, BaseModel)
         ):
@@ -203,7 +204,7 @@ def _merge_model_update(
             continue
         if field_name == "password" and value in (SECRET_MASK, "***"):
             continue
-        if field_name == "proxies" and isinstance(value, list):
+        if field_name == "proxies" and is_json_array(value):
             existing = {(proxy.url, proxy.username): proxy for proxy in current_value or []}
             owners = {proxy.url: proxy.managed_by for proxy in current_value or []}
             for proxy in value:

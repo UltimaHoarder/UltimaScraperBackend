@@ -10,6 +10,8 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 logger = logging.getLogger(__name__)
 
 # Seconds between flushes of in-process telemetry batches; unset or <= 0 keeps
@@ -154,7 +156,7 @@ def _json_map(value: Any) -> dict[str, Any]:
             value = json.loads(value or "{}")
         except ValueError:
             return {}
-    return value if isinstance(value, dict) else {}
+    return value if is_json_object(value) else {}
 
 
 class _TaskTelemetryBatch:
@@ -214,7 +216,7 @@ class _TaskTelemetryBatch:
         for name in _METRIC_MAPS:
             target_map = self.metric_maps[name]
             for key, metrics in _json_map(fields.get(name)).items():
-                if not isinstance(metrics, dict):
+                if not is_json_object(metrics):
                     metrics = {}
                 target = target_map.setdefault(
                     key, dict.fromkeys(_METRIC_MAP_FIELDS, 0.0)
@@ -231,13 +233,13 @@ class _TaskTelemetryBatch:
         for name in _SETUP_MAPS:
             target_map = self.setup_maps[name]
             for key, metrics in _json_map(fields.get(name)).items():
-                if not isinstance(metrics, dict):
+                if not is_json_object(metrics):
                     metrics = {}
                 target = target_map.setdefault(key, {"count": 0.0, "ms": 0.0})
                 target["count"] += _number(metrics.get("count"))
                 target["ms"] += _number(metrics.get("ms"))
         for route_id, metrics in _json_map(fields.get("route_lookup_stats_json")).items():
-            if not isinstance(metrics, dict):
+            if not is_json_object(metrics):
                 continue
             target = self.routes.setdefault(
                 route_id, dict.fromkeys(_ROUTE_FIELDS, 0.0)
@@ -500,11 +502,11 @@ def _merge_setup_subphases(raw_json: str | None, task_count: int) -> dict[str, A
         payload = json.loads(raw_json or "{}")
     except (TypeError, ValueError, json.JSONDecodeError):
         return {}
-    if not isinstance(payload, dict) or task_count <= 0:
+    if not is_json_object(payload) or task_count <= 0:
         return {}
     merged: dict[str, Any] = {}
     for name, metrics in payload.items():
-        if not isinstance(metrics, dict):
+        if not is_json_object(metrics):
             continue
         try:
             total_ms = max(0.0, float(metrics.get("ms") or 0.0))
@@ -1001,12 +1003,12 @@ return 1
                 value = json.loads(decoded.get(name, "{}") or "{}")
             except (TypeError, ValueError, json.JSONDecodeError):
                 return {}
-            return value if isinstance(value, dict) else {}
+            return value if is_json_object(value) else {}
 
         def batch_stats(name: str) -> dict[str, dict[str, float | int]]:
             result: dict[str, dict[str, float | int]] = {}
             for key, raw_metrics in json_object(name).items():
-                if not isinstance(raw_metrics, dict):
+                if not is_json_object(raw_metrics):
                     continue
                 count = max(0, int(float(raw_metrics.get("count") or 0)))
                 if count <= 0:

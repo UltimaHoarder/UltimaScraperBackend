@@ -32,6 +32,7 @@ from ultima_scraper_core.processes import finish_owned
 from ultima_scraper_db_archive import MIGRATION_BUNDLE
 
 from ultima_scraper_backend.config import StagingDirectory
+from ultima_scraper_backend.helpers.json_values import is_json_object
 from ultima_scraper_backend.services.plugin_proxies import guard_proxy_assignment
 from ultima_scraper_backend.services.settings_service import SettingsService
 
@@ -395,7 +396,7 @@ def _load_pending_startup_migration() -> dict[str, Any] | None:
         _pending_startup_migration = None
         return None
 
-    if not isinstance(pending, dict) or not all(
+    if not is_json_object(pending) or not all(
         pending.get(key) for key in ("preview_id", "file_path")
     ):
         logger.warning("Ignoring invalid startup migration preview state")

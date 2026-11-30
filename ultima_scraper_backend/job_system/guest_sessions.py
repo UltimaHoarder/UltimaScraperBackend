@@ -11,6 +11,8 @@ from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from typing import Any, cast
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from .mps_tasks import mps_proxy_connection_limit
 
 logger = logging.getLogger(__name__)
@@ -239,7 +241,7 @@ async def _resolve_guest_auth(
         _observe_guest_auth("cache_hit")
         return cached
     pending = getattr(site_api, "_guest_auth_pending", None)
-    if not isinstance(pending, dict):
+    if not is_json_object(pending):
         pending = {}
         site_api._guest_auth_pending = pending
     entry = pending.get(key)

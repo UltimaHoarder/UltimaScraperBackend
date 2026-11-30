@@ -27,6 +27,8 @@ from ultima_scraper_db_archive.crypto import (
     is_encrypted_secret,
 )
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -221,12 +223,12 @@ class SecretManager:
                     exc,
                 )
                 return
-        if not isinstance(raw, dict):
+        if not is_json_object(raw):
             return
         loaded: dict[str, PluginSecret] = {}
         needs_encryption_migration = False
         for item in raw.get("secrets", []):
-            if not isinstance(item, dict):
+            if not is_json_object(item):
                 continue
             try:
                 entry = PluginSecret.from_storage_dict(item)

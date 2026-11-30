@@ -20,6 +20,8 @@ from fastapi.responses import FileResponse
 from httpx import RequestError, TimeoutException
 from pydantic import AliasChoices, BaseModel, Field
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from ..database.threads import run_database_call
 from .installation import InstallationConflict
 from .manifest import ALLOWED_EVENT_FAMILIES
@@ -874,7 +876,7 @@ async def receive_remote_callback(
                 raise HTTPException(
                     status_code=400, detail=f"Invalid JSON callback payload: {exc}"
                 ) from exc
-            if not isinstance(parsed, dict):
+            if not is_json_object(parsed):
                 raise HTTPException(
                     status_code=400, detail="Callback payload must be a JSON object"
                 )

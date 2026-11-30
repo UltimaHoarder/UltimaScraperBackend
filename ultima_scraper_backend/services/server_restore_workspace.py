@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from . import archive_write_guard
 from .server_restore_files import apply_plan, copy_matches, fingerprint, make_plan, scan
 
@@ -349,7 +351,7 @@ def run(store: Store, identifier: str) -> None:
 
     def progress(value):
         nonlocal last_saved
-        if isinstance(value, dict):
+        if is_json_object(value):
             if value.get("phase") == "source_removed":
                 counters["completed_files"] += 1
                 counters["completed_bytes"] += value.get("bytes", 0)
@@ -364,9 +366,9 @@ def run(store: Store, identifier: str) -> None:
                 job["progress"] = value.get("phase", "Working").replace("_", " ")
         else:
             job["progress"] = value
-        if (folder / "stop.json").exists() and (not isinstance(value, dict) or value.get("phase") in {"source_removed", "validate_snapshot"}):
+        if (folder / "stop.json").exists() and (not is_json_object(value) or value.get("phase") in {"source_removed", "validate_snapshot"}):
             raise RestorationStopped("Stopped at a safe file boundary. Reconcile completed checkpoints before continuing restoration.")
-        if isinstance(value, dict) and value.get("phase") != "source_removed" and time.monotonic() - last_saved < 1:
+        if is_json_object(value) and value.get("phase") != "source_removed" and time.monotonic() - last_saved < 1:
             return
         save(folder / "state.json", job)
         last_saved = time.monotonic()

@@ -1,3 +1,4 @@
+
 """Immutable, content-addressed plugin packages, retained for running jobs."""
 
 from __future__ import annotations
@@ -7,6 +8,7 @@ import json
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 
 def package_content(root, manifest, *, immutable=False, include_paths=None):
@@ -101,7 +103,7 @@ def stage_upgrade(platform, plugin_id, manifest_data):
     manifest = candidate.model_dump(mode="json")
     digest = snapshot_package(platform, record, manifest=manifest)
     current = record.manifest
-    granted = platform.repository.get_document("plugin_scope_grants", plugin_id) or {}
+    granted: dict[str, Any] = platform.repository.get_document("plugin_scope_grants", plugin_id) or {}
     requested = candidate.sdk.access.model_dump(mode="json") if candidate.sdk else {}
     return {
         "plugin_id": plugin_id,

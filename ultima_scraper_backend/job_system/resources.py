@@ -1,3 +1,5 @@
+from typing import Any
+
 """Resolve shared execution windows and producer-specific input settings.
 
 Stored MPS keys and ordinary settings remain compatible. New submissions name
@@ -143,7 +145,7 @@ def terminal_job_state(job_config, completed: int, failed: int) -> str:
     any completed task makes the sweep complete. An ordinary job's tasks form
     one request (a scrape and its download), so any failed task fails it.
     """
-    metadata = (job_config or {}).get("metadata") or {}
+    metadata: dict[str, Any] = (job_config or {}).get("metadata") or {}
     if metadata.get("durable_job_kind") == "ordinary":
         return "failed" if failed else "completed"
     return "completed" if completed or not failed else "failed"

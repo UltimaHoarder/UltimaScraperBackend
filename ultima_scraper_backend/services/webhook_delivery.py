@@ -17,6 +17,8 @@ from typing import Any
 
 import aiohttp
 
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+
 from ..redis_channels import (
     AUTH_EVENTS_CHANNEL,
     HOOKS_CHANNEL,
@@ -54,14 +56,14 @@ def classify_hooks(channel: str, event: dict[str, Any]) -> set[HookName]:
         if key in event:
             hooks.add(hook)
     new_message = event.get("new_message")
-    if isinstance(new_message, dict) and (new_message.get("subType") in {"new_subscriber", "new_subscriber_trial"} or new_message.get("type") == "subscribed"):
+    if is_json_object(new_message) and (new_message.get("subType") in {"new_subscriber", "new_subscriber_trial"} or new_message.get("type") == "subscribed"):
         hooks.add("subscriber")
     toasts = event.get("toasts")
-    for toast in toasts if isinstance(toasts, list) else []:
-        if not isinstance(toast, dict):
+    for toast in toasts if is_json_array(toasts) else []:
+        if not is_json_object(toast):
             continue
         data = toast.get("data")
-        code = data.get("code") if isinstance(data, dict) else None
+        code = data.get("code") if is_json_object(data) else None
         if toast.get("type") == "subscribed" or code in {"new_subscriber", "new_subscriber_trial"}:
             hooks.add("subscriber")
         if code == "new_stream":
@@ -74,7 +76,7 @@ def classify_hooks(channel: str, event: dict[str, Any]) -> set[HookName]:
 
 
 def redact_payload(value: Any, hidden: set[str]) -> Any:
-    if isinstance(value, dict):
+    if is_json_object(value):
         return {key: redact_payload(item, hidden) for key, item in value.items() if key.lower() not in hidden}
     if isinstance(value, list):
         return [redact_payload(item, hidden) for item in value]
@@ -184,14 +186,14 @@ class WebhookDeliveryService:
             try:
                 await pubsub.subscribe(AUTH_EVENTS_CHANNEL, HOOKS_CHANNEL, WEBSOCKET_STREAM_CHANNEL)
                 async for message in pubsub.listen():
-                    if not isinstance(message, dict) or message.get("type") != "message":
+                    if not is_json_object(message) or message.get("type") != "message":
                         continue
                     channel = message.get("channel")
                     if isinstance(channel, bytes):
                         channel = channel.decode()
                     try:
                         event = json.loads(message["data"])
-                        if isinstance(event, dict):
+                        if is_json_object(event):
                             self.enqueue(channel, event)
                     except (ValueError, TypeError, KeyError):
                         logger.debug("Ignoring malformed webhook source event")

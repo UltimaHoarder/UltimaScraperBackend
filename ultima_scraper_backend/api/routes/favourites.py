@@ -5,6 +5,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from ultima_scraper_db_archive.global_db import global_session
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from ...redis_events import publish_ws_event
 from ...services import favourites_service as service
 from ...services.profile_refresh import queue_cached_profile_refresh
@@ -49,7 +51,7 @@ def list_favourites(background_tasks: BackgroundTasks = None, site: str | None =
     with global_session() as session:
         service.ensure_active(session, site)
         result = service.list_favourites(session,site,entity_type,search,order,limit,cursor,
-                                         advanced if isinstance(advanced, dict) else None)
+                                         advanced if is_json_object(advanced) else None)
     queue_cached_profile_refresh(background_tasks,
         [item["entity"] for item in result["items"] if item["entity_type"] == "user" and item["entity"]])
     return result
@@ -59,7 +61,7 @@ def list_favourites(background_tasks: BackgroundTasks = None, site: str | None =
 def counts(site: str | None = None, entity_type: EntityType | None = None, search: str = Query("",max_length=512), advanced: dict = Depends(favourite_filters)):
     with global_session() as session:
         service.ensure_active(session,site)
-        return service.counts(session,site,entity_type,search,advanced if isinstance(advanced, dict) else None)
+        return service.counts(session,site,entity_type,search,advanced if is_json_object(advanced) else None)
 
 
 @router.post("/states")

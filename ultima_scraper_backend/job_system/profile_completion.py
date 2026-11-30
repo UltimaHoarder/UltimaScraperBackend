@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy import text
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from .models import Task, TaskResult, TaskType
 
 PROFILE_COMPLETION_KEY = "_profile_completion"
@@ -31,7 +33,7 @@ def profile_completion_intent(task, result, *, execution_key, operation, site):
         or result.new_tasks
         or result.errors
         or operation not in {"upsert_user", "upsert_invalid_user"}
-        or not isinstance(output, dict)
+        or not is_json_object(output)
         or str(output.get("user_id")) != str(task.user_id)
         or (invalid and output.get("invalid_user") is not True)
         or (
@@ -66,7 +68,7 @@ def profile_completion_intent(task, result, *, execution_key, operation, site):
 def read_committed_profile_completion(session, run_id, task, intent):
     if intent is None or not is_final_profile(task):
         return None
-    if not isinstance(intent, dict) or intent.get("version") != 1:
+    if not is_json_object(intent) or intent.get("version") != 1:
         raise ValueError("Invalid profile completion checkpoint")
     result = TaskResult.from_dict(intent["result"])
     expected = profile_completion_intent(

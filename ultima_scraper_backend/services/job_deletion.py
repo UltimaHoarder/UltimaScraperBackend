@@ -1,3 +1,5 @@
+from typing import Any
+
 """SQL-checkpointed deletion, independent of the initiating HTTP connection."""
 
 import asyncio
@@ -27,7 +29,7 @@ class _DeletionPass:
 
 def _position(progress):
     # Ignore heartbeat/error timestamps: a blocked job must retain its backoff.
-    progress = progress or {}
+    progress: dict[str, Any] = progress or {}
     return tuple(progress.get(key) for key in (
         "rows", "completed_stages", "partitions_dropped", "identity_cursor",
         "identity_sweep_cursor", "receipt_cursor", "receipt_sweep",

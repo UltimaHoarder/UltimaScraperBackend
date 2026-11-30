@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
@@ -147,19 +149,20 @@ class PluginStateStore:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to load plugin state from %s: %s", self._storage_path, exc)
             return
-        if not isinstance(raw, dict):
+        if not is_json_object(raw):
             return
         self._quotas = {
             str(plugin_id): int(quota)
             for plugin_id, quota in (raw.get("quotas") or {}).items()
         }
         stores: dict[str, dict[str, StateEntry]] = {}
-        for plugin_id, entries in (raw.get("stores") or {}).items():
-            if not isinstance(entries, dict):
+        stores_map: dict[str, Any] = raw.get("stores") or {}
+        for plugin_id, entries in stores_map.items():
+            if not is_json_object(entries):
                 continue
             parsed_entries: dict[str, StateEntry] = {}
             for key, entry_data in entries.items():
-                if not isinstance(entry_data, dict):
+                if not is_json_object(entry_data):
                     continue
                 try:
                     parsed_entries[str(key)] = StateEntry.from_dict(entry_data)
@@ -169,12 +172,13 @@ class PluginStateStore:
         self._stores = stores
 
         audits: dict[str, list[AuditEntry]] = {}
-        for plugin_id, entries in (raw.get("audit_log") or {}).items():
+        audit_log: dict[str, Any] = raw.get("audit_log") or {}
+        for plugin_id, entries in audit_log.items():
             if not isinstance(entries, list):
                 continue
             audits[str(plugin_id)] = []
             for entry_data in entries:
-                if not isinstance(entry_data, dict):
+                if not is_json_object(entry_data):
                     continue
                 try:
                     audits[str(plugin_id)].append(AuditEntry.from_dict(entry_data))

@@ -27,6 +27,7 @@ from ultima_scraper_backend.config import (
     decrypt_config_secrets,
     encrypt_config_secrets,
 )
+from ultima_scraper_backend.helpers.json_values import is_json_object
 from ultima_scraper_backend.services.settings_service import SettingsService
 
 
@@ -80,7 +81,7 @@ def load_config_snapshot[C: UltimaScraperCollectionConfig](config_type: type[C])
             return config_type()
         payload = json.loads(row.value)
         if (
-            not isinstance(payload, dict)
+            not is_json_object(payload)
             or payload.get("configuration_schema_version") != 2
         ):
             raise RuntimeError(

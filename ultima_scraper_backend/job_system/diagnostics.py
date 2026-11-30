@@ -11,6 +11,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlparse
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 logger = logging.getLogger(__name__)
 
 DIRECT_ROUTE_KEY = "direct"
@@ -55,9 +57,9 @@ class RouteAuditCompiler:
         and will not be probed or reported.
         """
         metadata: Mapping[str, Any] = {}
-        if hasattr(job, "metadata") and isinstance(job.metadata, dict):
+        if hasattr(job, "metadata") and is_json_object(job.metadata):
             metadata = job.metadata
-        elif isinstance(job, dict):
+        elif is_json_object(job):
             metadata = job.get("metadata") or {}
 
         include_direct = bool(metadata.get("include_direct_connection", False))
@@ -70,7 +72,7 @@ class RouteAuditCompiler:
             for p in proxies:
                 if isinstance(p, str):
                     declared_routes.append({"url": p, "display_url": _mask_route_url(p)})
-                elif isinstance(p, dict):
+                elif is_json_object(p):
                     url = p.get("url")
                     if url:
                         declared_routes.append(
@@ -112,18 +114,18 @@ class RouteAuditCompiler:
             for t in tasks:
                 payload = getattr(t, "payload", None)
                 params: Mapping[str, Any] = {}
-                if isinstance(payload, dict):
+                if is_json_object(payload):
                     params = payload.get("params") or payload
                 elif hasattr(payload, "params"):
                     params = payload.params or {}
 
                 proxy_url = None
-                if isinstance(payload, dict):
+                if is_json_object(payload):
                     proxy_url = payload.get("guest_proxy_url")
                 elif hasattr(payload, "guest_proxy_url"):
                     proxy_url = payload.guest_proxy_url
 
-                if not proxy_url and isinstance(params, dict):
+                if not proxy_url and is_json_object(params):
                     proxy_url = params.get("guest_proxy_url")
 
                 # If no proxy URL, route is direct
@@ -154,7 +156,7 @@ class RouteAuditCompiler:
 
                 # Task status & errors
                 status = getattr(t, "status", None)
-                if isinstance(t, dict):
+                if is_json_object(t):
                     status = t.get("status")
                 if status == "failed":
                     entry["failures"] += 1
@@ -168,7 +170,7 @@ class RouteAuditCompiler:
                 dur = None
                 started = getattr(t, "started_at", None)
                 completed = getattr(t, "completed_at", None)
-                if isinstance(t, dict):
+                if is_json_object(t):
                     started = t.get("started_at")
                     completed = t.get("completed_at")
                 if started and completed:
@@ -257,9 +259,9 @@ class ThroughputDiagnosticsCompiler:
     ) -> dict[str, Any]:
         """Compile comprehensive throughput diagnostics for a job."""
         metadata: Mapping[str, Any] = {}
-        if hasattr(job, "metadata") and isinstance(job.metadata, dict):
+        if hasattr(job, "metadata") and is_json_object(job.metadata):
             metadata = job.metadata
-        elif isinstance(job, dict):
+        elif is_json_object(job):
             metadata = job.get("metadata") or {}
 
         include_direct = bool(metadata.get("include_direct_connection", False))
@@ -270,7 +272,7 @@ class ThroughputDiagnosticsCompiler:
             if proxies:
                 total_slots = 0
                 for p in proxies:
-                    if isinstance(p, dict) and "max_connections" in p:
+                    if is_json_object(p) and "max_connections" in p:
                         total_slots += int(p.get("max_connections") or 8)
                     elif hasattr(p, "max_connections"):
                         total_slots += int(getattr(p, "max_connections", 8) or 8)
@@ -284,9 +286,9 @@ class ThroughputDiagnosticsCompiler:
 
         # 2. Extract task stats
         task_stats: Mapping[str, Any] = {}
-        if hasattr(job, "task_stats") and isinstance(job.task_stats, dict):
+        if hasattr(job, "task_stats") and is_json_object(job.task_stats):
             task_stats = job.task_stats
-        elif isinstance(job, dict):
+        elif is_json_object(job):
             task_stats = job.get("task_stats") or {}
 
         completed_tasks = int(task_stats.get("completed") or 0)
@@ -300,14 +302,14 @@ class ThroughputDiagnosticsCompiler:
 
         if tasks:
             for t in tasks:
-                error = str(getattr(t, "error", "") or (t.get("error") if isinstance(t, dict) else "") or "").lower()
+                error = str(getattr(t, "error", "") or (t.get("error") if is_json_object(t) else "") or "").lower()
                 if "429" in error or "rate limit" in error:
                     rate_limits_429 += 1
                 if "timeout" in error or "timed out" in error:
                     timeouts += 1
 
-                started = getattr(t, "started_at", None) or (t.get("started_at") if isinstance(t, dict) else None)
-                completed = getattr(t, "completed_at", None) or (t.get("completed_at") if isinstance(t, dict) else None)
+                started = getattr(t, "started_at", None) or (t.get("started_at") if is_json_object(t) else None)
+                completed = getattr(t, "completed_at", None) or (t.get("completed_at") if is_json_object(t) else None)
                 if started and completed:
                     try:
                         from datetime import datetime
@@ -388,12 +390,12 @@ class ThroughputDiagnosticsCompiler:
         overall_avg_tasks_per_sec = round(completed_tasks / max(1.0, duration_sec), 1)
 
         # 5. Theoretical capacities
-        args = getattr(job, "args", {}) or {}
+        args: dict[str, Any] = getattr(job, "args", {}) or {}
         target_concurrency = int(
             metadata.get("target_concurrency")
             or metadata.get("concurrency")
-            or (args.get("target_concurrency") if isinstance(args, dict) else None)
-            or (args.get("concurrency") if isinstance(args, dict) else None)
+            or (args.get("target_concurrency") if is_json_object(args) else None)
+            or (args.get("concurrency") if is_json_object(args) else None)
             or max(1, (int(proxy_capacity) + max(1, worker_pool_size) - 1) // max(1, worker_pool_size))
         )
         worker_concurrency_demand = max(1, worker_pool_size * target_concurrency)

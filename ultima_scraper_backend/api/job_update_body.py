@@ -16,6 +16,8 @@ from fastapi import HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+
 from ..database.threads import run_owned_thread_call
 
 
@@ -301,11 +303,11 @@ def request_body_schema(model) -> dict[str, Any]:
     definitions = schema.pop("$defs", {})
 
     def inline(value):
-        if isinstance(value, dict):
+        if is_json_object(value):
             if "$ref" in value:
                 return inline(definitions[value["$ref"].rsplit("/", 1)[1]])
             return {key: inline(item) for key, item in value.items()}
-        if isinstance(value, list):
+        if is_json_array(value):
             return [inline(item) for item in value]
         return value
 

@@ -12,6 +12,8 @@ from uuid import uuid4
 from sqlalchemy import text
 from ultima_scraper_db_archive.global_db import CentralJobModel
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 from ..database.task_admission import create_task_plan
 from ..database.threads import run_database_call
 from ..job_system.ledger import ExecutionLedger, StaleAttempt
@@ -157,7 +159,7 @@ async def invoke_task(
         for name, field in manifest.sdk.configuration_schema.get(
             "properties", {}
         ).items():
-            if isinstance(field, dict) and "default" in field:
+            if is_json_object(field) and "default" in field:
                 configuration.setdefault(name, field["default"])
         validate_schema(
             manifest.sdk.configuration_schema, configuration, name="configuration"

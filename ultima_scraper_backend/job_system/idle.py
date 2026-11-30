@@ -12,6 +12,8 @@ from uuid import uuid4
 from sqlalchemy.engine import make_url
 from ultima_scraper_core import archive_database_url
 
+from ultima_scraper_backend.helpers.json_values import is_json_object
+
 logger = logging.getLogger(__name__)
 WAKE_EVENTS = frozenset(
     {
@@ -169,7 +171,7 @@ async def listen_for_wakeups(redis, events):
                     except ValueError, TypeError:
                         continue
                     if (
-                        isinstance(payload, dict)
+                        is_json_object(payload)
                         and payload.get("event") in WAKE_EVENTS
                         and time.monotonic() - last_wake >= 0.25
                     ):

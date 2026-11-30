@@ -20,6 +20,8 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
+from ultima_scraper_backend.helpers.json_values import is_json_array
+
 from ...redis_channels import HOOKS_CHANNEL
 
 TOPICS = frozenset({"jobs", "logs", "chats", "system", "api_hooks", "favourites", "profiles"})
@@ -34,7 +36,7 @@ _PROGRESS_FIELDS = ("status", "items_scraped", "items_saved", "total_items", "co
 
 def valid_topics(raw: Any) -> frozenset[str]:
     """Known topics from a subscribe message; anything else is ignored."""
-    if not isinstance(raw, list):
+    if not is_json_array(raw):
         return frozenset()
     topics = set()
     for topic in raw[:MAX_TOPICS]:

@@ -1,3 +1,4 @@
+
 """SDK administration and scoped operations behind the platform facade."""
 
 from __future__ import annotations
@@ -5,10 +6,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from typing import Any
 from urllib.parse import urlsplit
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
+
+from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 
 from .extensions import PluginExtensions
 from .installation import PluginInstallations
@@ -22,7 +26,7 @@ logger = logging.getLogger(__name__)
 def pending_scopes(requested, granted):
     pending = []
     for key, value in requested.items():
-        if isinstance(value, list):
+        if is_json_array(value):
             pending.extend(
                 f"{key}:{item}" for item in value if item not in granted.get(key, [])
             )
@@ -48,7 +52,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
         schema = self.configuration_schema(manifest)
         if schema is not None:
             for key, field in schema.get("properties", {}).items():
-                if isinstance(field, dict) and "default" in field:
+                if is_json_object(field) and "default" in field:
                     values.setdefault(key, field["default"])
         return values
 
@@ -253,7 +257,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
         if record.manifest.sdk is None:
             raise PermissionError("Scoped operations require an SDK manifest")
         requested = getattr(record.manifest.sdk.access, name)
-        granted = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
+        granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
         if value not in requested or value not in granted.get(name, []):
             raise PermissionError(
                 f"{name}:{value} is outside the plugin's approved scope"
@@ -267,7 +271,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
         )
         result = {
             key: [item for item in value if item in grants.get(key, [])]
-            if isinstance(value, list)
+            if is_json_array(value)
             else bool(value and grants.get(key))
             for key, value in requested.items()
         }
@@ -281,7 +285,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
         record = self._require_enabled(plugin_id) if require_enabled else self._require_known(plugin_id)
         if record.manifest.sdk is None:
             return
-        granted = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
+        granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
         requested = record.manifest.sdk.access.outbound_domains
         host = (urlsplit(url).hostname or "").lower()
         if not any(
@@ -421,7 +425,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
             raise PermissionError("Plugin requires approved profile access")
         if site not in {name.lower() for name in get_enabled_sites()} or user_id < 1:
             raise ValueError("Unknown profile site or identity")
-        granted = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
+        granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
         fields = set(record.manifest.sdk.access.profile_fields) & set(
             granted.get("profile_fields", [])
         )
