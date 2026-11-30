@@ -11,11 +11,14 @@ import hashlib
 import ipaddress
 import json
 import logging
+import socket
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 import aiohttp
+from aiohttp.abc import AbstractResolver, ResolveResult
+from aiohttp.resolver import DefaultResolver
 
 from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
 
@@ -25,19 +28,24 @@ from ..redis_channels import (
     KEY_PREFIX,
     WEBSOCKET_STREAM_CHANNEL,
 )
-from ..webhook_config import HookName, WebhookDestination, effective_site_routing
+from ..webhook_config import (
+    HookName,
+    SiteName,
+    WebhookDestination,
+    effective_site_routing,
+)
 
 logger = logging.getLogger(__name__)
 _SENSITIVE_KEYS = {"password", "cookie", "authorization", "token", "access_token", "refresh_token", "wsauthtoken", "x_bc"}
 
 
-def event_site(event: dict[str, Any]) -> str | None:
+def event_site(event: dict[str, Any]) -> SiteName | None:
     explicit = str(event.get("site") or "").lower()
     source = str(event.get("source_id") or "").split(":", 1)[0].lower()
     if explicit and source and explicit != source:
         return None
     site = explicit or source
-    return site if site in {"onlyfans", "fansly"} else None
+    return site if site in ("onlyfans", "fansly") else None
 
 
 def classify_hooks(channel: str, event: dict[str, Any]) -> set[HookName]:
@@ -52,7 +60,8 @@ def classify_hooks(channel: str, event: dict[str, Any]) -> set[HookName]:
     if not content or content <= {"act", "connected", "success", "type"}:
         return set()
     hooks: set[HookName] = {"site_message"}
-    for key, hook in (("api2_chat_message", "chat_message"), ("post_published", "post_published"), ("post_updated", "post_updated"), ("online", "online")):
+    hook_keys: tuple[tuple[str, HookName], ...] = (("api2_chat_message", "chat_message"), ("post_published", "post_published"), ("post_updated", "post_updated"), ("online", "online"))
+    for key, hook in hook_keys:
         if key in event:
             hooks.add(hook)
     new_message = event.get("new_message")
@@ -78,7 +87,7 @@ def classify_hooks(channel: str, event: dict[str, Any]) -> set[HookName]:
 def redact_payload(value: Any, hidden: set[str]) -> Any:
     if is_json_object(value):
         return {key: redact_payload(item, hidden) for key, item in value.items() if key.lower() not in hidden}
-    if isinstance(value, list):
+    if is_json_array(value):
         return [redact_payload(item, hidden) for item in value]
     return value
 
@@ -104,7 +113,7 @@ def plan_deliveries(config: Any, channel: str, event: dict[str, Any]) -> list[De
         rules = [rule for rule in routing.rules if rule.active and destination.id in rule.destination_ids and hooks.intersection(rule.hooks)]
         if not rules:
             continue
-        selected = sorted(set().union(*(hooks.intersection(rule.hooks) for rule in rules)))
+        selected = sorted(set[HookName]().union(*(hooks.intersection(rule.hooks) for rule in rules)))
         hidden = _SENSITIVE_KEYS | {key.lower() for rule in rules for key in rule.hide_info}
         envelope = {"id": event_id, "site": site, "hooks": selected, "event": event.get("event") or "site_message", "timestamp": event.get("timestamp") or event.get("stored_at"), "data": redact_payload(event, hidden)}
         target_id = hashlib.sha256(f"{config.config_write_backend()}:{site}:{destination.url}".encode()).hexdigest()
@@ -121,13 +130,15 @@ def request_payload(delivery: Delivery) -> dict[str, Any]:
     return {"allowed_mentions": {"parse": []}, "embeds": [{"title": f"{delivery.envelope['site'].capitalize()} · {', '.join(delivery.envelope['hooks'])}"[:256], "description": f"```json\n{description}\n```"}]}
 
 
-class PublicDestinationResolver(aiohttp.abc.AbstractResolver):
+class PublicDestinationResolver(AbstractResolver):
     """Check the addresses actually used by the HTTP connector."""
 
     def __init__(self) -> None:
-        self.delegate = aiohttp.resolver.DefaultResolver()
+        self.delegate = DefaultResolver()
 
-    async def resolve(self, host: str, port: int = 0, family: int = 0):
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_UNSPEC
+    ) -> list[ResolveResult]:
         addresses = await self.delegate.resolve(host, port, family)
         if any(not ipaddress.ip_address(address["host"]).is_global for address in addresses):
             raise OSError("Webhook destination must resolve to a public address")
@@ -191,6 +202,8 @@ class WebhookDeliveryService:
                     channel = message.get("channel")
                     if isinstance(channel, bytes):
                         channel = channel.decode()
+                    if not isinstance(channel, str):
+                        continue
                     try:
                         event = json.loads(message["data"])
                         if is_json_object(event):

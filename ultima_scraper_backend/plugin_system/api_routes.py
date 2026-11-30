@@ -124,7 +124,7 @@ class PluginUninstallRequest(BaseModel):
     confirmation: str = ''
 
 
-def _installation_error(error):
+def _installation_error(error: Exception) -> HTTPException:
     return HTTPException(status_code=409 if isinstance(error, InstallationConflict) else 400, detail=str(error))
 
 
@@ -195,15 +195,19 @@ async def runtime_sync_proxies(request: Request, plugin_id: str = Depends(_get_r
             raise ValueError("Invalid or empty provider proxy snapshot") from None
         config, result, accounts, _reused = await run_database_call(sync_plugin_proxies, platform, plugin_id, snapshot)
         record = platform._require_known(plugin_id)
-        for schedule in record.manifest.sdk.schedules:
-            await run_database_call(platform.repository.update_host_document, plugin_id, "schedule:" + schedule.schedule_id, lambda state: {**state, "last_result": {**result, "completed_at": platform.repository.now().isoformat()}})
+
+        def record_result(state: dict[str, Any]) -> dict[str, Any]:
+            return {**state, "last_result": {**result, "completed_at": platform.repository.now().isoformat()}}
+
+        for schedule in record.loaded_manifest.sdk.schedules:
+            await run_database_call(platform.repository.update_host_document, plugin_id, "schedule:" + schedule.schedule_id, record_result)
         backend = platform._backend
         # Re-publish on receipt replay too: the process may have died after the
         # canonical commit but before notifying workers.
         await _publish_settings_updated_event(backend, settings_id=config._settings_id, settings_scope=config.config_write_backend(), version=config._settings_version, updated_at=config._settings_updated_at, changed_fields=["network"], actor_backend_id=None, request_id=snapshot.idempotency_key)
         if accounts:
             from ..api.dependencies import get_backend_manager
-            manager = await get_backend_manager()
+            manager = get_backend_manager()
             for account in accounts:
                 await publish_auth_updated(manager, account["user_id"], username=account["username"], site=account["site"])
         return result
@@ -323,7 +327,7 @@ class PluginCreateRequest(BaseModel):
     usr_compatibility: str = Field(default=">=0.1.0")
     capabilities: list[str] = Field(default_factory=list[str])
     task_types: list[dict[str, Any]] = Field(
-        default_factory=list,
+        default_factory=list[dict[str, Any]],
         validation_alias=AliasChoices("task_types", "job_types"),
         serialization_alias="task_types",
     )
@@ -589,7 +593,7 @@ async def configure_plugin(plugin_id: str, configuration: dict[str, Any], platfo
 
 
 @router.get("/{plugin_id}/configuration")
-async def read_plugin_configuration(plugin_id: str, platform: Any = Depends(_get_platform)):
+async def read_plugin_configuration(plugin_id: str, platform: Any = Depends(_get_platform)) -> dict[str, Any]:
     record = platform._require_known(plugin_id)
     return platform.configuration(record.manifest) if record.manifest else {}
 

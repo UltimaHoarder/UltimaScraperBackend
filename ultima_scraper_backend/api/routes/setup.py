@@ -17,7 +17,7 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -441,7 +441,7 @@ def _clear_pending_startup_migration() -> None:
 
 
 @asynccontextmanager
-async def _migration_state_guard() -> AsyncIterator[None]:
+async def _migration_state_guard() -> AsyncGenerator[None]:
     """Serialize migration preview mutations across coroutines and API workers."""
     async with _migration_session_lock:
         lock_path = _migration_preview_lock_path()
@@ -613,59 +613,6 @@ async def _get_applied_revisions(db_url: str) -> set[str]:
         await engine.dispose()
 
 
-def _latest_unapplied_revision_file(
-    alembic_cfg: Any,
-    applied_revisions: set[str],
-) -> tuple[Path, str | None] | None:
-    known_applied_revisions: set[str] = set(applied_revisions)
-    try:
-        from alembic.script import ScriptDirectory
-
-        script_dir = ScriptDirectory.from_config(alembic_cfg)
-        # alembic_version stores only current head revision(s), not full history.
-        # Expand each current revision to all reachable ancestors so historical
-        # revisions are not misclassified as pending.
-        known_applied_revisions = set()
-        stack = [rev for rev in applied_revisions if rev]
-        while stack:
-            revision_id = stack.pop()
-            if revision_id in known_applied_revisions:
-                continue
-            known_applied_revisions.add(revision_id)
-            revision_obj = script_dir.get_revision(revision_id)
-            down_revision = cast(
-                tuple[object, ...] | list[object] | str | None,
-                getattr(revision_obj, "down_revision", None),
-            )
-            if isinstance(down_revision, (list, tuple)):
-                stack.extend(str(item) for item in down_revision if item)
-            elif down_revision:
-                stack.append(str(down_revision))
-
-        for revision in script_dir.walk_revisions():
-            revision_id = getattr(revision, "revision", None)
-            path_raw = getattr(revision, "path", None)
-            if (
-                not revision_id
-                or revision_id in known_applied_revisions
-                or not path_raw
-            ):
-                continue
-            path = Path(str(path_raw)).resolve()
-            if path.exists():
-                return path, str(revision_id)
-    except Exception:
-        pass
-
-    # Fallback to raw file timestamps if script graph introspection fails.
-    for path in sorted(_version_files(), key=lambda p: p.stat().st_mtime, reverse=True):
-        script_text = path.read_text(encoding="utf-8")
-        revision = _extract_revision(script_text)
-        if revision and revision not in known_applied_revisions:
-            return path, revision
-    return None
-
-
 async def _preview_latest_unapplied_migration(
     db_url: str,
     *,
@@ -686,7 +633,7 @@ async def _preview_latest_unapplied_migration(
         _clear_pending_startup_migration()
         return None
 
-    scripts = []
+    scripts: list[str] = []
     has_changes = False
     for revision_obj in revisions:
         path = Path(revision_obj.path).resolve()
@@ -1041,7 +988,7 @@ async def apply_startup_migration(
                 import hashlib
 
                 base = await _get_applied_revisions(db_url)
-                scripts = []
+                scripts: list[str] = []
                 for raw_path in pending["review_files"]:
                     path = Path(raw_path)
                     source = path.read_text(encoding="utf-8")
@@ -1800,7 +1747,10 @@ async def complete_setup(
                 activate_empty_sites,
             )
 
-            with get_postgres_engine().connect() as connection:
+            engine = get_postgres_engine()
+            if engine is None:
+                raise RuntimeError("PostgreSQL engine is not configured")
+            with engine.connect() as connection:
                 activated = activate_empty_sites(connection)
             if activated:
                 logger.info("Activated canonical favourites for %s", ", ".join(activated))

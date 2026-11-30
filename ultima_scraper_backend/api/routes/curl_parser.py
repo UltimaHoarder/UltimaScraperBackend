@@ -15,7 +15,7 @@ from typing import Any, cast
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import is_dict, is_json_object
 
 from ...manager import BackendManager
 from ...services.plugin_proxies import guard_proxy_assignment
@@ -84,7 +84,7 @@ def _parse_json_auth_payload(raw_input: str) -> dict[str, str] | None:
     except json.JSONDecodeError:
         return None
 
-    if not isinstance(payload, dict):
+    if not is_dict(payload):
         return None
 
     normalized: dict[str, str] = {}

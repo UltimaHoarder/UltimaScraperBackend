@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import Callable, Coroutine, Iterable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -131,7 +132,7 @@ def _active(state: dict[str, Any]) -> bool:
     return bool(state.get("running")) and time.time() - beat < _STALE_SECONDS
 
 
-def _start(coroutine) -> None:
+def _start(coroutine: Coroutine[Any, Any, None]) -> None:
     task = asyncio.create_task(coroutine)
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
@@ -141,7 +142,7 @@ async def _work(
     backend: BackendInstance,
     key: str,
     state: dict[str, Any],
-    groups_factory,
+    groups_factory: Callable[[], Iterable[tuple[int, list[str]]]],
     *,
     apply: bool,
     ignored: tuple[str, ...] = (),

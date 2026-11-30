@@ -48,7 +48,7 @@ def load_result(identifier: str, kind: str) -> dict[str, Any]:
     return json.loads((directory(identifier) / "result.json").read_text())
 
 
-def start(kind: str, request: dict[str, Any], **extra) -> dict[str, Any]:
+def start(kind: str, request: dict[str, Any], **extra: Any) -> dict[str, Any]:
     try:
         return Store(ROOT).start(kind, request, launch=_launcher, **extra)
     except ValueError as exc:
@@ -57,13 +57,15 @@ def start(kind: str, request: dict[str, Any], **extra) -> dict[str, Any]:
 
 @router.get("/archives")
 async def archives(config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)]):
-    def read():
+    def read() -> dict[str, list[dict[str, Any]]]:
         setup = config.settings.download_setup
         aliases = list(dict.fromkeys(["OnlyFans", *setup.get_site_directory_aliases("onlyfans")]))
-        roots = [{"path": str(path.resolve()), "available": path.is_dir(), "accepts_new_performers": drive.store}
-                 for drive in setup.drives for path in drive.directories]
-        destinations = [{"path": str(Path(root["path"]) / alias), "available": (Path(root["path"]) / alias).is_dir()}
-                        for root in roots for alias in aliases if (Path(root["path"]) / alias).is_dir()]
+        resolved = [(path.resolve(), path.is_dir(), drive.store)
+                    for drive in setup.drives for path in drive.directories]
+        roots: list[dict[str, Any]] = [{"path": str(root), "available": available, "accepts_new_performers": store}
+                 for root, available, store in resolved]
+        destinations: list[dict[str, Any]] = [{"path": str(root / alias), "available": True}
+                        for root, _, _ in resolved for alias in aliases if (root / alias).is_dir()]
         return {"archives": destinations, "roots": roots}
     return await asyncio.to_thread(read)
 
@@ -170,8 +172,8 @@ async def reviews():
 
 @router.get("/sessions")
 async def sessions():
-    def read():
-        grouped = {}
+    def read() -> list[dict[str, Any]]:
+        grouped: dict[str, dict[str, Any]] = {}
         for job in Store(ROOT).reviews():
             key = job.get("session_id") or job.get("scan_id") or job["id"]
             item = grouped.setdefault(key, {"id": key, "server": job.get("server"), "latest": job, "reviews": []})
@@ -210,16 +212,17 @@ async def performers(identifier: str, offset: int = Query(0, ge=0), limit: int =
 
 @router.get("/reviews/{identifier}/rows")
 async def rows(identifier: str, offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), performer: str = "", action: str = "all"):
-    def read():
+    def read() -> dict[str, Any]:
         job = state(identifier)
         if job["status"] != "completed" or job["kind"] not in {"scan", "plan"}:
             raise HTTPException(409, "Review is not ready")
         result = load_result(identifier, job["kind"])
+        data: list[dict[str, Any]]
         if job["kind"] == "scan":
             data = result["matches"]
         else:
             data = result["entries"]
-            competing = {}
+            competing: dict[str, list[dict[str, Any]]] = {}
             for entry in data:
                 competing.setdefault(entry["destination"], []).append({"source": entry["source"], "snapshot": entry["source_snapshot"]})
             data = [{**entry, "competing_sources": competing[entry["destination"]]} if len(competing[entry["destination"]]) > 1 else entry for entry in data]

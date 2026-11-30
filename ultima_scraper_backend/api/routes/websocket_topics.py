@@ -38,7 +38,7 @@ def valid_topics(raw: Any) -> frozenset[str]:
     """Known topics from a subscribe message; anything else is ignored."""
     if not is_json_array(raw):
         return frozenset()
-    topics = set()
+    topics: set[str] = set()
     for topic in raw[:MAX_TOPICS]:
         if not isinstance(topic, str):
             continue

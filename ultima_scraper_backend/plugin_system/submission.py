@@ -5,13 +5,14 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from ..helpers.json_values import is_json_array, is_json_object
 from .runtime_store import RuntimeCorrelationRecord
 
 _SENSITIVE_RUNTIME_KEYS = frozenset({"auth_bundle"})
 
 
 def _sanitize_runtime_value(value: Any) -> Any:
-    if isinstance(value, dict):
+    if is_json_object(value):
         sanitized: dict[str, Any] = {}
         for key, item in value.items():
             if key in _SENSITIVE_RUNTIME_KEYS:
@@ -19,7 +20,7 @@ def _sanitize_runtime_value(value: Any) -> Any:
                 continue
             sanitized[key] = _sanitize_runtime_value(item)
         return sanitized
-    if isinstance(value, list):
+    if is_json_array(value):
         return [_sanitize_runtime_value(item) for item in value]
     return value
 

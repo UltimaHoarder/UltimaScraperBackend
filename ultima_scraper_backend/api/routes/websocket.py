@@ -433,14 +433,14 @@ async def subscribe_to_redis_logs(backend: BackendInstance) -> None:
                     )
             except TimeoutError:
                 continue
-            except Exception as e:
+            except Exception:
                 logger.exception(f"Error processing Redis log message")
                 await asyncio.sleep(1)
 
     except asyncio.CancelledError:
         logger.info("Redis log subscriber task cancelled")
         raise
-    except Exception as e:
+    except Exception:
         logger.exception(f"Redis log subscriber error")
 
 
@@ -526,13 +526,13 @@ async def subscribe_to_redis_job_events(backend: BackendInstance) -> None:
                     # Forward to WebSocket clients (per-task events reach job:<id> only)
                     await broadcast_event(event_data)
 
-            except Exception as e:
+            except Exception:
                 logger.exception(f"Error processing Redis job event")
 
     except asyncio.CancelledError:
         logger.info("Redis job events subscriber task cancelled")
         raise
-    except Exception as e:
+    except Exception:
         logger.exception(f"Redis job events subscriber error")
     finally:
         # Clean up pubsub connection
