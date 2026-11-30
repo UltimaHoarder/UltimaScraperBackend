@@ -1504,7 +1504,7 @@ class ExecutionLedger:
                 .all()
             )
             for work in rows:
-                attempt = _require(session, 
+                attempt = _require(session,
                     Attempt, (work.run_id, work.task_id, work.attempt)
                 )
                 attempt.state, attempt.completed_at, attempt.error = (

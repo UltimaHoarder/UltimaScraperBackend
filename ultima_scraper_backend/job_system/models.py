@@ -39,6 +39,7 @@ from typing import (
     Dict,
     Iterable,
     Optional,
+    Protocol,
     cast,
 )
 from uuid import uuid4
@@ -56,6 +57,21 @@ if TYPE_CHECKING:  # pragma: no cover - for type checkers only
     from ..database.write_queue import DatabaseWriteClient
     from ..redis.client import RedisManager
     from .storage import JobStorage
+
+
+class TaskStorage(Protocol):
+    """What a running task and its handlers persist through.
+
+    JobStorage (Redis) and the execution ledger's LedgerTaskStorage both
+    provide it.
+    """
+
+    @property
+    def redis(self) -> RedisManager | None: ...
+
+    async def persist_task(self, *, job_id: str, task: Task) -> None: ...
+
+    async def get_task_output(self, job_id: str, task_id: str) -> Any: ...
 
 
 def _empty_str_list() -> list[str]:
@@ -498,7 +514,7 @@ class Task:
         self,
         *,
         job: "Job",
-        storage: "JobStorage",
+        storage: TaskStorage,
         context: Optional[dict[str, Any]] = None,
         previous_output: Any = None,
         timeout: Optional[timedelta] = None,
@@ -1133,7 +1149,7 @@ class TaskRunContext:
     """Runtime context passed to task handlers."""
 
     job: Job
-    storage: "JobStorage"
+    storage: TaskStorage
     previous_output: Any
     context: dict[str, Any]
     site_api: Any = None

@@ -399,6 +399,29 @@ def _stale_attempt(exc: BaseException | None) -> BaseException | None:
     return None
 
 
+
+class DatabaseWrites(Protocol):
+    """The producer side of the writer queue that per-task wrappers delegate to.
+
+    DatabaseWriteClient provides it; the execution ledger's FencedWriter wraps
+    one to add attempt fencing.
+    """
+
+    async def enqueue(
+        self,
+        operation: DatabaseWriteOperation,
+        payload: Mapping[str, Any],
+        *,
+        site: str | None = None,
+        command_id: str | None = None,
+        timeout_seconds: float | None = None,
+        _include_timing: bool = False,
+        execution_attempt: dict[str, str] | None = None,
+        execution_key: str | None = None,
+    ) -> str | tuple[str, dict[str, float]]: ...
+
+    async def wait_for_result(self, command_id: str, **kwargs: Any) -> dict[str, Any]: ...
+
 class DatabaseWriteClient:
     """Submit durable commands and await their committed result."""
 

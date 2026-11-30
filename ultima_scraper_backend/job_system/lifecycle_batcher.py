@@ -16,7 +16,7 @@ from ..database.threads import run_database_call
 from .ledger import _dump
 
 if TYPE_CHECKING:
-    from ..workers.worker_pool import WorkerPool
+    from ..workers.worker_pool import Worker
     from .ledger import ExecutionLedger
     from .ledger_runtime import ExecutionTelemetry
 
@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 LifecycleKind = Literal["checkpoint", "finish"]
 # (request, its future, queued bytes, telemetry, telemetry phase, queued at)
 _Entry = tuple[
-    dict[str, Any], "asyncio.Future[None]", int, "ExecutionTelemetry | None", str | None, float
+    dict[str, Any], "asyncio.Future[None]", int, "ExecutionTelemetry | None", str, float
 ]
 
 
@@ -53,7 +53,7 @@ class LifecycleBatcher:
         request: dict[str, Any],
         *,
         metrics: ExecutionTelemetry | None = None,
-        phase: str | None = None,
+        phase: str = "lifecycle",
     ) -> None:
         if kind not in {"checkpoint", "finish"}:
             raise ValueError("Unknown lifecycle operation")
@@ -173,7 +173,7 @@ class LifecycleBatcher:
                 raise
 
 
-def worker_batcher(pool: WorkerPool, ledger: ExecutionLedger) -> LifecycleBatcher:
+def worker_batcher(pool: Worker, ledger: ExecutionLedger) -> LifecycleBatcher:
     batcher = getattr(pool, "_ledger_lifecycle_batcher", None)
     if batcher is None:
         batcher = pool._ledger_lifecycle_batcher = LifecycleBatcher(ledger)

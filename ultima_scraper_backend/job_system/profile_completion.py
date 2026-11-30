@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -24,7 +26,14 @@ def is_final_profile(task: Task) -> bool:
     )
 
 
-def profile_completion_intent(task, result, *, execution_key, operation, site):
+def profile_completion_intent(
+    task: Task,
+    result: TaskResult,
+    *,
+    execution_key: object,
+    operation: object,
+    site: object,
+) -> dict[str, Any]:
     if not is_final_profile(task):
         raise ValueError("Completion proof is restricted to final MPS profile writes")
     output = result.output
@@ -66,7 +75,9 @@ def profile_completion_intent(task, result, *, execution_key, operation, site):
     }
 
 
-def read_committed_profile_completion(session: Session, run_id: str, task, intent):
+def read_committed_profile_completion(
+    session: Session, run_id: str, task: Task, intent: object
+) -> TaskResult | None:
     if intent is None or not is_final_profile(task):
         return None
     if not is_json_object(intent) or intent.get("version") != 1:

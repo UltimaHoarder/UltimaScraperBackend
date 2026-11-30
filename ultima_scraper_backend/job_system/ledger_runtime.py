@@ -7,8 +7,10 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy.exc import OperationalError
 
@@ -19,8 +21,16 @@ from ..offload.client import find_owners
 from .host_capacity import DOWNLOAD_CAPABILITY, DownloadAdmission
 
 if TYPE_CHECKING:
+    from redis.asyncio import Redis
+
     from ultima_scraper_backend.job_system.ledger import Claim, ExecutionLedger
-    from ultima_scraper_backend.models.backend import BackendInstance
+    from ultima_scraper_backend.redis.client import RedisManager
+    from ultima_scraper_backend.workers.worker_pool import TimedDatabaseWrites, Worker
+
+    from ..database.write_queue import DatabaseWriteClient, DatabaseWriteOperation
+    from .idle import SchedulingLease
+    from .ledger_batches import LifecycleRequest
+    from .lifecycle_batcher import LifecycleBatcher
 
 
 # How long a check for a backend to keep downloads holds.
@@ -38,7 +48,7 @@ logger = logging.getLogger(__name__)
 _service_task: asyncio.Task[None] | None = None
 
 
-def database_unavailable(error):
+def database_unavailable(error: BaseException) -> bool:
     """Recognize connection outages, including PgBouncer's queue timeout."""
     original = getattr(error, "orig", error)
     sqlstate = getattr(original, "sqlstate", None)
@@ -58,12 +68,12 @@ def database_unavailable(error):
 class _ServiceRetry:
     """Back off unavailable SQL passes without replaying an open transaction."""
 
-    def __init__(self, operation):
+    def __init__(self, operation: str) -> None:
         self.operation = operation
         self.failures = 0
-        self.last_warning = None
+        self.last_warning: float | None = None
 
-    async def failed(self, error):
+    async def failed(self, error: BaseException) -> None:
         original = getattr(error, "orig", error)
         cached_login = "server_login_retry" in str(original)
         pool_wait = "query_wait_timeout" in str(original)
@@ -85,19 +95,21 @@ class _ServiceRetry:
             self.last_warning = now
         await asyncio.sleep(delay)
 
-    def succeeded(self):
+    def succeeded(self) -> None:
         if self.failures:
             logger.info("Execution ledger %s database access restored", self.operation)
         self.failures = 0
         self.last_warning = None
 
 
-def ledger_claim_page_size(batch, configured=None):
+def ledger_claim_page_size(batch: int, configured: int | None = None) -> int:
     """Claim page from ``worker_pool.claim_batch_size``, capped at the ledger batch."""
     return min(batch, configured or batch)
 
 
-def worker_claim_capacity(pool, active_count, concurrency, batch):
+def worker_claim_capacity(
+    pool: Worker, active_count: int, concurrency: int, batch: int
+) -> tuple[int, int]:
     """Fetch slots and bounded persistence slots share one owned-attempt set."""
     persisting = len(getattr(pool, "_ledger_persisting_tasks", ()))
     extra = min(concurrency, batch)
@@ -107,7 +119,9 @@ def worker_claim_capacity(pool, active_count, concurrency, batch):
     ), total_limit
 
 
-async def wait_for_worker_capacity(active_tasks, stage_changed):
+async def wait_for_worker_capacity(
+    active_tasks: Iterable[asyncio.Task[Any]], stage_changed: asyncio.Event
+) -> None:
     wake = asyncio.create_task(stage_changed.wait())
     try:
         await asyncio.wait(
@@ -118,14 +132,14 @@ async def wait_for_worker_capacity(active_tasks, stage_changed):
         await asyncio.gather(wake, return_exceptions=True)
 
 
-async def start_service(backend: BackendInstance):
+async def start_service(backend: _RedisHost) -> None:
     """Start the control process's SQL planner, recovery and event relay."""
     global _service_task
     if _service_task is None or _service_task.done():
         _service_task = asyncio.create_task(service(backend), name="execution-ledger")
 
 
-async def stop_service():
+async def stop_service() -> None:
     global _service_task
     if _service_task is not None:
         _service_task.cancel()
@@ -136,9 +150,9 @@ async def stop_service():
 class LedgerRouterAdapter:
     """Claim SQL attempts using the worker's available capacity."""
 
-    def __init__(self, pool):
+    def __init__(self, pool: Worker) -> None:
         self.pool, self.ledger = pool, ExecutionLedger()
-        self.claims = {}
+        self.claims: dict[tuple[str, str], tuple[ExecutionLedger, Claim]] = {}
         pool._ledger_claims = self.claims
         self.downloads = DownloadAdmission(lambda: pool.config.settings.download_setup)
         self._owner_checked_at: float | None = None
@@ -174,11 +188,11 @@ class LedgerRouterAdapter:
             return True
         return await self._owner_available()
 
-    async def claim_ready_tasks(self, backend_id, *, count):
+    async def claim_ready_tasks(self, backend_id: str, *, count: int) -> list[tuple[str, str]]:
         capabilities = [*self.pool.supported_sites, "api_commands"]
         if await self.offers_downloads():
             capabilities.append(DOWNLOAD_CAPABILITY)
-        claims = []
+        claims: list[Claim] = []
         if self.pool.worker_count > 1 and self.pool.worker_index == 0:
             # Worker zero serves interactive commands first, then fills its
             # remaining slots with batch work. Every claim already takes runs
@@ -201,17 +215,17 @@ class LedgerRouterAdapter:
                 lane=None,
                 count=count - len(claims),
             )]
-        result = []
+        result: list[tuple[str, str]] = []
         for claim in claims:
             identity = (claim.run_id, claim.task_id)
             self.claims[identity] = (self.ledger, claim)
             result.append(identity)
         return result
 
-    async def renew_buffered(self, identities):
+    async def renew_buffered(self, identities: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
         from .ledger_batches import checkpoint_request
 
-        requests = []
+        requests: list[LifecycleRequest] = []
         for identity in identities:
             _, claim = self.claims[identity]
             request = checkpoint_request(self.ledger, claim, claim.task, renew=True)
@@ -236,10 +250,10 @@ class LedgerTaskStorage:
         ledger: ExecutionLedger,
         claim: Claim,
         task: Task,
-        redis,
-        metrics=None,
-        batcher=None,
-    ):
+        redis: RedisManager | None,
+        metrics: ExecutionTelemetry | None = None,
+        batcher: LifecycleBatcher | None = None,
+    ) -> None:
         self.ledger, self.claim, self.task, self.redis = ledger, claim, task, redis
         # Claim already committed the running state, owner and attempt start.
         # Measure the interval from a completed checkpoint, not SQL admission.
@@ -249,7 +263,7 @@ class LedgerTaskStorage:
         self.metrics = metrics
         self.batcher = batcher
 
-    async def persist_task(self, *, job_id: str, task, **kwargs):
+    async def persist_task(self, *, job_id: str, task: Task, **kwargs: Any) -> None:
         if job_id != self.claim.run_id:
             raise ValueError("Task progress belongs to another run")
         # Nested subtasks live inside the parent's bounded task payload.
@@ -259,7 +273,7 @@ class LedgerTaskStorage:
             return
         await self.checkpoint()
 
-    async def checkpoint(self, *, persisting=False, renew=False):
+    async def checkpoint(self, *, persisting: bool = False, renew: bool = False) -> None:
         async with self._checkpoint_lock:
             if (
                 not (persisting and not self._persisting)
@@ -302,32 +316,45 @@ class LedgerTaskStorage:
             self._persisting |= persisting
             self._last_checkpoint = time.monotonic()
 
-    async def get_task_output(self, job_id: str, task_id):
+    async def get_task_output(self, job_id: str, task_id: str) -> Any:
         return await run_database_call(self.ledger.output, job_id, task_id)
 
 
 class FencedWriter:
-    def __init__(self, writer, ledger: ExecutionLedger, claim: Claim, storage):
+    def __init__(
+        self,
+        writer: DatabaseWriteClient | None,
+        ledger: ExecutionLedger,
+        claim: Claim,
+        storage: LedgerTaskStorage,
+    ) -> None:
         self.writer, self.ledger, self.claim, self.storage = (
             writer,
             ledger,
             claim,
             storage,
         )
-        self.pending = set()
-        self._profile_result = None
+        self.pending: set[str] = set()
+        self._profile_result: TaskResult | None = None
         self._writes_started = 0
 
-    def prepare_profile_completion(self, result):
+    def _client(self) -> DatabaseWriteClient:
+        if self.writer is None:
+            raise RuntimeError("This worker has no database writer")
+        return self.writer
+
+    def prepare_profile_completion(self, result: TaskResult) -> None:
         if is_final_profile(self.storage.task):
             if self.pending or self._writes_started:
                 raise ValueError("A final profile completion must precede its only write")
             self._profile_result = result
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> Any:
         return getattr(self.writer, name)
 
-    async def _prepare(self, operation, payload, kwargs):
+    async def _prepare(
+        self, operation: DatabaseWriteOperation, payload: Any, kwargs: dict[str, Any]
+    ) -> None:
         if self._profile_result is not None and self._writes_started:
             raise ValueError("A final profile completion allows only one write")
         # A retry uses another attempt's fence and command identity; replay of
@@ -361,23 +388,27 @@ class FencedWriter:
         await self.storage.checkpoint(persisting=True, renew=True)
         self._writes_started += 1
 
-    async def submit(self, operation, payload, **kwargs):
+    async def submit(
+        self, operation: DatabaseWriteOperation, payload: Mapping[str, Any], **kwargs: Any
+    ) -> dict[str, Any]:
         await self._prepare(operation, payload, kwargs)
-        return await self.writer.submit(operation, payload, **kwargs)
+        return await self._client().submit(operation, payload, **kwargs)
 
-    async def enqueue(self, operation, payload, **kwargs):
+    async def enqueue(
+        self, operation: DatabaseWriteOperation, payload: Mapping[str, Any], **kwargs: Any
+    ) -> str | tuple[str, dict[str, float]]:
         await self._prepare(operation, payload, kwargs)
-        result = await self.writer.enqueue(operation, payload, **kwargs)
+        result = await self._client().enqueue(operation, payload, **kwargs)
         self.pending.add(result[0] if isinstance(result, tuple) else result)
         return result
 
-    async def drain(self):
+    async def drain(self) -> None:
         for command_id in tuple(self.pending):
             await self.wait_for_result(command_id)
         self.pending.clear()
 
-    async def wait_for_result(self, command_id, **kwargs):
-        result = await self.writer.wait_for_result(command_id, **kwargs)
+    async def wait_for_result(self, command_id: str, **kwargs: Any) -> dict[str, Any]:
+        result = await self._client().wait_for_result(command_id, **kwargs)
         self.pending.discard(command_id)
         return result
 
@@ -385,24 +416,28 @@ class FencedWriter:
 class ExecutionTelemetry:
     """Reuse the existing bounded diagnostic aggregate for ledger attempts."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.started_ms = int(time.time() * 1000)
-        self.setup = {}
-        self.handler = {}
-        self.routes = {}
-        self.ledger = {}
+        # Each timing entry is {"ms": total milliseconds, "count": samples}.
+        self.setup: dict[str, dict[str, float]] = {}
+        self.handler: dict[str, dict[str, float]] = {}
+        self.routes: dict[str, dict[str, float]] = {}
+        self.ledger: dict[str, dict[str, float]] = {}
         self.route_active_ms = 0.0
         self.route_attempts = 0
         self.setup_ms = self.handler_ms = self.post_ms = self.drain_ms = (
             self.release_ms
         ) = 0.0
 
-    async def database_call(self, function, *args, phase, **kwargs):
+    async def database_call[T](
+        self, function: Callable[..., T], *args: Any, phase: str, **kwargs: Any
+    ) -> T:
         started = time.monotonic()
         execution_ms = 0.0
-        execution_started = execution_finished = None
+        execution_started: float | None = None
+        execution_finished: float | None = None
 
-        def execute_call():
+        def execute_call() -> T:
             nonlocal execution_ms, execution_started, execution_finished
             execution_started = time.monotonic()
             try:
@@ -421,14 +456,14 @@ class ExecutionTelemetry:
 
     def record_database_span(
         self,
-        phase,
-        started,
-        finished,
-        execution_started,
-        execution_finished,
+        phase: str,
+        started: float,
+        finished: float,
+        execution_started: float | None,
+        execution_finished: float | None,
         *,
-        submitted=None,
-    ):
+        submitted: float | None = None,
+    ) -> None:
         execution_ms = (
             (execution_finished - execution_started) * 1000
             if execution_started is not None and execution_finished is not None
@@ -471,19 +506,18 @@ class ExecutionTelemetry:
             entry["ms"] += max(0.0, (submitted - started) * 1000)
             entry["count"] += 1
 
-    def record_handler_timing(self, name, duration):
+    def record_handler_timing(self, name: str, duration: float) -> None:
         entry = self.handler.setdefault(name, {"ms": 0.0, "count": 0})
         entry["ms"] += max(0.0, float(duration))
         entry["count"] += 1
 
-    def record_route_timing(self, duration):
+    def record_route_timing(self, duration: float) -> None:
         self.route_active_ms += max(0.0, float(duration))
         self.route_attempts += 1
 
-    def _route(self, route_id):
-        if route_id != "direct" and not (
-            isinstance(route_id, str)
-            and len(route_id) == 22
+    def _route(self, route_id: object) -> dict[str, float] | None:
+        if not isinstance(route_id, str) or route_id != "direct" and not (
+            len(route_id) == 22
             and route_id.startswith("route-")
             and all(c in "0123456789abcdef" for c in route_id[6:])
         ):
@@ -513,13 +547,13 @@ class ExecutionTelemetry:
 
     def record_route_observation(
         self,
-        route_id,
-        route_active_ms,
-        guest_init_ms,
-        lookup_ms,
-        lookup_observed,
-        lookup_outcome,
-    ):
+        route_id: str,
+        route_active_ms: float,
+        guest_init_ms: float,
+        lookup_ms: float,
+        lookup_observed: bool,
+        lookup_outcome: str,
+    ) -> None:
         entry = self._route(route_id)
         if entry is None:
             return
@@ -536,7 +570,9 @@ class ExecutionTelemetry:
         if field in entry:
             entry[field] += 1
 
-    def record_route_selection(self, route_id, role, deferred, retry):
+    def record_route_selection(
+        self, route_id: str, role: str, deferred: bool, retry: bool
+    ) -> None:
         entry = self._route(route_id)
         if entry is None or role not in {"primary", "hedge", "fallback"}:
             return
@@ -548,7 +584,7 @@ class ExecutionTelemetry:
         if retry:
             entry["retry_selected_count"] = entry.get("retry_selected_count", 0) + 1
 
-    def snapshot(self, timed_writer):
+    def snapshot(self, timed_writer: TimedDatabaseWrites | None) -> dict[str, Any]:
         setup = {
             **self.setup,
             "residual": {
@@ -608,19 +644,19 @@ class ExecutionTelemetry:
         return result
 
 
-def _exception_chain(exc):
-    visited = set()
+def _exception_chain(exc: BaseException | None) -> Iterator[BaseException]:
+    visited: set[int] = set()
     while exc is not None and id(exc) not in visited:
         visited.add(id(exc))
         yield exc
         exc = exc.__cause__
 
 
-def caused_by_database_outage(exc):
+def caused_by_database_outage(exc: BaseException) -> bool:
     return any(database_unavailable(error) for error in _exception_chain(exc))
 
 
-def _transient(exc):
+def _transient(exc: BaseException) -> bool:
     import aiohttp
 
     # The next attempt uses a fresh transaction and the existing bounded
@@ -631,7 +667,7 @@ def _transient(exc):
     )
 
 
-async def _through_database_outage(operation, call):
+async def _through_database_outage[T](operation: str, call: Callable[[], Awaitable[T]]) -> T:
     """Wait out an outage on fresh connections; SQL still fences a lost attempt."""
     recovery = _ServiceRetry(operation)
     while True:
@@ -647,7 +683,7 @@ async def _through_database_outage(operation, call):
 
 
 async def execute(
-    pool,
+    pool: Worker,
     ledger: ExecutionLedger,
     claim: Claim,
     *,
@@ -665,10 +701,10 @@ async def execute(
     started = time.monotonic()
     retry = False
     writer = FencedWriter(pool.database_writes, ledger, claim, storage)
-    from ..workers.worker_pool import _TimedDatabaseWrites
+    from ..workers.worker_pool import TimedDatabaseWrites
 
     timed_writer = (
-        _TimedDatabaseWrites(writer) if pool.database_writes is not None else None
+        TimedDatabaseWrites(writer) if pool.database_writes is not None else None
     )
     registered = committed = False
     identity = (claim.run_id, claim.task_id)
@@ -861,7 +897,7 @@ async def execute(
         handler.cancel()
         keeper.cancel()
         await asyncio.gather(handler, keeper, return_exceptions=True)
-        if registered:
+        if registered and pool.worker_registry is not None:
             try:
                 await pool.worker_registry.complete_task(
                     success=committed and task.state == TaskState.COMPLETED,
@@ -875,13 +911,15 @@ async def execute(
             await publish_metrics()
 
 
-async def publish_refill_diagnostics(client, observations):
+async def publish_refill_diagnostics(
+    client: Redis, observations: Iterable[Mapping[str, Any]]
+) -> None:
     """Publish committed planner measurements in one bounded Redis round trip."""
     from collections import defaultdict
 
     from . import mps_state
 
-    by_job = defaultdict(list)
+    by_job: defaultdict[str, list[str]] = defaultdict(list)
     for observation in observations:
         payload = dict(observation)
         job_id = payload.pop("job_id")
@@ -902,7 +940,13 @@ JOB_PROGRESS_INTERVAL_SECONDS = 30.0
 QUEUE_INDEX_MAINTENANCE_SECONDS = 60.0
 
 
-async def maintain_queue_indexes(ledger: ExecutionLedger, coordination, *, interval=None, passes=None):
+async def maintain_queue_indexes(
+    ledger: ExecutionLedger,
+    coordination: SchedulingLease,
+    *,
+    interval: float | None = None,
+    passes: int | None = None,
+) -> None:
     """Leader loop: rebuild bloated queue indexes online, one per pass.
 
     ``passes`` bounds the loop for tests; the service runs it forever.
@@ -948,14 +992,21 @@ def archive_process_enabled() -> bool:
     return value is not None and value.strip().lower() in _ARCHIVE_PROCESS_ON
 
 
-def _queue_diagnostics(diagnostic_queue, observations):
+def _queue_diagnostics(
+    diagnostic_queue: asyncio.Queue[list[dict[str, Any]]], observations: list[dict[str, Any]]
+) -> None:
     if diagnostic_queue.full():
         diagnostic_queue.get_nowait()
         diagnostic_queue.task_done()
     diagnostic_queue.put_nowait(observations)
 
 
-async def archive_loop(ledger: ExecutionLedger, coordination, wake, diagnostic_queue):
+async def archive_loop(
+    ledger: ExecutionLedger,
+    coordination: SchedulingLease,
+    wake: asyncio.Event,
+    diagnostic_queue: asyncio.Queue[list[dict[str, Any]]],
+) -> None:
     """One archive pass after another while this process holds its lease."""
     from .idle import IdleDelay
 
@@ -964,7 +1015,7 @@ async def archive_loop(ledger: ExecutionLedger, coordination, wake, diagnostic_q
     while True:
         await coordination.wait()
         try:
-            observations = []
+            observations: list[dict[str, Any]] = []
             outcome = ["deferred"]
             archived = await run_database_call(
                 ledger.archive_tick, diagnostics=observations, outcome=outcome
@@ -984,7 +1035,19 @@ async def archive_loop(ledger: ExecutionLedger, coordination, wake, diagnostic_q
             await retry.failed(error)
 
 
-async def service(backend: BackendInstance):
+@dataclass(frozen=True)
+class ServiceHost:
+    """The only part of a backend the ledger service uses: its Redis manager."""
+
+    redis: RedisManager | None
+
+
+class _RedisHost(Protocol):
+    @property
+    def redis(self) -> RedisManager | None: ...
+
+
+async def service(backend: _RedisHost) -> None:
     """Keep SQL refill independent of event transport and diagnostic publication."""
     from anyio import from_thread
 
@@ -1000,7 +1063,7 @@ async def service(backend: BackendInstance):
 
         live_events.install_redis(host=redis_config.host, port=redis_config.port,
                                   db=redis_config.db, password=redis_config.password)
-    diagnostic_queue = asyncio.Queue(maxsize=16)
+    diagnostic_queue: asyncio.Queue[list[dict[str, Any]]] = asyncio.Queue(maxsize=16)
 
     async def planner():
         retry = _ServiceRetry("planner")
@@ -1008,7 +1071,7 @@ async def service(backend: BackendInstance):
         while True:
             await coordination.wait()
             try:
-                observations = []
+                observations: list[dict[str, Any]] = []
                 outcome = ["deferred"]
                 progressed = False
                 productive_ticks = 0
@@ -1071,7 +1134,7 @@ async def service(backend: BackendInstance):
     async def archiver():
         await archive_loop(ledger, coordination, wakes["archive"], diagnostic_queue)
 
-    async def publish_async(payloads):
+    async def publish_async(payloads: list[dict[str, Any]]) -> None:
         if backend.redis is None or not backend.redis.is_connected:
             raise ConnectionError("Event transport is disconnected")
         pipeline = backend.redis.client.pipeline(transaction=False)
@@ -1079,7 +1142,7 @@ async def service(backend: BackendInstance):
             pipeline.publish(HOOKS_CHANNEL, json.dumps(payload))
         await pipeline.execute()
 
-    def publish(payloads):
+    def publish(payloads: list[dict[str, Any]]) -> None:
         from_thread.run(publish_async, payloads)
 
     async def relay():

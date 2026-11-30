@@ -25,46 +25,47 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional, Protocol, cast
+from typing import TYPE_CHECKING, Any, Optional, Protocol, cast
 from uuid import uuid4
 
-import redis as sync_redis
 import psutil
-import uvloop
+import redis as sync_redis
 import ultima_scraper_api
+import uvloop
 from redis.asyncio import Redis
+from redis.client import PubSub
 from ultima_scraper_api import (
     SUPPORTED_SITES,
     UltimaScraperAPI,
     api_types,
 )
 from ultima_scraper_api.managers.redis.log_handler import RedisLogHandler
-
 from ultima_scraper_core.typings.guards import has_find_auth
-from ultima_scraper_backend.ultima_control.redis_service import RedisService
 
-from ..redis_events import JsonValue, publish_ws_event
+from ultima_scraper_backend.ultima_control.redis_service import RedisService
 
 # Import config type
 from ..config import UltimaScraperCollectionConfig
 from ..config_settings_sync import get_canonical_storage_config_snapshot
 from ..database import create_worker_database_manager
 from ..database.write_queue import (
-    DatabaseWriteClient,
-    DatabaseWriteTimeout,
     WRITE_TIMING_KEY,
+    DatabaseWriteClient,
+    DatabaseWrites,
+    DatabaseWriteTimeout,
 )
+from ..helpers.json_values import is_json_object
 from ..job_system import BackendRouter, JobManager
 from ..job_system import JobStorage as TaskJobStorage
-
-from ..job_system.host_capacity import apply_media_process_slots
 
 # Event-sourced system imports
 from ..job_system.event_log import (
     EventLog,
 )
+from ..job_system.host_capacity import apply_media_process_slots
 from ..job_system.models import (
     Job,
     Task,
@@ -82,7 +83,12 @@ from ..redis_channels import (
     HOOKS_CHANNEL,
     WORKER_KEY_PREFIX,
 )
+from ..redis_events import JsonValue, publish_ws_event
 from ..user_manager import UserManager
+
+if TYPE_CHECKING:
+    from ..job_system.ledger import Claim, ExecutionLedger
+    from ..job_system.lifecycle_batcher import LifecycleBatcher
 
 
 logger = logging.getLogger(__name__)
@@ -99,10 +105,10 @@ class APIProtocol(Protocol):
     def find_auth(self, account_id: int) -> Any: ...
 
 
-class _TimedDatabaseWrites:
+class TimedDatabaseWrites:
     """Per-task writer view that attributes producer-visible wait by stage."""
 
-    def __init__(self, delegate: DatabaseWriteClient) -> None:
+    def __init__(self, delegate: DatabaseWrites) -> None:
         self._delegate = delegate
         self.elapsed_ms = 0.0
         self.admission_ms = 0.0
@@ -176,6 +182,8 @@ class _TimedDatabaseWrites:
                 _include_timing=True,
             )
             admission_ms = (time.monotonic() - admission_started) * 1000.0
+            if not isinstance(enqueue_result, tuple):
+                raise RuntimeError("Timed enqueue did not return its admission timing")
             command_id, admission_timing = enqueue_result
             admitted_at_ms = time.time() * 1000.0
             self.admission_ms += admission_ms
@@ -204,7 +212,7 @@ class _TimedDatabaseWrites:
             )
             self.timed_submit_count += 1
             timing = result.pop(WRITE_TIMING_KEY, None)
-            if isinstance(timing, dict) and timing.get("writer_timing_unavailable"):
+            if is_json_object(timing) and timing.get("writer_timing_unavailable"):
                 # A receipt fallback without stored timing: count the delivery
                 # source, but leave the writer stages unmeasured, not zero.
                 self.receipt_fallbacks += 1
@@ -212,7 +220,7 @@ class _TimedDatabaseWrites:
                 self.result_split_missing_reasons[reason] = (
                     self.result_split_missing_reasons.get(reason, 0) + 1
                 )
-            elif isinstance(timing, dict):
+            elif is_json_object(timing):
                 writer_started_at_ms = float(
                     timing.get("writer_started_at_ms") or 0.0
                 )
@@ -513,37 +521,6 @@ def _worker_loop_factory() -> Callable[[], asyncio.AbstractEventLoop]:
     return uvloop.new_event_loop
 
 
-def _normalize_site_key(value: object) -> str | None:
-    if value is None:
-        return None
-    normalized = str(value).strip().lower()
-    return normalized or None
-
-
-def _build_job_db_snapshot(job: Job, *, site: str | None = None) -> dict[str, Any]:
-    metadata = dict(job.metadata) if isinstance(job.metadata, dict) else {}
-    normalized_site = (
-        _normalize_site_key(site)
-        or _normalize_site_key(metadata.get("site"))
-        or _normalize_site_key(metadata.get("site_name"))
-    )
-
-    snapshot: dict[str, Any] = {
-        "name": job.name,
-        "created_by": job.created_by,
-        "created_at": job.created_at,
-        "started_at": job.started_at,
-        "total_tasks": job.total_tasks,
-    }
-    if not metadata.get("mps_manifest"):
-        snapshot["job_config"] = job.to_config(include_task_ids=False).to_dict()
-    if normalized_site:
-        snapshot["site"] = normalized_site
-    if metadata:
-        snapshot["metadata"] = metadata
-    return snapshot
-
-
 def _decode_pubsub_payload(raw: object) -> dict[str, Any] | None:
     if isinstance(raw, bytes):
         try:
@@ -668,6 +645,12 @@ class Worker:
     - Keeps USAPI instance alive between jobs
     - Publishes progress/results to Redis
     """
+
+    # Attached by the execution-ledger runtime (ledger_runtime,
+    # lifecycle_batcher) the first time it runs an attempt on this worker.
+    _ledger_claims: dict[tuple[str, str], tuple[ExecutionLedger, Claim]]
+    _ledger_persisting_tasks: set[tuple[str, str]]
+    _ledger_lifecycle_batcher: LifecycleBatcher
 
     def __init__(
         self,
@@ -905,7 +888,7 @@ class Worker:
             # Initialize Redis using config (more robust than parsing URL)
             redis_config = self.config.settings.redis
             if self.redis is None:
-                self.redis = RedisManager(config=redis_config)
+                self.redis = RedisManager(config=redis_config.to_usapi_redis())
             if not self.redis.is_connected and not await self.redis.connect():
                 raise RuntimeError("Worker could not connect to Redis")
             from ultima_scraper_api.managers.redis import attach_redis
@@ -960,11 +943,7 @@ class Worker:
             # Initialize USAPI using the new centralized UltimaScraperAPI
             # This creates all site APIs with shared WebSocket manager
             config = worker_config
-            usapi_config = (
-                config.to_usapi_config()
-                if hasattr(config, "to_usapi_config")
-                else config
-            )
+            usapi_config = config.to_usapi_config()
 
             logger.debug(
                 f"[{self.worker_id}] Initializing UltimaScraperAPI with centralized WebSocket manager"
@@ -1014,7 +993,7 @@ class Worker:
                         # Every worker uses every proxy; Redis permits keep each
                         # proxy's max_connections a total across all workers.
                         configure_route_permits(
-                            self.redis.client if self.redis is not None else None,
+                            self.redis.client,
                             config.settings.network.proxies,
                         )
                         from ..job_system.guest_route_rate_pool import (
@@ -1024,7 +1003,7 @@ class Worker:
                         # ULTIMA_GUEST_ROUTE_RATE_POOL=1: one per-route budget
                         # for all workers instead of a fixed share each.
                         configure_route_rate_pool(
-                            self.redis.client if self.redis is not None else None,
+                            self.redis.client,
                             config.settings.network.guest_route_rate_limit,
                             worker_count=self.worker_count,
                             worker_index=self.worker_index,
@@ -1177,7 +1156,6 @@ class Worker:
 
         try:
             from sqlmodel import select
-
             from ultima_scraper_db_archive import UserAuthModel, UserModel
 
             # Iterate through each site's database and only load this worker's shard.
@@ -1416,14 +1394,16 @@ class Worker:
         jobs_completed_count = 0
         last_heartbeat = time.monotonic()
         active_tasks: set[asyncio.Task[None]] = set()
-        buffered_claims = deque()
+        buffered_claims: deque[tuple[str, str, float, float]] = deque()
         self._ledger_stage_changed = asyncio.Event()
         from ..job_system.idle import IdleDelay
 
         claim_idle = IdleDelay(initial=0.05)
         self._ledger_work_ready = asyncio.Event()
 
-        async def run_claimed(job_id: str, task_id, claim_wait_ms, concurrency):
+        async def run_claimed(
+            job_id: str, task_id: str, claim_wait_ms: float, concurrency: int
+        ) -> None:
             nonlocal jobs_completed_count
             try:
                 _, completed, _ = await self._execute_ready_task(
@@ -1505,7 +1485,7 @@ class Worker:
                         if time.monotonic() - received >= router.ledger.limits.lease_seconds / 3
                     ]
                     try:
-                        renewed = await router.renew_buffered(old) if old else set()
+                        renewed = await router.renew_buffered(old) if old else set[tuple[str, str]]()
                     except Exception:
                         buffered_claims.extendleft(reversed(selected))
                         raise
@@ -2315,9 +2295,12 @@ class Worker:
                 users = auth.users
                 cached_user_count += len(users)
                 for user in users.values():
+                    # The API types scraped content as Any; each attribute
+                    # holds one category's list.
+                    scraped: object = user.scrape_manager.scraped
+                    categories: dict[str, list[object]] = vars(scraped)
                     cached_content_count += sum(
-                        len(value)
-                        for value in vars(user.scrape_manager.scraped).values()
+                        len(value) for value in categories.values()
                     )
 
         telemetry.update(
@@ -2529,6 +2512,9 @@ class WorkerPool:
     - Provides methods to dispatch jobs to queue
     """
 
+    # Last time this pool told workers new ledger work is ready (monotonic).
+    _last_ledger_wake: float = float("-inf")
+
     def __init__(
         self,
         num_workers: int = 5,
@@ -2547,7 +2533,7 @@ class WorkerPool:
         self.redis_url = redis_url
         self.supported_sites = SUPPORTED_SITES
         self.backend_id = backend_id
-        self.processes: list[multiprocessing.Process] = []
+        self.processes: list[BaseProcess] = []
         self._process_context = multiprocessing.get_context("spawn")
         self.worker_ids: list[str] = []
 
@@ -2642,7 +2628,7 @@ class WorkerPool:
 
             while not stop_event.is_set():
                 client: sync_redis.Redis | None = None
-                pubsub: sync_redis.client.PubSub | None = None
+                pubsub: PubSub | None = None
                 try:
                     client = sync_redis.Redis.from_url(
                         self.redis_url,
@@ -2679,7 +2665,7 @@ class WorkerPool:
                                 # Coalesce lifecycle noise into the existing
                                 # private pool subscription as a wake hint.
                                 now = time.monotonic()
-                                if now - getattr(self, "_last_ledger_wake", float("-inf")) >= 0.25:
+                                if now - self._last_ledger_wake >= 0.25:
                                     client.publish(self._auth_reload_channel, json.dumps({"event": "ledger_wakeup"}))
                                     self._last_ledger_wake = now
                             if event.get("event") == "reload_user_data":
@@ -2904,7 +2890,7 @@ class WorkerPool:
         self._publish_readiness()
         return processed
 
-    def _publish_readiness(self, *, force=False):
+    def _publish_readiness(self, *, force: bool = False) -> None:
         readiness = getattr(self, "_readiness", None)
         if readiness is not None:
             try:
@@ -2930,14 +2916,17 @@ class WorkerPool:
 
         def runner():
             async def main():
-                from ..job_system.ledger_runtime import service
+                from ..job_system.ledger_runtime import ServiceHost, service
 
-                redis = RedisManager(config=self.config.settings.redis)
+                redis: RedisManager | None = None
                 service_task = None
                 try:
+                    redis = RedisManager(
+                        config=self.config.settings.redis.to_usapi_redis()
+                    )
                     await redis.connect()
                     service_task = asyncio.create_task(
-                        service(SimpleNamespace(redis=redis))
+                        service(ServiceHost(redis=redis))
                     )
                     started_event.set()
                     while not stop_event.is_set():
@@ -2957,8 +2946,9 @@ class WorkerPool:
                     if service_task is not None:
                         service_task.cancel()
                         await asyncio.gather(service_task, return_exceptions=True)
-                    with contextlib.suppress(Exception):
-                        await redis.disconnect()
+                    if redis is not None:
+                        with contextlib.suppress(Exception):
+                            await redis.disconnect()
 
             asyncio.run(main(), loop_factory=_worker_loop_factory())
 
@@ -2999,7 +2989,7 @@ class WorkerPool:
         self._ledger_service_start_error = None
 
 
-    def _spawn_worker(self, worker_index: int) -> multiprocessing.Process:
+    def _spawn_worker(self, worker_index: int) -> BaseProcess:
         """Spawn a single worker process.
 
         Args:
@@ -3308,7 +3298,7 @@ class WorkerPool:
             Number of workers cleaned up
         """
         cleaned = 0
-        to_remove: list[multiprocessing.Process] = []
+        to_remove: list[BaseProcess] = []
 
         for process in self.processes:
             if not process.is_alive():
@@ -3372,7 +3362,7 @@ class WorkerPool:
         from ..job_system.auth_expansion import iter_worker_submission_tasks
 
         redis_config = self.config.settings.redis
-        redis_manager = RedisManager(config=redis_config)
+        redis_manager = RedisManager(config=redis_config.to_usapi_redis())
         await redis_manager.connect()
         try:
             manager = JobManager(redis_manager)
