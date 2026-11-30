@@ -1539,8 +1539,8 @@ requires-dist = [
 
 [[package]]
 name = "ultima-scraper-core"
-version = "0.1.0"
-source = { git = "https://github.com/UltimaHoarder/UltimaScraperCore.git?branch=main#785d3c61a4e75c576095130039c8c55f7f60ad8a" }
+version = "0.2.0"
+source = { git = "https://github.com/UltimaHoarder/UltimaScraperCore.git?branch=main#54c1dd4e1f8c44a282e7e8d7f272ab71e5017c7e" }
 dependencies = [
     { name = "platformdirs" },
 ]
