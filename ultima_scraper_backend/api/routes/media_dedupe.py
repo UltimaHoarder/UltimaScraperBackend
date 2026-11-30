@@ -5,7 +5,8 @@ and reports what hardlinking would free; nothing changes. A run links the
 chosen media ids' duplicates, or every one, checking each file again first.
 Both run in the background; their progress lives in Redis so every API process
 reports the same scan and run. One scan per site and one run per backend at a
-time. See job_system/media_dedupe.py.
+time. Mounts (or folders) on the ignore list are never read or linked by
+either. See job_system/media_dedupe.py.
 """
 
 from __future__ import annotations
@@ -43,6 +44,11 @@ class ApplyRequest(BaseModel):
     media_ids: list[int] | None = Field(default=None)
 
 
+class IgnoredMounts(BaseModel):
+    # Mount points or folders whose files the scan and runs leave alone.
+    paths: list[str] = Field(default_factory=list)
+
+
 def _redis(backend: BackendInstance) -> Any | None:
     manager = backend.redis
     if manager is None or not getattr(manager, "is_connected", False):
@@ -60,6 +66,19 @@ def _run_key(backend: BackendInstance) -> str:
 
 def _lock_key(backend: BackendInstance) -> str:
     return f"ultimascraper:dedupe:{backend.instance_id}:lock"
+
+
+def _ignored_key(backend: BackendInstance) -> str:
+    return f"ultimascraper:dedupe:{backend.instance_id}:ignored"
+
+
+async def _ignored(backend: BackendInstance) -> tuple[str, ...]:
+    redis = _redis(backend)
+    if redis is None:
+        raw = (_local.get(_ignored_key(backend)) or {}).get("paths")
+        return tuple(raw or ())
+    stored = await redis.get(_ignored_key(backend))
+    return media_dedupe.normalise_ignored(json.loads(stored)) if stored else ()
 
 
 def _control_key(key: str) -> str:
@@ -125,6 +144,7 @@ async def _work(
     groups_factory,
     *,
     apply: bool,
+    ignored: tuple[str, ...] = (),
 ) -> None:
     """Run process_groups in a thread, reporting progress and obeying pause/cancel."""
     command: dict[str, str | None] = {"value": None}
@@ -153,11 +173,17 @@ async def _work(
                     await redis.expire(_lock_key(backend), _LOCK_TTL_SECONDS)
             await asyncio.sleep(_HEARTBEAT_SECONDS)
 
+    mount_points = tuple(mount.path for mount in media_dedupe.list_mounts())
     watcher = asyncio.create_task(watch())
     try:
         report = await asyncio.to_thread(
             lambda: media_dedupe.process_groups(
-                groups_factory(), apply=apply, checkpoint=checkpoint, on_progress=progress
+                groups_factory(),
+                apply=apply,
+                checkpoint=checkpoint,
+                on_progress=progress,
+                ignored=ignored,
+                mount_points=mount_points,
             )
         )
         state["result"] = report.as_dict()
@@ -183,6 +209,7 @@ async def _work(
 async def _scan(backend: BackendInstance, site_name: str) -> None:
     key = _scan_key(backend, site_name)
     previous = await _load(backend, key)
+    ignored = await _ignored(backend)
     state: dict[str, Any] = {
         "site_name": site_name,
         "running": True,
@@ -192,14 +219,18 @@ async def _scan(backend: BackendInstance, site_name: str) -> None:
         # The last finished scan stays listed until this one finishes.
         "result": previous.get("result"),
         "finished_at": previous.get("finished_at"),
+        "ignored_mounts": list(ignored),
     }
     await _store(backend, key, state)
     fetch = media_dedupe.site_batch_fetcher(site_name)
-    await _work(backend, key, state, lambda: media_dedupe.iter_duplicate_groups(fetch), apply=False)
+    await _work(
+        backend, key, state, lambda: media_dedupe.iter_duplicate_groups(fetch), apply=False, ignored=ignored
+    )
 
 
 async def _run(backend: BackendInstance, site_name: str, media_ids: list[int] | None, token: str) -> None:
     key = _run_key(backend)
+    ignored = await _ignored(backend)
     state: dict[str, Any] = {
         "site_name": site_name,
         "running": True,
@@ -207,6 +238,7 @@ async def _run(backend: BackendInstance, site_name: str, media_ids: list[int] | 
         "started_at": time.time(),
         "heartbeat_at": time.time(),
         "media_ids": None if media_ids is None else len(media_ids),
+        "ignored_mounts": list(ignored),
     }
     await _store(backend, key, state)
 
@@ -216,7 +248,7 @@ async def _run(backend: BackendInstance, site_name: str, media_ids: list[int] | 
         return media_dedupe.site_chosen_groups(site_name, media_ids)
 
     try:
-        await _work(backend, key, state, groups, apply=True)
+        await _work(backend, key, state, groups, apply=True, ignored=ignored)
     finally:
         redis = _redis(backend)
         if redis is not None:
@@ -307,3 +339,35 @@ async def command_apply(command: str, backend: BackendInstance = Depends(get_bac
 async def status(backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
     """The current or last link run on this backend."""
     return _report(await _load(backend, _run_key(backend)))
+
+
+@router.get("/mounts")
+async def mounts(backend: BackendInstance = Depends(get_backend_instance)) -> dict[str, Any]:
+    """The filesystems this backend sees, and which mounts or folders are ignored."""
+    ignored = await _ignored(backend)
+    return {
+        "mounts": [
+            {
+                "path": mount.path,
+                "fstype": mount.fstype,
+                "source": mount.source,
+                "ignored": media_dedupe.is_under(mount.path, ignored),
+            }
+            for mount in media_dedupe.list_mounts()
+        ],
+        "ignored": list(ignored),
+    }
+
+
+@router.put("/ignored-mounts")
+async def set_ignored_mounts(
+    request: IgnoredMounts, backend: BackendInstance = Depends(get_backend_instance)
+) -> dict[str, Any]:
+    """Replace the ignore list; it applies to the next scan or run, not one already going."""
+    ignored = media_dedupe.normalise_ignored(request.paths)
+    redis = _redis(backend)
+    if redis is None:
+        _local[_ignored_key(backend)] = {"paths": list(ignored)}
+    else:
+        await redis.set(_ignored_key(backend), json.dumps(list(ignored)))
+    return {"ignored": list(ignored)}

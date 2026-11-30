@@ -13,7 +13,8 @@ For each media id with more than one path:
 * copies on one filesystem that already share an inode are *already linked*;
 * other copies on that filesystem are *linkable* once a full hash of both
   files matches the kept copy, else they *differ* and are left alone;
-* copies on another filesystem can't be hardlinked and are only reported.
+* copies on another filesystem can't be hardlinked and are only reported;
+* a path under an ignored mount (or folder) is *ignored*: never read or linked.
 
 Linking swaps the duplicate for a hardlink to the kept copy atomically (a link
 under a temporary name, then a rename over it), so every path keeps working
@@ -48,7 +49,9 @@ FAILURE_LIMIT = 200
 WORKERS = 4
 TEMP_SUFFIX = ".dedupe-tmp"
 
-FileState = Literal["keep", "linkable", "linked", "already_linked", "other_filesystem", "differs", "missing", "recent"]
+FileState = Literal[
+    "keep", "linkable", "linked", "already_linked", "other_filesystem", "differs", "missing", "recent", "ignored"
+]
 # Where a link can't be made; the copy stays as it is.
 _UNLINKABLE = (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EACCES, errno.EROFS)
 
@@ -142,6 +145,69 @@ class HashCache:
 _hash_cache = HashCache()
 
 
+# Mounts that hold no media: kernel, container and package filesystems.
+_PSEUDO_FILESYSTEMS = frozenset(
+    {
+        "autofs", "binfmt_misc", "bpf", "cgroup", "cgroup2", "configfs", "debugfs", "devpts", "devtmpfs",
+        "efivarfs", "fusectl", "hugetlbfs", "mqueue", "nsfs", "proc", "pstore", "ramfs", "rpc_pipefs",
+        "securityfs", "squashfs", "sysfs", "tmpfs", "tracefs",
+    }
+)
+_SYSTEM_PREFIXES = ("/proc", "/sys", "/dev", "/run", "/boot", "/var/lib/snapd", "/snap")
+
+
+@dataclass(frozen=True)
+class Mount:
+    path: str
+    fstype: str
+    source: str
+
+
+def _unescape_mount(value: str) -> str:
+    """mountinfo writes spaces, tabs and backslashes in paths as octal escapes."""
+    return value.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+
+
+def list_mounts(mountinfo: str = "/proc/self/mountinfo") -> list[Mount]:
+    """The filesystems this backend sees that could hold media, by mount point."""
+    try:
+        lines = Path(mountinfo).read_text().splitlines()
+    except OSError:
+        return []
+    mounts: dict[str, Mount] = {}
+    for line in lines:
+        before, sep, after = line.partition(" - ")
+        fields, tail = before.split(), after.split()
+        if not sep or len(fields) < 5 or len(tail) < 2:
+            continue
+        path, fstype = _unescape_mount(fields[4]), tail[0]
+        if fstype in _PSEUDO_FILESYSTEMS or any(path == p or path.startswith(p + "/") for p in _SYSTEM_PREFIXES):
+            continue
+        # A later mount over the same point hides the earlier one.
+        mounts[path] = Mount(path, fstype, _unescape_mount(tail[1]))
+    return sorted(mounts.values(), key=lambda mount: mount.path)
+
+
+def normalise_ignored(paths: Iterable[str]) -> tuple[str, ...]:
+    """Absolute, tidy and unique; a relative or root path would ignore everything or nothing."""
+    tidy = {os.path.normpath(path.strip()) for path in paths if path and path.strip()}
+    return tuple(sorted(path for path in tidy if os.path.isabs(path) and path != "/"))
+
+
+def is_under(path: str, roots: Iterable[str]) -> bool:
+    return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
+
+
+def mount_of(path: str, mount_points: Iterable[str]) -> str | None:
+    """The deepest mount point holding *path*."""
+    best: str | None = None
+    for point in mount_points:
+        if is_under(path, (point,)) or point == "/":
+            if best is None or len(point) > len(best):
+                best = point
+    return best
+
+
 def _keeper_order(item: Observed) -> tuple[int, int, str]:
     """Most links first (it is already shared), then the oldest, then by path."""
     return (-item.nlink, item.mtime_ns, item.path)
@@ -154,14 +220,19 @@ def plan_group(
     now: float | None = None,
     hashes: HashCache | None = None,
     stat: Callable[[str], Observed | None] = observe,
+    ignored: tuple[str, ...] = (),
 ) -> tuple[GroupResult, list[tuple[Observed, Observed]]]:
     """Classify one media id's copies; returns the result and the verified
-    (kept copy, duplicate) pairs that can be linked."""
+    (kept copy, duplicate) pairs that can be linked. Paths under *ignored* are
+    listed but never touched."""
     now = time.time() if now is None else now
     hashes = hashes or _hash_cache
     result = GroupResult(media_id)
     present: list[Observed] = []
     for path in dict.fromkeys(paths):
+        if ignored and is_under(path, ignored):
+            result.files.append(GroupFile(path, "ignored"))
+            continue
         item = stat(path)
         if item is None:
             result.files.append(GroupFile(path, "missing"))
@@ -250,6 +321,9 @@ class DedupeReport:
     freed_bytes: int = 0
     failed: list[dict[str, str]] = field(default_factory=list)
     failed_count: int = 0
+    # Per mount point: copies seen there and the space hardlinking frees there.
+    mounts: dict[str, dict[str, int]] = field(default_factory=dict)
+    mount_points: tuple[str, ...] = field(default=(), repr=False)
     _top: list[tuple[int, int, dict]] = field(default_factory=list, repr=False)
 
     def add(self, group: GroupResult, top_limit: int = TOP_GROUPS) -> None:
@@ -257,6 +331,13 @@ class DedupeReport:
         for item in group.files:
             self.files[item.state] = self.files.get(item.state, 0) + 1
             self.bytes[item.state] = self.bytes.get(item.state, 0) + item.size
+            if item.state != "missing" and self.mount_points:
+                point = mount_of(item.path, self.mount_points)
+                if point is not None:
+                    entry = self.mounts.setdefault(point, {"files": 0, "reclaimable_bytes": 0})
+                    entry["files"] += 1
+                    if item.state in ("linkable", "linked"):
+                        entry["reclaimable_bytes"] += item.size
         reclaimable = group.bytes_in("linkable", "linked")
         if reclaimable or group.count("other_filesystem", "differs"):
             self.groups_with_duplicates += 1
@@ -283,6 +364,7 @@ class DedupeReport:
             "freed_bytes": self.freed_bytes,
             "failed": list(self.failed),
             "failed_count": self.failed_count,
+            "mounts": {point: dict(entry) for point, entry in self.mounts.items()},
             "top_groups": [entry[2] for entry in sorted(self._top, key=lambda e: e[:2], reverse=True)],
         }
 
@@ -307,19 +389,22 @@ def process_groups(
     workers: int = WORKERS,
     hashes: HashCache | None = None,
     now: float | None = None,
+    ignored: tuple[str, ...] = (),
+    mount_points: tuple[str, ...] = (),
 ) -> DedupeReport:
     """Classify each media id's copies and, when *apply*, link the duplicates.
 
     Groups are checked *workers* at a time (the work is reading files);
-    *checkpoint* runs between groups and raises ScanCancelled to stop.
+    *checkpoint* runs between groups and raises ScanCancelled to stop. Paths
+    under *ignored* are never read or linked.
     """
     hashes = hashes or _hash_cache
-    report = DedupeReport()
+    report = DedupeReport(mount_points=mount_points)
     start_read = hashes.bytes_read
     lock = threading.Lock()
 
     def handle(media_id: int, paths: list[str]) -> None:
-        group, pairs = plan_group(media_id, paths, now=now, hashes=hashes)
+        group, pairs = plan_group(media_id, paths, now=now, hashes=hashes, ignored=ignored)
         failures: list[tuple[str, str]] = []
         linked = freed = 0
         if apply:
