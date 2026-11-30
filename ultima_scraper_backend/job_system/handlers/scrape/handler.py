@@ -17,14 +17,14 @@ import logging
 import os
 import time
 from contextlib import aclosing, nullcontext
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
+from enum import Enum
 from typing import Any, cast
 
 from ultima_scraper_api import ContentType
 
 from ....database.write_executor import serialize_user_write_payload
 from ....database.write_queue import DatabaseWriteOperation, stable_command_id
-
 from ...events import OperationProgressEvent, publish_event
 from ...guest_sessions import (
     _get_auth_proxy_url,
@@ -51,16 +51,16 @@ DEFAULT_MPS_GUEST_LOOKUP_TIMEOUT_SECONDS = 3.5
 # no extra route hop.
 GUEST_SESSION_ATTEMPTS_PER_ROUTE = 2
 MPS_GUEST_ROUTE_MAX_ATTEMPTS = int(
-    os.environ.get("ULTIMA_MPS_GUEST_ROUTE_MAX_ATTEMPTS", 3)
+    os.environ.get("ULTIMA_MPS_GUEST_ROUTE_MAX_ATTEMPTS", "3")
 )
 MPS_GUEST_ROUTE_RETRY_DELAY_SECONDS = float(
-    os.environ.get("ULTIMA_MPS_GUEST_ROUTE_RETRY_DELAY_SECONDS", 0.25)
+    os.environ.get("ULTIMA_MPS_GUEST_ROUTE_RETRY_DELAY_SECONDS", "0.25")
 )
 # Start one bounded alternate-route hedge after typical sub-second lookups have
 # had time to finish. Set the environment value to zero to preserve serial lookup.
 MPS_GUEST_LOOKUP_HEDGE_DELAY_SECONDS = max(
     0.0,
-    float(os.environ.get("ULTIMA_MPS_GUEST_LOOKUP_HEDGE_DELAY_SECONDS", 1.5)),
+    float(os.environ.get("ULTIMA_MPS_GUEST_LOOKUP_HEDGE_DELAY_SECONDS", "1.5")),
 )
 # Routes that repeatedly time out yield to healthier same-country reserves
 # before lookup, or remain available as the final fallback without reserves.
@@ -321,8 +321,8 @@ def _build_guest_proxy_routes(
 
 
 def _content_type_name(content_type: object | None) -> str:
-    if hasattr(content_type, "value"):
-        return str(getattr(content_type, "value"))
+    if isinstance(content_type, Enum):
+        return str(content_type.value)
     if content_type is None:
         return "paid_content"
     return str(content_type)
@@ -387,6 +387,7 @@ def _user_matches_identifier(
         except TypeError:
             aliases = get_usernames()
         except Exception:
+            logger.debug("Ignoring a failure in _user_matches_identifier", exc_info=True)
             aliases = []
         if isinstance(aliases, list):
             for alias in cast(list[object], aliases):
@@ -472,6 +473,7 @@ async def _resolve_user_from_chats(
                     user_id,
                     query,
                     exc,
+                    exc_info=True,
                 )
         return None
 
@@ -494,6 +496,7 @@ async def _resolve_user_from_chats(
                 worker_id,
                 normalized_username,
                 exc,
+                exc_info=True,
             )
         else:
             if isinstance(chats, list):
@@ -522,6 +525,7 @@ async def _resolve_user_from_chats(
                 user_id,
                 normalized_username,
                 exc,
+                exc_info=True,
             )
         else:
             if isinstance(chats, list):
@@ -563,6 +567,7 @@ async def _resolve_scrape_user(
                 worker_id,
                 resolved_user_id,
                 exc,
+                exc_info=True,
             )
         else:
             if _user_matches_identifier(
@@ -675,6 +680,7 @@ async def _fetch_profile_socials(
                 _proxy_log_label(current_proxy),
                 user_id,
                 exc,
+                exc_info=True,
             )
             failed_route_urls.add(normalized_current)
     else:
@@ -715,6 +721,7 @@ async def _fetch_profile_socials(
                 _proxy_log_label(fallback_proxy_url),
                 user_id,
                 exc,
+                exc_info=True,
             )
             failed_route_urls.add(normalized_fallback)
 
@@ -803,7 +810,7 @@ async def _mark_user_invalid(
         raise RuntimeError("Cannot persist an invalid user without a site")
     if context.database_writes is None:
         raise RuntimeError("Database writer is unavailable")
-    checked_at = datetime.now(timezone.utc).isoformat()
+    checked_at = datetime.now(UTC).isoformat()
     release_fetch_capacity = context.context.get("release_fetch_capacity")
     if callable(release_fetch_capacity):
         release_fetch_capacity()
@@ -884,7 +891,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
             logger.error(f"[scrape_handler] {error_msg}")
             return TaskResult(success=False, message=error_msg, errors=[error_msg])
 
-        max_items = getattr(payload, "max_items")  # type: ignore[no-any-return]
+        max_items = payload.max_items  # type: ignore[no-any-return]
         uses_guest_auth = (
             isinstance(payload, ScrapeTaskPayload) and payload.use_guest_auth
         )
@@ -1008,7 +1015,8 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                 except Exception as auth_resolve_exc:
                     logger.warning(
                         f"[{worker_id}] [scrape_handler] Failed auth_id normalization "
-                        f"for {auth_id}: {auth_resolve_exc}"
+                        f"for {auth_id}: {auth_resolve_exc}",
+                        exc_info=True,
                     )
 
             # Canonical auth_id on tasks should be users.id for DB writes/reads.
@@ -1181,7 +1189,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                     items_saved,
                     scrape_errors,
                     media_urls,
-                    download_targets,
+                    _download_targets,
                 ) = await scrape_paid_content_feed(
                     authed,
                     max_items=max_items,
@@ -2365,7 +2373,8 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                             profile_user = refreshed_user
                     except Exception as refresh_exc:
                         logger.debug(
-                            f"[{worker_id}] [scrape_handler] Failed to refresh profile user {user_id}: {refresh_exc}"
+                            f"[{worker_id}] [scrape_handler] Failed to refresh profile user {user_id}: {refresh_exc}",
+                            exc_info=True,
                         )
                     finally:
                         record_handler_timing = context.context.get("record_handler_timing")
@@ -2511,10 +2520,10 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
         if caused_by_database_outage(exc):
             raise  # A failed result would never be retried.
         worker_id = context.worker_id or "unknown"
-        logger.exception(f"[{worker_id}] [scrape_handler] Scrape task failed: {exc}")
+        logger.exception(f"[{worker_id}] [scrape_handler] Scrape task failed")
         return TaskResult(
             success=False,
-            message=f"Scrape failed: {str(exc)}",
+            message=f"Scrape failed: {exc!s}",
             errors=[str(exc)],
         )
     finally:

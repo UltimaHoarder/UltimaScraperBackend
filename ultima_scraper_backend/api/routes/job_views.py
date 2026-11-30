@@ -2,18 +2,29 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-from datetime import datetime, timedelta, timezone
-from fastapi import HTTPException
 import json
+import logging
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Any, cast
+
+from fastapi import HTTPException
+
 from ...config import UltimaScraperCollectionConfig
 from ...job_system import Job, JobStatus, Task, TaskState
-from .job_schemas import JobErrorStats, JobResponse, TaskDetail, TaskPageResponse, TaskStats
+from .job_schemas import (
+    JobErrorStats,
+    JobResponse,
+    TaskDetail,
+    TaskPageResponse,
+    TaskStats,
+)
 
 if TYPE_CHECKING:
     from ultima_scraper_db_archive.global_db import CentralTaskModel
+
+logger = logging.getLogger(__name__)
 
 
 GHOST_JOB_GRACE_PERIOD = timedelta(seconds=30)
@@ -106,8 +117,8 @@ def _coerce_datetime(value: object) -> datetime | None:
         return None
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
     if isinstance(value, bytes):
         value = value.decode()
     if isinstance(value, str):
@@ -121,8 +132,8 @@ def _coerce_datetime(value: object) -> datetime | None:
         except ValueError:
             return None
         if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
     isoformat = getattr(value, "isoformat", None)
     if callable(isoformat):
         return _coerce_datetime(isoformat())
@@ -156,7 +167,7 @@ def _is_stale_incomplete_active_job(
     if last_activity_dt is not None:
         created_at_dt = max(created_at_dt, last_activity_dt)
 
-    return datetime.now(timezone.utc) - created_at_dt >= GHOST_JOB_GRACE_PERIOD
+    return datetime.now(UTC) - created_at_dt >= GHOST_JOB_GRACE_PERIOD
 
 
 def _build_task_stats_model(raw_stats: Mapping[str, object] | None) -> TaskStats:
@@ -258,7 +269,7 @@ def _job_to_response(job: Job) -> JobResponse:
 
 
 def _central_task_row_to_detail(
-    row: "CentralTaskModel",
+    row: CentralTaskModel,
     definition_json: str | None = None,
 ) -> TaskDetail:
     items_total = row.items_total
@@ -279,6 +290,7 @@ def _central_task_row_to_detail(
         try:
             raw_result_json = getattr(row, "result_json", None)
         except Exception:
+            logger.debug("Ignoring a failure in _central_task_row_to_detail", exc_info=True)
             raw_result_json = None
 
     if isinstance(raw_result_json, str) and raw_result_json:
@@ -299,6 +311,7 @@ def _central_task_row_to_detail(
         try:
             archived_message = getattr(row, "message", None)
         except Exception:
+            logger.debug("Ignoring a failure in _central_task_row_to_detail", exc_info=True)
             archived_message = None
 
     if isinstance(archived_message, str) and archived_message:
@@ -318,6 +331,7 @@ def _central_task_row_to_detail(
             try:
                 raw_definition_json = getattr(row, "definition_json", None)
             except Exception:
+                logger.debug("Ignoring a failure in _central_task_row_to_detail", exc_info=True)
                 raw_definition_json = None
 
     if isinstance(raw_definition_json, str) and raw_definition_json:
@@ -394,6 +408,7 @@ def _central_task_row_to_detail(
         try:
             archived_worker_id = getattr(row, "worker_id", None)
         except Exception:
+            logger.debug("Ignoring a failure in _central_task_row_to_detail", exc_info=True)
             archived_worker_id = None
 
     return TaskDetail(
@@ -537,11 +552,7 @@ def _task_detail_matches_filters(
         and _normalize_task_type_filter(task.task_type) != normalized_task_type
     ):
         return False
-    if error_only and not (
-        task.error or task.status in {TaskState.FAILED.value, TaskState.CANCELLED.value}
-    ):
-        return False
-    return True
+    return not (error_only and not (task.error or task.status in {TaskState.FAILED.value, TaskState.CANCELLED.value}))
 
 
 def _build_task_page_response(
@@ -597,7 +608,7 @@ def _event_task_sort_key(item: tuple[str, Mapping[str, Any]]) -> tuple[datetime,
         or _coerce_datetime(task_state.get("claimed_at"))
         or _coerce_datetime(task_state.get("started_at"))
         or _coerce_datetime(task_state.get("completed_at"))
-        or datetime.max.replace(tzinfo=timezone.utc)
+        or datetime.max.replace(tzinfo=UTC)
     )
     return sort_at, task_id
 

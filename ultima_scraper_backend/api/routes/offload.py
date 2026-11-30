@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +111,31 @@ async def upload_state(
     return {"received": state.received, "exists": state.exists, "size": state.size}
 
 
+async def _receive(
+    request: Request, target: Path, offset: int, content_length: int | None
+) -> int:
+    """Write the request body into ``target``'s upload from ``offset``; the new total.
+
+    Opening, writing and closing run off the event loop: the drives may be
+    network mounts.
+    """
+    try:
+        part = await asyncio.to_thread(store.open_part, target, offset, content_length)
+    except store.OffloadRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    stack = ExitStack()
+    handle = await asyncio.to_thread(stack.enter_context, part)
+    received = offset
+    try:
+        async for chunk in request.stream():
+            if chunk:
+                await asyncio.to_thread(handle.write, chunk)
+                received += len(chunk)
+    finally:
+        await asyncio.to_thread(stack.close)
+    return received
+
+
 @router.put("/files")
 async def upload(
     request: Request,
@@ -121,19 +147,7 @@ async def upload(
 ) -> dict[str, Any]:
     """Write the request body into the file's upload from ``offset`` on."""
     target = await _target(root, path)
-    try:
-        handle = await asyncio.to_thread(store.open_part, target, offset, content_length)
-    except store.OffloadRejected as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    received = offset
-    try:
-        async for chunk in request.stream():
-            if chunk:
-                await asyncio.to_thread(handle.write, chunk)
-                received += len(chunk)
-    finally:
-        await asyncio.to_thread(handle.close)
-    return {"received": received}
+    return {"received": await _receive(request, target, offset, content_length)}
 
 
 class CommitRequest(BaseModel):
@@ -197,19 +211,7 @@ async def upload_stream(
     caller: str = Depends(require_peer),
 ) -> dict[str, Any]:
     target = await _stream(key, name, total)
-    try:
-        handle = await asyncio.to_thread(store.open_part, target, offset, content_length)
-    except store.OffloadRejected as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    received = offset
-    try:
-        async for chunk in request.stream():
-            if chunk:
-                await asyncio.to_thread(handle.write, chunk)
-                received += len(chunk)
-    finally:
-        await asyncio.to_thread(handle.close)
-    return {"received": received}
+    return {"received": await _receive(request, target, offset, content_length)}
 
 
 class StreamCommitRequest(BaseModel):

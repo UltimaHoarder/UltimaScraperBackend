@@ -7,7 +7,8 @@ import json
 import logging
 import time
 from collections import Counter
-from typing import AsyncGenerator, Literal, TypedDict
+from collections.abc import AsyncGenerator
+from typing import Annotated, Literal, TypedDict
 from urllib.parse import urlparse
 
 import aiohttp
@@ -15,8 +16,8 @@ from aiohttp_socks import ProxyConnector
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from ultima_scraper_api.config import ProxyGroupSettings
 from sqlmodel import select
+from ultima_scraper_api.config import ProxyGroupSettings
 from ultima_scraper_db_archive import UserAuthModel
 
 from ...config import DownloadSettings, Network, Proxy, UltimaScraperCollectionConfig
@@ -35,9 +36,9 @@ from ...helpers.proxy_url import resolve_proxy_target
 from ...manager import BackendManager
 from ...security import validate_outbound_url
 from ...services.plugin_proxies import guard_proxy_assignment
+from ...sites import ENABLED_SITE_KEYS
 from ..dependencies import get_backend_manager, get_config
 from ._auth_event_utils import publish_auth_updated
-from ...sites import ENABLED_SITE_KEYS
 
 _logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ def _mask_proxy_url(raw_proxy_url: object) -> str | None:
     try:
         parsed = urlparse(normalized)
     except Exception:
+        _logger.debug("Ignoring a failure in _mask_proxy_url", exc_info=True)
         return None
     if not parsed.scheme or not parsed.hostname:
         return None
@@ -147,8 +149,8 @@ async def _fetch_onlyfans_cdn_urls(backend_manager: BackendManager) -> list[str]
         else:
             _logger.warning("[CDN Fetch] No video URLs found in login posts")
         return video_urls
-    except Exception as exc:
-        _logger.error("[CDN Fetch] Error fetching CDN URLs: %s", exc)
+    except Exception:
+        _logger.exception("[CDN Fetch] Error fetching CDN URLs")
         return []
 
 
@@ -659,12 +661,13 @@ async def _run_stress_requests(
                                         ips_seen.append(response_data["ip"])
                                 except Exception:
                                     # Fallback to plain text (checkip.amazonaws.com)
+                                    _logger.debug("Ignoring a failure in _run_stress_requests._single_request", exc_info=True)
                                     try:
                                         ip = data.decode().strip()
                                         if ip and "." in ip:  # Basic IP validation
                                             ips_seen.append(ip)
                                     except Exception:
-                                        pass
+                                        _logger.debug("Ignoring a failure in _run_stress_requests._single_request", exc_info=True)
                     else:
                         await response.release()
 
@@ -674,6 +677,7 @@ async def _run_stress_requests(
                     if track_ttfb:
                         ttfb_list.append(ttfb)
             except Exception as exc:
+                _logger.debug("Ignoring a failure in _run_stress_requests._single_request", exc_info=True)
                 async with lock:
                     status_counts[f"error:{type(exc).__name__}"] += 1
                 latency_ms = (time.perf_counter() - start) * 1000
@@ -681,6 +685,7 @@ async def _run_stress_requests(
                     latencies.append(latency_ms)
         except Exception as exc:
             # Connection acquisition failed
+            _logger.debug("Ignoring a failure in _run_stress_requests._single_request", exc_info=True)
             async with lock:
                 status_counts[f"error:{type(exc).__name__}"] += 1
             latency_ms = (time.perf_counter() - start) * 1000
@@ -733,14 +738,15 @@ async def _warmup_proxy(
                             proxy_ip = response_data["ip"]
                     except Exception:
                         # Fallback to plain text (checkip.amazonaws.com)
+                        _logger.debug("Ignoring a failure in _warmup_proxy", exc_info=True)
                         try:
                             ip = data.decode().strip()
                             if ip and "." in ip:  # Basic IP validation
                                 proxy_ip = ip
                         except Exception:
-                            pass
+                            _logger.debug("Ignoring a failure in _warmup_proxy", exc_info=True)
         except Exception:
-            pass
+            _logger.debug("Ignoring a failure in _warmup_proxy", exc_info=True)
 
     avg_latency = sum(latencies) / len(latencies) if latencies else 0.0
     return proxy_ip, avg_latency
@@ -748,7 +754,7 @@ async def _warmup_proxy(
 
 @router.get("/", response_model=list[ProxyResponse])
 def list_proxies(
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> list[ProxyResponse]:
     """List all proxies from config with their assignments and cached geolocation."""
     proxies: list[ProxyResponse] = []
@@ -786,7 +792,7 @@ def list_proxies(
                             if active:
                                 active_auths_by_proxy[proxy_id] += 1
             except Exception as e:
-                _logger.warning(f"Error querying auths for site {site_name}: {e}")
+                _logger.warning(f"Error querying auths for site {site_name}: {e}", exc_info=True)
 
         for proxy in config.settings.network.proxies:
             assigned_auths = auths_by_proxy.get(proxy.url, [])
@@ -823,7 +829,7 @@ async def list_proxy_geolocations() -> list[GeolocationData]:
 @router.post("/{proxy_url:path}/geolocation")
 async def fetch_proxy_geolocation(
     proxy_url: str,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> GeolocationData:
     """Resolve the proxy's public IP and fetch its geolocation.
 
@@ -840,10 +846,12 @@ async def fetch_proxy_geolocation(
 
     try:
         if proxy_url == "direct":
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url) as response:
-                    data = await response.json()
-                    public_ip: str = data.get("ip", "")
+            async with (
+                aiohttp.ClientSession(timeout=timeout) as session,
+                session.get(url) as response,
+            ):
+                data = await response.json()
+                public_ip: str = data.get("ip", "")
         else:
             resolved_proxy_url = _build_proxy_url(proxy)  # type: ignore[arg-type]
             scheme = _get_proxy_scheme(resolved_proxy_url)
@@ -852,15 +860,16 @@ async def fetch_proxy_geolocation(
                 connector = ProxyConnector.from_url(resolved_proxy_url, limit=4)
                 async with aiohttp.ClientSession(
                     connector=connector, timeout=timeout
-                ) as session:
-                    async with session.get(url) as response:
-                        data = await response.json()
-                        public_ip = data.get("ip", "")
+                ) as session, session.get(url) as response:
+                    data = await response.json()
+                    public_ip = data.get("ip", "")
             else:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    async with session.get(url, proxy=resolved_proxy_url) as response:
-                        data = await response.json()
-                        public_ip = data.get("ip", "")
+                async with (
+                    aiohttp.ClientSession(timeout=timeout) as session,
+                    session.get(url, proxy=resolved_proxy_url) as response,
+                ):
+                    data = await response.json()
+                    public_ip = data.get("ip", "")
 
         if not public_ip:
             raise HTTPException(status_code=502, detail="Could not determine proxy IP")
@@ -883,8 +892,8 @@ async def fetch_proxy_geolocation(
 @router.post("/assign", dependencies=[Depends(guard_proxy_assignment)])
 async def assign_proxy_to_auth(
     request: ProxyAssignmentRequest,
-    backend_manager: BackendManager = Depends(get_backend_manager),
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> dict[str, str]:
     """Assign or remove proxy from an auth account."""
     if request.proxy_url is not None:
@@ -963,7 +972,7 @@ def get_proxy_auths(proxy_url: str) -> list[ProxyAuthRecord]:
                     )
 
         except Exception as e:
-            _logger.warning(f"Error querying auths for proxy {proxy_url}: {e}")
+            _logger.warning(f"Error querying auths for proxy {proxy_url}: {e}", exc_info=True)
 
     return auths
 
@@ -978,7 +987,7 @@ class MediaPoolResponse(BaseModel):
 
 @router.get("/media-pool")
 async def get_media_pool(
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> MediaPoolResponse:
     """Fetch OnlyFans CDN video URLs for performance analysis (via guest login)."""
     try:
@@ -996,7 +1005,7 @@ async def get_media_pool(
                 message="No video URLs found in public posts",
             )
     except Exception as exc:
-        _logger.error(f"Error fetching media pool: {exc}")
+        _logger.exception("Error fetching media pool")
         return MediaPoolResponse(
             success=False,
             urls=[],
@@ -1023,19 +1032,20 @@ async def _check_proxy_tcp(
     start = time.perf_counter()
     try:
         conn = asyncio.open_connection(host, port)
-        reader, writer = await asyncio.wait_for(conn, timeout=timeout_seconds)
+        _reader, writer = await asyncio.wait_for(conn, timeout=timeout_seconds)
         latency_ms = int((time.perf_counter() - start) * 1000)
         writer.close()
         try:
             await writer.wait_closed()
         except Exception:
-            pass
+            _logger.debug("Ignoring a failure in _check_proxy_tcp", exc_info=True)
         return True, "TCP connection succeeded", latency_ms
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return False, "Connection timed out", None
     except OSError as exc:
         return False, str(exc) or "Connection failed", None
     except Exception as exc:
+        _logger.debug("Ignoring a failure in _check_proxy_tcp", exc_info=True)
         return False, str(exc) or "Connection failed", None
 
 
@@ -1080,8 +1090,8 @@ async def bulk_test_proxies(request: ProxyBulkTestRequest) -> ProxyBulkTestRespo
 async def analyze_proxy(
     proxy_url: str,
     request: ProxyAnalyzerRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> ProxyAnalyzerResponse:
     _validate_proxy_analyzer_request(
         request,
@@ -1281,7 +1291,8 @@ async def analyze_proxy(
                         )
                     except Exception as exc:
                         _logger.warning(
-                            f"[Performance Analysis] Failed to fetch geolocation for {proxy_ip_for_level}: {exc}"
+                            f"[Performance Analysis] Failed to fetch geolocation for {proxy_ip_for_level}: {exc}",
+                            exc_info=True,
                         )
 
                 result = ProxyAnalyzerResult(
@@ -1371,8 +1382,8 @@ async def analyze_proxy(
 async def analyze_proxy_stream(
     proxy_url: str,
     request: ProxyAnalyzerRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> StreamingResponse:
     """Stream performance analysis results as Server-Sent Events (SSE).
 
@@ -1407,7 +1418,7 @@ async def analyze_proxy_stream(
         if proxy is None:
             raise HTTPException(status_code=404, detail="Proxy not found")
 
-    async def generate_results() -> AsyncGenerator[str, None]:
+    async def generate_results() -> AsyncGenerator[str]:
         current_proxy = proxy
         if is_direct:
             resolved_proxy_url: str | None = None
@@ -1480,6 +1491,7 @@ async def analyze_proxy_stream(
 
                 async def test_single_connection_level(
                     conn_level: int,
+                    concurrency: int = concurrency,
                 ) -> tuple[float, ProxyAnalyzerResult | None]:
                     """Test a single connection level and return efficiency score."""
                     if is_direct:
@@ -1598,7 +1610,8 @@ async def analyze_proxy_stream(
                                 )
                             except Exception as exc:
                                 _logger.warning(
-                                    f"[Performance Analysis Stream] Geolocation failed for {p_ip}: {exc}"
+                                    f"[Performance Analysis Stream] Geolocation failed for {p_ip}: {exc}",
+                                    exc_info=True,
                                 )
 
                         res = ProxyAnalyzerResult(
@@ -1888,7 +1901,8 @@ async def analyze_proxy_stream(
                             )
                         except Exception as exc:
                             _logger.warning(
-                                f"[Performance Analysis Stream] Geolocation failed for {proxy_ip_for_level}: {exc}"
+                                f"[Performance Analysis Stream] Geolocation failed for {proxy_ip_for_level}: {exc}",
+                                exc_info=True,
                             )
 
                     result = ProxyAnalyzerResult(
@@ -2059,7 +2073,7 @@ def parse_proxy_line(
 @router.post("/", response_model=ProxyResponse)
 async def add_proxy(
     proxy_data: ProxyCreateRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> ProxyResponse:
     """Add a new proxy to configuration."""
     try:
@@ -2067,6 +2081,7 @@ async def add_proxy(
             proxy_data.url, default_group=proxy_data.group
         )
     except Exception:
+        _logger.debug("Ignoring a failure in add_proxy", exc_info=True)
         clean_url = proxy_data.url
         user = proxy_data.username
         pwd = proxy_data.password
@@ -2112,7 +2127,7 @@ async def add_proxy(
 @router.post("/bulk", response_model=ProxyBulkCreateResponse)
 async def bulk_add_proxies(
     request: ProxyBulkCreateRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> ProxyBulkCreateResponse:
     """Bulk import proxies from parsed items or raw text lines."""
     items_to_process: list[ProxyBulkCreateItem] = list(request.proxies)
@@ -2137,7 +2152,7 @@ async def bulk_add_proxies(
                     )
                 )
             except Exception as exc:
-                _logger.warning(f"[Bulk Proxy] Failed to parse line '{line}': {exc}")
+                _logger.warning(f"[Bulk Proxy] Failed to parse line '{line}': {exc}", exc_info=True)
 
     if not config.settings.network.proxies:
         config.settings.network.proxies = []
@@ -2156,6 +2171,7 @@ async def bulk_add_proxies(
                     item.url, default_group=item.group or request.default_group
                 )
             except Exception:
+                _logger.debug("Ignoring a failure in bulk_add_proxies", exc_info=True)
                 clean_url = item.url
                 user = item.username
                 pwd = item.password
@@ -2213,6 +2229,7 @@ async def bulk_add_proxies(
                     )
                 )
         except Exception as exc:
+            _logger.debug("Ignoring a failure in bulk_add_proxies", exc_info=True)
             errors.append(f"Error processing {item.url}: {exc}")
 
     _persist_proxy_config(config)
@@ -2229,7 +2246,7 @@ async def bulk_add_proxies(
 @router.put("/bulk", response_model=ProxyBulkSyncResponse)
 async def bulk_sync_proxies(
     request: ProxyBulkSyncRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> ProxyBulkSyncResponse:
     """Bulk edit proxies list:
     - Keep existing proxies that are present in the new list (do not replace them).
@@ -2258,7 +2275,7 @@ async def bulk_sync_proxies(
                     )
                 )
             except Exception as exc:
-                _logger.warning(f"[Bulk Proxy Sync] Failed to parse line '{line}': {exc}")
+                _logger.warning(f"[Bulk Proxy Sync] Failed to parse line '{line}': {exc}", exc_info=True)
 
     if not config.settings.network.proxies:
         config.settings.network.proxies = []
@@ -2276,6 +2293,7 @@ async def bulk_sync_proxies(
                     item.url, default_group=item.group or request.default_group
                 )
             except Exception:
+                _logger.debug("Ignoring a failure in bulk_sync_proxies", exc_info=True)
                 clean_url = item.url
                 user = item.username
                 pwd = item.password
@@ -2299,6 +2317,7 @@ async def bulk_sync_proxies(
                 )
             )
         except Exception as exc:
+            _logger.debug("Ignoring a failure in bulk_sync_proxies", exc_info=True)
             errors.append(f"Error processing {item.url}: {exc}")
 
     target_group: str | None = None
@@ -2324,9 +2343,12 @@ async def bulk_sync_proxies(
 
     for p in config.settings.network.proxies:
         if p.url in target_clean_urls:
-            if target_group and target_group not in ("__all__", "__ungrouped__"):
-                if getattr(p, "group", None) != target_group:
-                    p.group = target_group
+            if (
+                target_group
+                and target_group not in ("__all__", "__ungrouped__")
+                and getattr(p, "group", None) != target_group
+            ):
+                p.group = target_group
             kept_proxies.append(p)
         elif not is_proxy_in_scope(p):
             untouched_proxies.append(p)
@@ -2406,7 +2428,7 @@ async def bulk_sync_proxies(
 @router.put("/bulk-group", response_model=ProxyBulkGroupResponse)
 async def bulk_assign_group(
     request: ProxyBulkGroupRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> ProxyBulkGroupResponse:
     """Assign multiple proxies to a specified group."""
     if not config.settings.network.proxies:
@@ -2433,7 +2455,7 @@ async def bulk_assign_group(
 async def update_group_settings(
     group_name: str,
     update_data: GroupSettingsUpdateRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> GroupSettingsUpdateResponse:
     """Update settings (connections, concurrency, enabled) for all proxies in a group."""
     if not config.settings.network.proxies:
@@ -2481,7 +2503,7 @@ async def update_group_settings(
 @router.get("/groups/{group_name}/settings", response_model=GroupSettingsResponse)
 async def get_group_settings(
     group_name: str,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> GroupSettingsResponse:
     """Return a proxy group's own settings (values its proxies inherit)."""
     group_settings = (getattr(config.settings.network, "proxy_groups", None) or {}).get(group_name)
@@ -2494,7 +2516,7 @@ async def get_group_settings(
 @router.put("/bulk-state", response_model=BulkProxyStateResponse)
 async def bulk_update_proxy_state(
     request: BulkProxyStateRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> BulkProxyStateResponse:
     """Bulk enable or disable multiple proxies by URL."""
     if not config.settings.network.proxies:
@@ -2519,7 +2541,7 @@ async def bulk_update_proxy_state(
 @router.put("/bulk-edit", response_model=BulkProxyEditResponse)
 async def bulk_edit_proxies(
     request: BulkProxyEditRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> BulkProxyEditResponse:
     """Bulk edit max_connections and/or max_concurrency across multiple proxies by URL."""
     if not config.settings.network.proxies:
@@ -2571,7 +2593,7 @@ async def bulk_edit_proxies(
 @router.delete("/bulk-delete", response_model=BulkProxyDeleteResponse)
 async def bulk_delete_proxies(
     request: BulkProxyDeleteRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> BulkProxyDeleteResponse:
     """Bulk delete multiple proxies by URL."""
     if not config.settings.network.proxies:
@@ -2595,7 +2617,7 @@ async def bulk_delete_proxies(
 @router.delete("/{proxy_url:path}")
 async def remove_proxy(
     proxy_url: str,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ):
     """Remove a proxy from configuration."""
     if not config.settings.network.proxies:
@@ -2651,7 +2673,7 @@ class NetworkUpdateRequest(BaseModel):
 @router.put("/network")
 async def update_network_settings(
     update_data: NetworkUpdateRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ):
     """Update network (direct connection) settings."""
     if update_data.max_connections is not None:
@@ -2678,7 +2700,7 @@ async def update_network_settings(
 async def update_proxy(
     proxy_url: str,
     update_data: ProxyUpdateRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ):
     """Update proxy settings."""
     if not config.settings.network.proxies:

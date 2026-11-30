@@ -24,11 +24,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Optional, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import uuid4
 
 import psutil
@@ -47,7 +47,6 @@ from ultima_scraper_core.typings.guards import has_find_auth
 
 from ultima_scraper_backend.ultima_control.redis_service import RedisService
 
-# Import config type
 from ..config import UltimaScraperCollectionConfig
 from ..config_settings_sync import get_canonical_storage_config_snapshot
 from ..database import create_worker_database_manager
@@ -57,6 +56,9 @@ from ..database.write_queue import (
     DatabaseWrites,
     DatabaseWriteTimeout,
 )
+
+# Import config type
+from ..helpers.errors import UnsupportedObjectError
 from ..helpers.json_values import is_json_object
 from ..job_system import BackendRouter, JobManager
 from ..job_system import JobStorage as TaskJobStorage
@@ -183,7 +185,7 @@ class TimedDatabaseWrites:
             )
             admission_ms = (time.monotonic() - admission_started) * 1000.0
             if not isinstance(enqueue_result, tuple):
-                raise RuntimeError("Timed enqueue did not return its admission timing")
+                raise UnsupportedObjectError("Timed enqueue did not return its admission timing")
             command_id, admission_timing = enqueue_result
             admitted_at_ms = time.time() * 1000.0
             self.admission_ms += admission_ms
@@ -588,7 +590,7 @@ def _configure_worker_logging(worker_id: str, redis_url: str) -> None:
     sys.stderr = open(os.devnull, "w")
 
 
-def get_db_manager_for_worker(site: str, base_directory: Optional[Path] = None) -> Any:
+def get_db_manager_for_worker(site: str, base_directory: Path | None = None) -> Any:
     """Get a short-lived, read-only database manager for worker queries.
 
     Worker mutations use the durable writer stream. Worker-owned engines are
@@ -699,20 +701,20 @@ class Worker:
         apply_media_process_slots()
 
         # UltimaScraperAPI instance (initialized in async initialize() method)
-        self.ultima_scraper_api: Optional[UltimaScraperAPI] = None
+        self.ultima_scraper_api: UltimaScraperAPI | None = None
 
         # Persistent USAPI site API instances (one per site)
         self.apis: dict[str, api_types] = {}
-        self.redis: Optional[RedisManager] = None
+        self.redis: RedisManager | None = None
         self.database_writes: DatabaseWriteClient | None = None
-        self.worker_registry: Optional[WorkerRegistry] = None
+        self.worker_registry: WorkerRegistry | None = None
         self._worker_registered = False
         self._worker_heartbeat_started = False
-        self.backend_router: Optional[BackendRouter] = None
-        self.task_job_storage: Optional[TaskJobStorage] = None
+        self.backend_router: BackendRouter | None = None
+        self.task_job_storage: TaskJobStorage | None = None
 
         # Event-sourced system components (initialized in async initialize())
-        self.event_log: Optional[EventLog] = None
+        self.event_log: EventLog | None = None
 
         # User manager - initialize now with config
         self.user_manager: UserManager = UserManager(config)
@@ -752,6 +754,7 @@ class Worker:
             available = max(64, soft_limit - 128)
             return max(64, min(512, available // 4))
         except Exception:
+            logger.debug("Ignoring a failure in _safe_fd_concurrency_ceiling", exc_info=True)
             return 256
 
     def _worker_pool_setting(self, name: str) -> Any:
@@ -832,7 +835,7 @@ class Worker:
                     f"manager for site '{site}': {e}"
                 ) from e
 
-    def get_redis(self) -> Optional[Any]:
+    def get_redis(self) -> Any | None:
         """Get Redis connection for HasRedisManager protocol compatibility.
 
         Worker uses unified RedisManager with is_connected property.
@@ -869,7 +872,8 @@ class Worker:
             except Exception as exc:
                 logger.warning(
                     f"[{self.worker_id}] Could not refresh config from database: {exc}. "
-                    "Using config passed at construction time."
+                    "Using config passed at construction time.",
+                    exc_info=True,
                 )
 
             # Worker-only hosts run no API, so a worker issues the backend's peer
@@ -879,7 +883,7 @@ class Worker:
 
                 await asyncio.to_thread(peer_tokens.ensure_own_token, worker_config.settings.get_backend_id())
             except Exception as exc:
-                logger.warning(f"[{self.worker_id}] No peer token, so no handing files over: {exc}")
+                logger.warning(f"[{self.worker_id}] No peer token, so no handing files over: {exc}", exc_info=True)
 
             # Initialize database managers FIRST (after backend has created databases)
             # This is done here (not in __init__) to avoid race condition with backend
@@ -1083,7 +1087,8 @@ class Worker:
             except Exception as exc:
                 logger.warning(
                     f"[{self.worker_id}] Failed to load authenticated accounts: {exc}. "
-                    "Will continue with guest auth only."
+                    "Will continue with guest auth only.",
+                    exc_info=True,
                 )
 
             # Populate UserManager with users from database BEFORE registering worker
@@ -1125,12 +1130,13 @@ class Worker:
                     )
                 except Exception as exc:
                     logger.warning(
-                        f"[{self.worker_id}] Failed to publish worker_online event: {exc}"
+                        f"[{self.worker_id}] Failed to publish worker_online event: {exc}",
+                        exc_info=True,
                     )
 
             return True
 
-        except Exception as exc:
+        except Exception:
             if self.worker_registry is not None:
                 with contextlib.suppress(Exception):
                     if self._worker_heartbeat_started:
@@ -1139,7 +1145,7 @@ class Worker:
                         await self.worker_registry.unregister()
                 self._worker_heartbeat_started = False
                 self._worker_registered = False
-            logger.exception(f"[{self.worker_id}] Failed to initialize: {exc}")
+            logger.exception(f"[{self.worker_id}] Failed to initialize")
             return False
 
     async def _populate_user_manager(
@@ -1216,6 +1222,7 @@ class Worker:
                                     f"[{self.worker_id}] Skipped user {user_id} for site {site_key}: {e}"
                                 )
                 except Exception as exc:
+                    logger.debug("Ignoring a failure in _populate_user_manager", exc_info=True)
                     population_failed = True
                     logger.warning(
                         f"[{self.worker_id}] Failed to query sharded users from {site_key} database: {exc}"
@@ -1229,7 +1236,7 @@ class Worker:
             return not population_failed
 
         except Exception as exc:
-            logger.warning(f"[{self.worker_id}] Failed to populate UserManager: {exc}")
+            logger.warning(f"[{self.worker_id}] Failed to populate UserManager: {exc}", exc_info=True)
             return False
 
     async def _ensure_auth_loaded_for_task(self, task: Task, site: str) -> None:
@@ -1357,17 +1364,17 @@ class Worker:
                             )
                     except Exception as login_exc:
                         logger.debug(
-                            f"[{self.worker_id}] Auth {auth_id} login refresh failed: {login_exc}"
+                            f"[{self.worker_id}] Auth {auth_id} login refresh failed: {login_exc}",
+                            exc_info=True,
                         )
             else:
                 logger.error(
                     f"[{self.worker_id}] ❌ Failed to lazy-load auth {auth_id} for task {task.task_id}. "
                     f"create_cookie_auth returned None. Check database for auth credentials."
                 )
-        except Exception as exc:
-            logger.error(
-                f"[{self.worker_id}] Error lazy-loading auth {auth_id}: {exc}",
-                exc_info=True,
+        except Exception:
+            logger.exception(
+                f"[{self.worker_id}] Error lazy-loading auth {auth_id}",
             )
 
 
@@ -1528,7 +1535,7 @@ class Worker:
         *,
         claim_wait_ms: float = 0.0,
         effective_worker_concurrency: int = 0,
-    ) -> tuple[bool, bool, Optional[bool]]:
+    ) -> tuple[bool, bool, bool | None]:
         """Execute only an attempt obtained through the SQL claim transaction."""
         claim_context = self._claim_runtime_context.pop((job_id, task_id), None)
         if claim_context is not None:
@@ -1739,6 +1746,7 @@ class Worker:
                 "[%s] Failed to apply storage config update: %s",
                 self.worker_id,
                 exc,
+                exc_info=True,
             )
             await self._publish_storage_config_reload_ack(
                 event,
@@ -1824,12 +1832,13 @@ class Worker:
                     pass
                 except Exception as exc:
                     logger.warning(
-                        f"[{self.worker_id}] Error handling config reload event: {exc}"
+                        f"[{self.worker_id}] Error handling config reload event: {exc}",
+                        exc_info=True,
                     )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning(f"[{self.worker_id}] Config reload listener error: {exc}")
+            logger.warning(f"[{self.worker_id}] Config reload listener error: {exc}", exc_info=True)
 
     def _refresh_guest_routes(self, config: Any) -> None:
         """Rebuild the OnlyFans guest session pool and route permits from ``config``.
@@ -1945,7 +1954,8 @@ class Worker:
             raise
         except Exception as exc:
             logger.warning(
-                f"[{self.worker_id}] Error reloading settings for scope={scope}: {exc}"
+                f"[{self.worker_id}] Error reloading settings for scope={scope}: {exc}",
+                exc_info=True,
             )
         finally:
             self._settings_reload_tasks.pop(scope, None)
@@ -2116,13 +2126,14 @@ class Worker:
                     continue
                 except Exception as exc:
                     logger.warning(
-                        f"[{self.worker_id}] Error processing reload event: {exc}"
+                        f"[{self.worker_id}] Error processing reload event: {exc}",
+                        exc_info=True,
                     )
 
         except asyncio.CancelledError:
             logger.info(f"[{self.worker_id}] Reload listener cancelled")
-        except Exception as exc:
-            logger.exception(f"[{self.worker_id}] Reload listener error: {exc}")
+        except Exception:
+            logger.exception(f"[{self.worker_id}] Reload listener error")
 
     async def _listen_for_auth_events(self) -> None:
         """
@@ -2216,8 +2227,8 @@ class Worker:
 
         except asyncio.CancelledError:
             logger.info(f"[{self.worker_id}] Auth events listener cancelled")
-        except Exception as exc:
-            logger.exception(f"[{self.worker_id}] Auth events listener error: {exc}")
+        except Exception:
+            logger.exception(f"[{self.worker_id}] Auth events listener error")
 
     async def _register_worker(self) -> None:
         """Register worker status in Redis and worker registry."""
@@ -2242,8 +2253,8 @@ class Worker:
                 "sites": self.supported_sites,  # Now reports all supported sites
                 "worker_type": "multi-site",  # Changed from single site
                 "backend_id": self.backend_id,
-                "started_at": datetime.now(timezone.utc).isoformat(),
-                "last_seen": datetime.now(timezone.utc).isoformat(),
+                "started_at": datetime.now(UTC).isoformat(),
+                "last_seen": datetime.now(UTC).isoformat(),
                 "current_job": None,
                 "jobs_completed": 0,
             }
@@ -2254,7 +2265,7 @@ class Worker:
             )
             logger.debug(f"[{self.worker_id}] Registered in Redis (fallback)")
         except Exception as exc:
-            logger.warning(f"[{self.worker_id}] Failed to register worker: {exc}")
+            logger.warning(f"[{self.worker_id}] Failed to register worker: {exc}", exc_info=True)
 
     def _collect_memory_telemetry(self) -> dict[str, int | float]:
         """Return cheap per-process/cache gauges for worker status snapshots."""
@@ -2322,9 +2333,9 @@ class Worker:
     async def _update_worker_status(
         self,
         status: str = WorkerStatus.IDLE.value,
-        current_job: Optional[str] = None,
+        current_job: str | None = None,
         jobs_completed: int = 0,
-        job_success: Optional[bool] = None,
+        job_success: bool | None = None,
     ) -> None:
         """Update worker status in Redis and worker registry."""
         if not self.redis:
@@ -2362,7 +2373,8 @@ class Worker:
                         await self.worker_registry.update_status(mapped_status)
                 except Exception as exc:
                     logger.debug(
-                        f"[{self.worker_id}] Worker registry update failed: {exc}"
+                        f"[{self.worker_id}] Worker registry update failed: {exc}",
+                        exc_info=True,
                     )
             else:
                 # Fallback path when WorkerRegistry is unavailable.
@@ -2373,7 +2385,7 @@ class Worker:
                     "sites": self.supported_sites,  # Now reports all supported sites
                     "worker_type": "multi-site",  # Changed from single site
                     "backend_id": self.backend_id,
-                    "last_seen": datetime.now(timezone.utc).isoformat(),
+                    "last_seen": datetime.now(UTC).isoformat(),
                     "current_job": current_job,
                     "jobs_completed": jobs_completed,
                     **memory_telemetry,
@@ -2398,7 +2410,7 @@ class Worker:
                 payload["job_success"] = job_success
             await publish_ws_event(self.redis, payload)
         except Exception as exc:
-            logger.warning(f"[{self.worker_id}] Failed to update worker status: {exc}")
+            logger.warning(f"[{self.worker_id}] Failed to update worker status: {exc}", exc_info=True)
 
     async def shutdown(self) -> None:
         """Gracefully shutdown worker."""
@@ -2442,7 +2454,7 @@ class Worker:
                 await self.redis.client.delete(worker_key)
                 logger.info(f"[{self.worker_id}] Unregistered from Redis")
             except Exception as exc:
-                logger.warning(f"[{self.worker_id}] Failed to unregister worker: {exc}")
+                logger.warning(f"[{self.worker_id}] Failed to unregister worker: {exc}", exc_info=True)
 
             # Publish offline event
             try:
@@ -2460,7 +2472,8 @@ class Worker:
                 )
             except Exception as exc:
                 logger.warning(
-                    f"[{self.worker_id}] Failed to publish worker_offline event: {exc}"
+                    f"[{self.worker_id}] Failed to publish worker_offline event: {exc}",
+                    exc_info=True,
                 )
 
         if self.worker_registry is not None:
@@ -2688,6 +2701,7 @@ class WorkerPool:
 
                         self.enqueue_runtime_control_event(event)
                 except Exception as exc:
+                    logger.debug("Ignoring a failure in _start_runtime_control_listener._runner", exc_info=True)
                     if stop_event.is_set():
                         break
 
@@ -3159,8 +3173,8 @@ class WorkerPool:
             asyncio.run(_async_main(), loop_factory=loop_factory)
         except KeyboardInterrupt:
             logger.info(f"[{worker_id}] Interrupted")
-        except Exception as exc:
-            logger.exception(f"[{worker_id}] Worker crashed: {exc}")
+        except Exception:
+            logger.exception(f"[{worker_id}] Worker crashed")
         finally:
             if previous_database_role is None:
                 os.environ.pop("ULTIMA_DATABASE_PROCESS_ROLE", None)

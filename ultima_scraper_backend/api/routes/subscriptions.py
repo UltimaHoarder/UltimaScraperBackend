@@ -7,15 +7,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import datetime, timezone
-from typing import List
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import select
-
 from ultima_scraper_db_archive import (
     SubscriptionModel,
     UserAuthModel,
@@ -25,8 +23,8 @@ from ultima_scraper_db_archive import (
 )
 
 from ...database.factory import MultiSiteDatabaseManager
-from ...services.profile_refresh import queue_cached_profile_refresh
 from ...services import favourites_service
+from ...services.profile_refresh import queue_cached_profile_refresh
 from ...sites import ENABLED_SITE_KEYS
 
 logger = logging.getLogger(__name__)
@@ -35,7 +33,7 @@ router = APIRouter(prefix="/subscriptions", tags=["subscriptions"])
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _is_expired(expires_at: datetime | None) -> bool:
@@ -45,7 +43,7 @@ def _is_expired(expires_at: datetime | None) -> bool:
     now = _utc_now()
     # Handle naive datetime from database by assuming UTC
     if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
+        expires_at = expires_at.replace(tzinfo=UTC)
     return expires_at <= now
 
 
@@ -113,7 +111,7 @@ class SubscriptionListResponse(BaseModel):
     """Response for listing subscriptions."""
 
     success: bool
-    subscriptions: List[SubscriptionInfo] = []
+    subscriptions: list[SubscriptionInfo] = []
     total: int = 0
     error: str | None = None
 
@@ -128,7 +126,7 @@ class SubscriptionStatsResponse(BaseModel):
 
 
 @router.get("/sites")
-async def get_subscription_sites() -> List[str]:
+async def get_subscription_sites() -> list[str]:
     """Get list of supported sites for subscriptions."""
     return list(ENABLED_SITE_KEYS)
 
@@ -142,7 +140,7 @@ def list_subscriptions(
     ),
     active_only: bool = Query(False, description="Only show active subscriptions"),
     auth_id: int | None = Query(None, description="Filter by auth ID"),
-    sex: List[int] | None = Query(
+    sex: list[int] | None = Query(
         None,
         description="Filter by sex (repeatable): 0=female, 1=male, 2=other",
     ),
@@ -342,7 +340,7 @@ def list_subscriptions(
                 site_db, user_ids
             )
 
-        subscriptions: List[SubscriptionInfo] = []
+        subscriptions: list[SubscriptionInfo] = []
         for site_name, row in raw_rows:
             latest_media = latest_media_by_site.get(site_name, {}).get(
                 int(row["user_id"])
@@ -397,12 +395,12 @@ def list_subscriptions(
         )
 
 
-@router.get("/stats", response_model=List[SubscriptionStatsResponse])
-def get_subscription_stats() -> List[SubscriptionStatsResponse]:
+@router.get("/stats", response_model=list[SubscriptionStatsResponse])
+def get_subscription_stats() -> list[SubscriptionStatsResponse]:
     """Get subscription statistics per site."""
     try:
         db_manager = MultiSiteDatabaseManager()
-        stats: List[SubscriptionStatsResponse] = []
+        stats: list[SubscriptionStatsResponse] = []
 
         for site_name in ENABLED_SITE_KEYS:
             site_db = db_manager.get_or_create_manager(site_name)

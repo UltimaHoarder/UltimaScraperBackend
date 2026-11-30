@@ -6,16 +6,16 @@ import asyncio
 import json
 import logging
 import os
+from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Iterable, Optional, Sequence, cast
+from datetime import UTC, datetime
+from typing import Any, cast
 from uuid import uuid4
-
-from ultima_scraper_core import runtime_env_value
 
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from ultima_scraper_core import runtime_env_value
 
 from ultima_scraper_backend.redis_channels import KEY_PREFIX
 
@@ -23,13 +23,18 @@ from ..database.write_queue import (
     DatabaseWriteClient,
     DatabaseWriteOperation,
     DatabaseWriteRejected,
-    stable_command_id,
     _positive_int_env,
+    stable_command_id,
 )
 from ..redis.client import RedisManager
-from .mps_state import retain_task_state, retain_deferred, remove_deferred, DEFERRED_RETENTION_MEMBER
 from . import mps_attempt, ordinary_edit, recovery_scripts, retention
 from .models import Job, JobConfig, JobRuntimeState, JobState, Task, TaskState, TaskType
+from .mps_state import (
+    DEFERRED_RETENTION_MEMBER,
+    remove_deferred,
+    retain_deferred,
+    retain_task_state,
+)
 from .runtime_telemetry import RuntimeTelemetryMixin
 
 logger = logging.getLogger(__name__)
@@ -37,7 +42,7 @@ SUPPRESS_AUTOMATIC_RECOVERY_ENV = "ULTIMA_SUPPRESS_AUTOMATIC_RECOVERY"
 
 
 def _utc_timestamp() -> float:
-    return datetime.now(timezone.utc).timestamp()
+    return datetime.now(UTC).timestamp()
 
 
 def _decode_redis_text(value: Any) -> str | None:
@@ -164,8 +169,8 @@ def _iso_to_datetime(value: str | None) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _first_int_from_mapping(
@@ -243,7 +248,7 @@ def _task_history_columns(task: Task, job_id: str) -> dict[str, Any]:
     started_at = _iso_to_datetime(task.started_at)
     completed_at = _iso_to_datetime(task.completed_at)
     last_event_at = _iso_to_datetime(task.updated_at) or completed_at
-    created_at = _iso_to_datetime(task.created_at) or datetime.now(timezone.utc)
+    created_at = _iso_to_datetime(task.created_at) or datetime.now(UTC)
 
     # Tasks can use synthetic string identities (for example API commands),
     # while the archive's user_id column only stores numeric profile IDs.
@@ -260,7 +265,7 @@ def _task_history_columns(task: Task, job_id: str) -> dict[str, Any]:
             message = task.result.message
         try:
             result_json = json.dumps(task.result.to_dict(), default=str)
-        except (TypeError, ValueError) as exc:  # noqa: BLE001
+        except (TypeError, ValueError) as exc:
             logger.debug(
                 "Failed to serialize task result for archive (job=%s task=%s): %s",
                 job_id,
@@ -553,7 +558,7 @@ class JobStorage(RuntimeTelemetryMixin):
                 pipe.hincrby(state_key, field_name, int(delta))
 
         state_updates: dict[str, Any] = {
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         }
         if task_type_counts is not None:
             state_updates["task_type_counts"] = json.dumps(
@@ -720,9 +725,9 @@ return count
         *,
         include_tasks: bool = True,
         max_include_tasks: int | None = None,
-    ) -> Optional[Job]:
-        from .ledger import ExecutionLedger
+    ) -> Job | None:
         from ..database.threads import run_database_call
+        from .ledger import ExecutionLedger
         ledger = ExecutionLedger()
         config = await run_database_call(ledger.job, job_id)
         if config is not None:
@@ -801,7 +806,7 @@ return count
         *,
         include_tasks: bool = True,
         max_include_tasks: int | None = None,
-    ) -> Optional[Job]:
+    ) -> Job | None:
         job = await self.fetch_job(
             job_id,
             include_tasks=include_tasks,
@@ -919,9 +924,9 @@ return count
             scanned_count=len(records),
         )
 
-    async def fetch_task(self, job_id: str, task_id: str) -> Optional[Task]:
-        from .ledger import ExecutionLedger
+    async def fetch_task(self, job_id: str, task_id: str) -> Task | None:
         from ..database.threads import run_database_call
+        from .ledger import ExecutionLedger
         payload = await run_database_call(ExecutionLedger().task, job_id, task_id)
         if payload is not None:
             return Task.from_dict(payload)
@@ -934,7 +939,7 @@ return count
         job_id: str,
         task_id: str,
         data: Any,
-    ) -> Optional[Task]:
+    ) -> Task | None:
         if not data:
             return None
         try:
@@ -948,13 +953,13 @@ return count
         self,
         job_id: str,
         task_ids: Sequence[str],
-    ) -> list[Optional[Task]]:
+    ) -> list[Task | None]:
         """Fetch an ordered task batch in one Redis round trip."""
 
         if not task_ids:
             return []
-        from .ledger import ExecutionLedger
         from ..database.threads import run_database_call
+        from .ledger import ExecutionLedger
         ledger = ExecutionLedger()
         if await run_database_call(ledger.job, job_id) is not None:
             output = []
@@ -1334,13 +1339,7 @@ return count
                 return True
             if task.result and task.result.errors:
                 return True
-            if (
-                task.result
-                and task.result.message
-                and task.state == TaskState.CANCELLED
-            ):
-                return True
-            return False
+            return bool(task.result and task.result.message and task.state == TaskState.CANCELLED)
 
         return True
 
@@ -1364,8 +1363,8 @@ return count
 
         if max_bytes is not None:
             max_bytes = _positive_int_env("Task page max_bytes", 1, value=max_bytes)
-        from .ledger import ExecutionLedger
         from ..database.threads import run_database_call
+        from .ledger import ExecutionLedger
         ledger = ExecutionLedger()
         if await run_database_call(ledger.job, job_id) is not None:
             after = cursor.removeprefix("ledger:") if cursor and cursor.startswith("ledger:") else ""
@@ -1515,8 +1514,8 @@ return count
     async def get_total_task_count(self, job_id: str) -> int:
         """Return the persisted total task count for a job."""
 
-        from .ledger import ExecutionLedger
         from ..database.threads import run_database_call
+        from .ledger import ExecutionLedger
         stats = await run_database_call(ExecutionLedger().stats, job_id)
         if stats is not None:
             return stats["total"]
@@ -1551,8 +1550,8 @@ return count
     async def get_job_task_stats(self, job_id: str) -> dict[str, Any]:
         """Return task-state counters, using live state sets for active jobs."""
 
-        from .ledger import ExecutionLedger
         from ..database.threads import run_database_call
+        from .ledger import ExecutionLedger
         stats = await run_database_call(ExecutionLedger().stats, job_id)
         if stats is not None:
             return stats
@@ -1650,7 +1649,7 @@ return count
         """Persist task-state counters in the job state hash."""
 
         mapping: dict[str, Any] = {
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         }
         if total is not None:
             mapping["total_tasks"] = total
@@ -1748,9 +1747,8 @@ return count
             await self._delete_job_runtime(job_id)
 
     async def _delete_job_runtime(self, job_id: str) -> None:
+        from . import mps_state, runtime_admission
         from .event_log import EventLog
-        from . import mps_state
-        from . import runtime_admission
         from .routing import BackendRouter
 
         client = self._client()
@@ -1769,7 +1767,7 @@ return count
                 if b_str:
                     known_backends.add(b_str)
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _delete_job_runtime", exc_info=True)
 
         if known_backends:
             for b in known_backends:
@@ -1890,7 +1888,7 @@ return count
                 [key], members)
         await self._clear_dependency_index(job_id)
 
-        ready_tasks: list[str] = [] if return_ready_task_ids else []
+        ready_tasks: list[str] = []
         ready_batch: list[str] = []
         blocked_batch: list[str] = []
         ready_count = 0
@@ -2096,7 +2094,7 @@ return count
         total_tasks = max(
             int(task_stats["total"]), await self.get_total_task_count(job_id)
         )
-        completed_at = job.completed_at or datetime.now(timezone.utc).isoformat()
+        completed_at = job.completed_at or datetime.now(UTC).isoformat()
         previous_state = job.state
 
         job.state = state
@@ -2153,7 +2151,7 @@ return count
         except json.JSONDecodeError:
             return
         task_blob["state"] = state
-        task_blob["updated_at"] = datetime.now(timezone.utc).isoformat()
+        task_blob["updated_at"] = datetime.now(UTC).isoformat()
         for key, value in updates.items():
             task_blob[key] = value
         from .mps_attempt import current, mutate
@@ -2234,7 +2232,7 @@ return count
                     )
                     if not backend_id:
                         continue
-                    updated_at = datetime.now(timezone.utc).isoformat()
+                    updated_at = datetime.now(UTC).isoformat()
                     task_blob.update(
                         state=TaskState.PENDING.value,
                         deferred_dedup_key=None,
@@ -2488,7 +2486,7 @@ return count
 
                 batch_size = _persisted_job_execution_setting("task_archive_batch_size")
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in task_archive_limits", exc_info=True)
         return (
             _positive_int_env(
                 "task_archive_batch_size", 500,
@@ -2690,7 +2688,7 @@ return count
         snapshot = retention.current(job_id)
         payload = json.dumps({
             "task_count": count,
-            "archived_at": datetime.now(timezone.utc).isoformat(),
+            "archived_at": datetime.now(UTC).isoformat(),
             **(
                 {
                     "generation": snapshot.generation,
@@ -2709,8 +2707,8 @@ return count
 
     @staticmethod
     def _count_central_tasks_sync(job_id: str) -> int:
-        from sqlalchemy import func, select as sql_select
-
+        from sqlalchemy import func
+        from sqlalchemy import select as sql_select
         from ultima_scraper_db_archive.global_db import (
             CentralTaskModel,
             global_session,
@@ -2729,7 +2727,6 @@ return count
     @staticmethod
     def _delete_central_tasks_sync(job_id: str) -> int:
         from sqlalchemy import delete as sql_delete
-
         from ultima_scraper_db_archive.global_db import (
             CentralTaskModel,
             global_session,
@@ -2758,7 +2755,6 @@ return count
             return 0
 
         from sqlalchemy import insert as sql_insert
-
         from ultima_scraper_db_archive.global_db import (
             CentralTaskModel,
             global_session,
@@ -2891,7 +2887,6 @@ return count
 
         from sqlalchemy import select, update
         from sqlalchemy.orm import defer
-
         from ultima_scraper_db_archive.global_db import (
             CentralJobModel,
             CentralTaskModel,
@@ -2903,8 +2898,8 @@ return count
                 return None
             if isinstance(value, datetime):
                 if value.tzinfo is None:
-                    return value.replace(tzinfo=timezone.utc)
-                return value.astimezone(timezone.utc)
+                    return value.replace(tzinfo=UTC)
+                return value.astimezone(UTC)
             normalized = value.strip()
             if not normalized:
                 return None
@@ -2915,11 +2910,11 @@ return count
             except ValueError:
                 return None
             if parsed.tzinfo is None:
-                return parsed.replace(tzinfo=timezone.utc)
-            return parsed.astimezone(timezone.utc)
+                return parsed.replace(tzinfo=UTC)
+            return parsed.astimezone(UTC)
 
         normalized_status = status.strip().lower()
-        event_time = _coerce_datetime(completed_at) or datetime.now(timezone.utc)
+        event_time = _coerce_datetime(completed_at) or datetime.now(UTC)
 
         with (nullcontext(db_session) if db_session is not None else global_session()) as session:
             try:
@@ -3178,7 +3173,7 @@ return count
         if job is None:
             return
         job.metadata["priority"] = priority
-        job.updated_at = datetime.now(timezone.utc).isoformat()
+        job.updated_at = datetime.now(UTC).isoformat()
         await self.persist_job(job, persist_tasks=False)
 
     async def _publish_terminal_members(
@@ -3271,7 +3266,7 @@ return count
         # Clear existing state to rebuild (except completed - we want to preserve that)
         await client.delete(ready_key, blocked_key, inflight_key)
 
-        ready_tasks: list[str] = [] if return_ready_task_ids else []
+        ready_tasks: list[str] = []
         ready_batch: list[str] = []
         blocked_batch: list[str] = []
         ready_count = 0

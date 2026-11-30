@@ -13,7 +13,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import ultima_scraper_api
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
@@ -1295,7 +1295,7 @@ async def _lookup_site_user(
 @router.get("/search", response_model=UserSearchResponse)
 async def search_user(
     username: str = Query(..., description="Username to search for"),
-    site: str = Query("onlyfans", description="Site to search on (onlyfans, fansly)"),
+    site: Annotated[str, Query(description="Site to search on (onlyfans, fansly)")] = "onlyfans",
 ) -> UserSearchResponse:
     """Search for a user by username on a specific site.
 
@@ -1357,16 +1357,16 @@ async def search_user(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception(f"User search failed")
+        logger.exception("User search failed")
         return UserSearchResponse(success=False, error=str(e))
 
 
 @router.get("/resolve", response_model=UserIdentifierResolutionResponse)
 async def resolve_profile_identifier(
     identifier: str = Query(..., min_length=1, description="User ID, username, or alias"),
-    site: str = Query("onlyfans", description="Site to resolve on"),
-    page: int = Query(1, ge=1, description="Candidate page"),
-    page_size: int = Query(20, ge=1, le=100, description="Candidates per page"),
+    site: Annotated[str, Query(description="Site to resolve on")] = "onlyfans",
+    page: Annotated[int, Query(ge=1, description="Candidate page")] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100, description="Candidates per page")] = 20,
 ) -> UserIdentifierResolutionResponse:
     """Resolve a profile URL identifier without ever guessing among local claims."""
 
@@ -2143,7 +2143,10 @@ async def list_users(
                         compiled_stats = stats_query.compile()
                         stats_key = (site_name, session.get_bind(), str(compiled_stats),
                                      json.dumps(compiled_stats.params, sort_keys=True, default=str))
-                        stats_row = user_stats_cache.get(stats_key, lambda: session.exec(stats_query).one())
+                        stats_row = user_stats_cache.get(
+                            stats_key,
+                            lambda query=stats_query: session.exec(query).one(),
+                        )
                         (
                             raw_total,
                             raw_active,
@@ -2347,7 +2350,7 @@ async def list_users(
         )
 
     except Exception as e:
-        logger.exception(f"Failed to list users")
+        logger.exception("Failed to list users")
         return UsersListResponse(
             success=False,
             error=str(e),
@@ -2479,7 +2482,7 @@ class UserUpdateResponse(BaseModel):
 async def update_user_profile(
     user_id: int,
     payload: UserUpdateRequest,
-    site: str = Query("onlyfans", description="Site to update (onlyfans, fansly)"),
+    site: Annotated[str, Query(description="Site to update (onlyfans, fansly)")] = "onlyfans",
 ) -> UserUpdateResponse:
     """Update editable user profile fields stored in local DB."""
     try:
@@ -2726,7 +2729,7 @@ async def update_user_profile(
     except HTTPException:
         raise
     except Exception as e:
-        logger.exception(f"Failed to update user profile")
+        logger.exception("Failed to update user profile")
         return UserUpdateResponse(success=False, error=str(e))
 
 
@@ -2759,7 +2762,7 @@ class UserProfileRefreshResponse(BaseModel):
 @router.get("/{user_id}/eligible-auths", response_model=EligibleAuthsResponse)
 async def get_eligible_auths(
     user_id: int,
-    site: str = Query("onlyfans", description="Site name (onlyfans, fansly)"),
+    site: Annotated[str, Query(description="Site name (onlyfans, fansly)")] = "onlyfans",
 ) -> EligibleAuthsResponse:
     """Return auth accounts that have subscription history with this performer.
 
@@ -2797,7 +2800,7 @@ async def get_eligible_auths(
 @router.post("/{user_id}/refresh", response_model=UserProfileRefreshResponse)
 async def refresh_user_profile(
     user_id: int,
-    site: str = Query("onlyfans", description="Site to refresh (onlyfans, fansly)"),
+    site: Annotated[str, Query(description="Site to refresh (onlyfans, fansly)")] = "onlyfans",
 ) -> UserProfileRefreshResponse:
     """Request a deduplicated background refresh for a saved profile."""
 
@@ -2837,8 +2840,8 @@ async def refresh_user_profile(
 @router.get("/{user_id}", response_model=DetailedUserResponse)
 async def get_user_profile(
     user_id: int,
-    site: str = Query("onlyfans", description="Site to look up (onlyfans, fansly)"),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    site: Annotated[str, Query(description="Site to look up (onlyfans, fansly)")] = "onlyfans",
 ) -> DetailedUserResponse:
     """Get detailed profile information for a single user.
 
@@ -3093,7 +3096,7 @@ async def get_user_profile(
         )
 
     except Exception as e:
-        logger.exception(f"Failed to get user profile")
+        logger.exception("Failed to get user profile")
         return DetailedUserResponse(success=False, error=str(e))
 
 
@@ -3218,6 +3221,6 @@ async def _search_and_save_user(
         )
 
     except Exception:
-        logger.exception(f"Failed to search and save user")
+        logger.exception("Failed to search and save user")
         return None
         return None

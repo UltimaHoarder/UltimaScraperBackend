@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -84,7 +84,7 @@ class SiteStatisticsSnapshotResponse(BaseModel):
     def from_snapshot(
         cls,
         snapshot: DailyStatisticsSnapshot,
-    ) -> "SiteStatisticsSnapshotResponse":
+    ) -> SiteStatisticsSnapshotResponse:
         return cls(**asdict(snapshot))
 
 
@@ -110,7 +110,7 @@ class SiteStatisticsResponse(BaseModel):
     def from_availability(
         cls,
         availability: SiteStatisticsAvailability,
-    ) -> "SiteStatisticsResponse":
+    ) -> SiteStatisticsResponse:
         build_status: StatisticsBuildStatus | None = availability.build_status
         return cls(
             site=availability.site,
@@ -173,11 +173,8 @@ def _unavailable_statistics_response(site: str) -> SiteStatisticsResponse:
 
 @router.get("", response_model=list[SiteStatisticsResponse])
 async def get_all_statistics(
-    refresh: bool = Query(
-        False,
-        description="Queue a background recompute for today's snapshot before returning",
-    ),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    refresh: Annotated[bool, Query(description="Queue a background recompute for today's snapshot before returning")] = False,
 ) -> list[SiteStatisticsResponse]:
     """Return the latest available daily statistics state for each enabled site."""
 
@@ -190,7 +187,7 @@ async def get_all_statistics(
                 schedule_refresh=refresh,
             )
         except Exception as exc:
-            logger.warning("Failed to load statistics for %s: %s", site, exc)
+            logger.warning("Failed to load statistics for %s: %s", site, exc, exc_info=True)
             return _unavailable_statistics_response(site)
         return SiteStatisticsResponse.from_availability(availability)
 
@@ -203,8 +200,8 @@ async def get_all_statistics(
 
 @router.get("/history", response_model=StatisticsHistoryResponse)
 async def get_statistics_history(
-    range_key: Literal["7d", "30d", "90d", "all"] = Query("all", alias="range"),
-    site: str | None = Query(None),
+    range_key: Annotated[Literal["7d", "30d", "90d", "all"], Query(alias="range")] = "all",
+    site: Annotated[str | None, Query()] = None,
 ) -> StatisticsHistoryResponse:
     """Return saved daily snapshots for the selected range and enabled sites."""
     supported_sites = _supported_sites()
@@ -212,7 +209,7 @@ async def get_statistics_history(
     if selected_site is not None and selected_site not in supported_sites:
         raise HTTPException(status_code=404, detail=f"Unsupported site '{site}'")
 
-    history_now = datetime.now(timezone.utc)
+    history_now = datetime.now(UTC)
     start_date, end_date = StatisticsService.history_date_window(range_key, history_now)
     site_names = [selected_site] if selected_site is not None else supported_sites
 
@@ -225,7 +222,8 @@ async def get_statistics_history(
             )
         except Exception as exc:
             logger.warning(
-                "Failed to load statistics history for %s: %s", site_name, exc
+                "Failed to load statistics history for %s: %s", site_name, exc,
+                exc_info=True,
             )
             return SiteStatisticsHistoryResponse(
                 site=site_name,
@@ -313,11 +311,8 @@ async def get_statistics_seasonality(
 @router.get("/{site}", response_model=SiteStatisticsResponse)
 async def get_site_statistics(
     site: str,
-    refresh: bool = Query(
-        False,
-        description="Queue a background recompute for today's snapshot before returning",
-    ),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    refresh: Annotated[bool, Query(description="Queue a background recompute for today's snapshot before returning")] = False,
 ) -> SiteStatisticsResponse:
     """Return the latest available daily statistics state for a single site."""
 
@@ -333,6 +328,6 @@ async def get_site_statistics(
             schedule_refresh=refresh,
         )
     except Exception as exc:
-        logger.warning("Failed to load statistics for %s: %s", site_key, exc)
+        logger.warning("Failed to load statistics for %s: %s", site_key, exc, exc_info=True)
         return _unavailable_statistics_response(site_key)
     return SiteStatisticsResponse.from_availability(availability)

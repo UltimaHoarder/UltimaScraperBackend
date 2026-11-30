@@ -238,7 +238,7 @@ async def handle_get_subscriptions(task: Task, context: TaskRunContext) -> TaskR
         )
         return TaskResult(
             success=False,
-            message=f"Failed to retrieve subscriptions: {str(api_exc)}",
+            message=f"Failed to retrieve subscriptions: {api_exc!s}",
             errors=[str(api_exc)],
         )
 
@@ -525,7 +525,7 @@ async def _save_subscriptions_to_db(
         )
         return {
             "success": False,
-            "message": f"Subscription processing failed: {str(db_exc)}",
+            "message": f"Subscription processing failed: {db_exc!s}",
             "errors": [str(db_exc)],
             "count": count,
             "processed": processed_count,
@@ -598,7 +598,8 @@ async def _subscription_user_payload(
                     refreshed_user = await authed.get_user(sub_user_id, refresh=True)
             except Exception as refresh_exc:
                 logger.debug(
-                    f"[{worker_id}] [scrape_handler:subscriptions] Failed to refresh user {sub_user_id}: {refresh_exc}"
+                    f"[{worker_id}] [scrape_handler:subscriptions] Failed to refresh user {sub_user_id}: {refresh_exc}",
+                    exc_info=True,
                 )
 
         sync_target = refreshed_user or candidate_user
@@ -608,7 +609,8 @@ async def _subscription_user_payload(
             )
     except Exception as sync_exc:
         logger.warning(
-            f"[{worker_id}] [scrape_handler:subscriptions] Failed to snapshot user: {sync_exc}"
+            f"[{worker_id}] [scrape_handler:subscriptions] Failed to snapshot user: {sync_exc}",
+            exc_info=True,
         )
     return None
 
@@ -648,6 +650,6 @@ async def _publish_reload_event(
                 f"[{worker_id}] [scrape_handler:subscriptions] Published reload_user_data event for account {authed.id}"
             )
         except Exception as exc:
-            logger.debug(f"Failed to publish reload_user_data event: {exc}")
+            logger.debug(f"Failed to publish reload_user_data event: {exc}", exc_info=True)
     else:
         logger.debug("No Redis available to publish reload_user_data event")

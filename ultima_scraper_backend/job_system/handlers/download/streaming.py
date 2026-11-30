@@ -170,8 +170,8 @@ async def prepare_paid_feed_selection(task, context, spec):
 async def _paid_download_targets(
     store, selection_id, *, db_manager, authed, site_name, batch_size
 ):
-    from .handler import _DatabaseBackedUser, _db_user_alias_usernames, _load_db_user
     from ...models import TaskExecutionError
+    from .handler import _DatabaseBackedUser, _db_user_alias_usernames, _load_db_user
 
     after = None
     while True:

@@ -19,10 +19,11 @@ import logging
 import os
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Awaitable, Callable, cast
+from typing import Any, cast
 
 from sqlmodel import select
 from ultima_scraper_api.apis.onlyfans.classes.auth_model import OnlyFansAuthModel
@@ -34,12 +35,14 @@ from ultima_scraper_api.job_events import (
     publish_event,
 )
 
+from ultima_scraper_backend.redis_events import JsonValue, publish_ws_event
 from ultima_scraper_backend.ultima_control.redis_service import (
     publish_download_progress,
 )
-from ultima_scraper_backend.redis_events import JsonValue, publish_ws_event
 
 from ....database.write_queue import DatabaseWriteOperation, stable_command_id
+from ....offload import placement
+from ....offload.client import OffloadError
 from ...download_manager import (
     DownloadItem,
     DownloadManager,
@@ -55,10 +58,8 @@ from ...models import (
 )
 from ...payloads import DownloadTaskPayload
 from ..scrape.events import publish_hook_event
-from ....offload import placement
-from ....offload.client import OffloadError
 from .planner import plan_downloads
-from .results import categorize_media_items, resolve_content_id, use_kept_copies
+from .results import resolve_content_id, use_kept_copies
 from .types import MediaEntry
 from .utils import (
     ensure_config,
@@ -69,10 +70,7 @@ from .utils import (
 __all__ = ["download_task_handler"]
 
 logger = logging.getLogger(__name__)
-_CREATE_DOWNLOAD_PROGRESS_EVENT = getattr(
-    importlib.import_module("ultima_scraper_api.job_events"),
-    "create_download_progress_event",
-)
+_CREATE_DOWNLOAD_PROGRESS_EVENT = importlib.import_module("ultima_scraper_api.job_events").create_download_progress_event
 DRMProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 
@@ -85,7 +83,7 @@ def _coerce_int(value: Any, default: int = 0) -> int:
 
 def _content_type_name(value: Any) -> str:
     if hasattr(value, "value"):
-        return str(getattr(value, "value")).lower()
+        return str(value.value).lower()
     return str(value).lower()
 
 
@@ -743,6 +741,7 @@ async def _download_content_batch(
 
     # Process download results concurrently — each item is independent
     from contextlib import aclosing
+
     from ultima_scraper_core.concurrency import map_unordered
 
     download_results = list(skipped_items)
@@ -1072,9 +1071,7 @@ def _build_download_items(
             created_at = download_item.media_metadata.created_at
 
             existing_item = seen_media.get(media_id)
-            if existing_item is None:
-                seen_media[media_id] = download_item
-            elif (
+            if existing_item is None or (
                 existing_item.media_metadata is not None
                 and existing_item.media_metadata.created_at < created_at
             ):
@@ -1145,11 +1142,12 @@ def _resolve_proxy_url(authed: Any, db_manager: Any) -> str | None:
         logger.info(
             f"[download_handler] proxy_url not in auth_details, querying database for auth_id={authed.id}"
         )
+        from ultima_scraper_db_archive import UserAuthModel
+
         from ultima_scraper_backend.usapi_initializer import (
             AssignedProxyResolutionError,
             resolve_assigned_proxy_url,
         )
-        from ultima_scraper_db_archive import UserAuthModel
 
         try:
             with db_manager.get_session() as session:

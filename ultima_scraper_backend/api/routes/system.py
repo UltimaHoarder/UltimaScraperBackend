@@ -13,8 +13,9 @@ import signal
 import socket
 import threading
 import time
+from datetime import UTC
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlparse
 
 import psutil
@@ -32,6 +33,7 @@ from ...database.factory import MultiSiteDatabaseManager
 from ...database.threads import run_database_call
 from ...models.backend import BackendInstance
 from ...services.settings_service import SettingsService
+from ...sites import SUPPORTED_SITE_KEYS
 from ...storage_config_propagation import (
     StorageConfigPropagation,
     propagate_storage_config,
@@ -44,7 +46,6 @@ from .setup import (
     _configured_redis_request,
     get_backend_startup_id,
 )
-from ...sites import SUPPORTED_SITE_KEYS
 
 logger = logging.getLogger(__name__)
 
@@ -499,6 +500,7 @@ def _find_drive_for_mount(drives: list[Drive], mount_path: str) -> Drive | None:
                 if _get_mount_point(str(directory)) == mount_path:
                     return drive
             except Exception:
+                logger.debug("Ignoring a failure in _find_drive_for_mount", exc_info=True)
                 continue
     return None
 
@@ -634,9 +636,10 @@ def _containing_mount(path: str, mounts: list[tuple[str, str]]) -> tuple[str, st
     """The deepest mount holding path; of stacked mounts, the one mounted last."""
     found: tuple[str, str] | None = None
     for mountpoint, fstype in mounts:
-        if path == mountpoint or path.startswith(mountpoint.rstrip("/") + "/"):
-            if found is None or len(mountpoint) >= len(found[0]):
-                found = (mountpoint, fstype)
+        if (
+            path == mountpoint or path.startswith(mountpoint.rstrip("/") + "/")
+        ) and (found is None or len(mountpoint) >= len(found[0])):
+            found = (mountpoint, fstype)
     return found
 
 
@@ -685,6 +688,7 @@ class _DiskUsageProbe:
             with _disk_usage_lock:
                 _disk_usage_cache[mountpoint] = (time.monotonic(), self.usage)
         except Exception:
+            logger.debug("Ignoring a failure in _run", exc_info=True)
             self.failed = True
         finally:
             self.done.set()
@@ -790,13 +794,9 @@ def _is_data_drive(mountpoint: str, device: str, fstype: str) -> bool:
         "efivarfs",
         "autofs",
     }
-    if fstype.lower() in excluded_fstypes:
-        return False
-
-    # Exclude very small partitions (< 1GB, likely boot/EFI)
-    # This is checked later with actual size data
-
-    return True
+    # Very small partitions (< 1GB, likely boot/EFI) are excluded later,
+    # once size data is available.
+    return fstype.lower() not in excluded_fstypes
 
 
 def _get_system_drives() -> list[dict[str, Any]]:
@@ -863,6 +863,7 @@ def _get_system_drives() -> list[dict[str, Any]]:
                     }
                 )
             except Exception:
+                logger.debug("Ignoring a failure in _get_system_drives", exc_info=True)
                 continue
 
     return drives
@@ -924,8 +925,8 @@ def browse_filesystem(path: str = "/", include_files: bool = False) -> Filesyste
 
 @router.get("/drives", response_model=DrivesResponse)
 def get_drives(
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend: BackendInstance = Depends(get_backend_instance),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> DrivesResponse:
     """Get all system drives with usage information."""
     system_drives: list[dict[str, Any]] = _get_system_drives()
@@ -939,7 +940,7 @@ def get_drives(
                 mount = _get_mount_point(path_str)
                 configured_paths[path_str] = mount
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in get_drives", exc_info=True)
     for drive in config.settings.metadata_setup.drives:
         for directory in drive.directories:
             path_str = str(directory)
@@ -947,7 +948,7 @@ def get_drives(
                 mount = _get_mount_point(path_str)
                 configured_paths[path_str] = mount
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in get_drives", exc_info=True)
 
     drives: list[DriveInfo] = []
     for drive_data in system_drives:
@@ -977,8 +978,8 @@ def get_drives(
 @router.post("/drives/add-directory", response_model=AddDirectoryResponse)
 async def add_directory(
     request: AddDirectoryRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend: BackendInstance = Depends(get_backend_instance),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> AddDirectoryResponse:
     """Add a directory to the download or metadata setup."""
     if request.target_backend_id and request.target_backend_id != backend.instance_id:
@@ -1002,6 +1003,7 @@ async def add_directory(
     try:
         directory.mkdir(parents=True, exist_ok=True)
     except Exception as e:
+        logger.debug("Ignoring a failure in add_directory", exc_info=True)
         return AddDirectoryResponse(
             success=False,
             message=f"Failed to create directory: {e}",
@@ -1016,6 +1018,7 @@ async def add_directory(
                 message=f"Directory is on {actual_mount}, not {request.drive_path}",
             )
     except Exception as e:
+        logger.debug("Ignoring a failure in add_directory", exc_info=True)
         return AddDirectoryResponse(
             success=False,
             message=f"Failed to verify mount point: {e}",
@@ -1066,6 +1069,7 @@ async def add_directory(
             },
         ) from exc
     except Exception as e:
+        logger.debug("Ignoring a failure in add_directory", exc_info=True)
         return AddDirectoryResponse(
             success=False,
             message=f"Failed to save config: {e}",
@@ -1089,8 +1093,8 @@ async def add_directory(
 @router.post("/drives/remove-directory", response_model=RemoveDirectoryResponse)
 async def remove_directory(
     request: RemoveDirectoryRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend: BackendInstance = Depends(get_backend_instance),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> RemoveDirectoryResponse:
     """Remove a directory from config (does NOT delete the actual directory or files)."""
     if request.target_backend_id and request.target_backend_id != backend.instance_id:
@@ -1154,6 +1158,7 @@ async def remove_directory(
             },
         ) from exc
     except Exception as e:
+        logger.debug("Ignoring a failure in remove_directory", exc_info=True)
         return RemoveDirectoryResponse(
             success=False,
             message=f"Failed to save config: {e}",
@@ -1176,10 +1181,10 @@ async def remove_directory(
 @router.get("/drives/directory-config", response_model=DirectoryConfigResponse)
 async def get_directory_config(
     directory_path: str,
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
     setup_type: str = "download",
     target_backend_id: str | None = None,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend: BackendInstance = Depends(get_backend_instance),
 ) -> DirectoryConfigResponse:
     """Get configuration for a specific directory."""
     if target_backend_id and target_backend_id != backend.instance_id:
@@ -1228,8 +1233,8 @@ async def get_directory_config(
 @router.post("/drives/directory-config", response_model=DirectoryConfigResponse)
 async def update_directory_config(
     request: DirectoryConfigRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
-    backend: BackendInstance = Depends(get_backend_instance),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> DirectoryConfigResponse:
     """Update configuration for a specific directory."""
     if request.target_backend_id and request.target_backend_id != backend.instance_id:
@@ -1296,6 +1301,7 @@ async def update_directory_config(
             },
         ) from exc
     except Exception as e:
+        logger.debug("Ignoring a failure in update_directory_config", exc_info=True)
         return DirectoryConfigResponse(
             success=False,
             message=f"Failed to save config: {e}",
@@ -1325,7 +1331,7 @@ async def update_directory_config(
 
 @router.get("/backend", response_model=BackendStatusResponse)
 async def get_backend_status(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> BackendStatusResponse:
     """Get backend system status including workers."""
     from ...job_system.storage import JobStorage
@@ -1411,8 +1417,8 @@ async def get_backend_status(
                         jobs_completed=worker_info.tasks_completed,
                     )
                 )
-        except Exception as e:
-            logger.error(f"Failed to get workers from Redis: {e}")
+        except Exception:
+            logger.exception("Failed to get workers from Redis")
 
         try:
             from ...ultima_control.system_stats_reporter import SystemStatsReporter
@@ -1425,7 +1431,7 @@ async def get_backend_status(
                     reported_stats.to_dict()
                 )
         except Exception as exc:
-            logger.debug("Failed to get system telemetry: %s", exc)
+            logger.debug("Failed to get system telemetry: %s", exc, exc_info=True)
 
     # Get pending job count
     pending_jobs = await backend.job_queue.size()
@@ -1442,6 +1448,7 @@ async def get_backend_status(
             )
             max_workers = cfg.settings.worker_pool.size
         except Exception:
+            logger.debug("Ignoring a failure in get_backend_status", exc_info=True)
             max_workers = None
 
     return BackendStatusResponse(
@@ -1459,7 +1466,7 @@ async def get_backend_status(
 
 @router.get("/memory", response_model=MemoryStatusResponse)
 async def get_memory_status(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> MemoryStatusResponse:
     """Expose process, bounded-cache, worker, and Redis memory gauges."""
     import psutil
@@ -1504,7 +1511,7 @@ async def get_memory_status(
                     )
                 )
         except Exception as exc:
-            logger.debug("Failed to read worker memory telemetry: %s", exc)
+            logger.debug("Failed to read worker memory telemetry: %s", exc, exc_info=True)
 
         try:
             client = cast(Any, backend.redis.client)
@@ -1517,7 +1524,7 @@ async def get_memory_status(
                 key_count=_to_int(await client.dbsize()),
             )
         except Exception as exc:
-            logger.debug("Failed to read Redis memory telemetry: %s", exc)
+            logger.debug("Failed to read Redis memory telemetry: %s", exc, exc_info=True)
 
     return MemoryStatusResponse(
         backend_id=backend.instance_id,
@@ -1629,7 +1636,7 @@ async def get_cluster_stores() -> ClusterStoresResponse:
     try:
         cluster_id = await run_database_call(get_cluster_id)
     except Exception:
-        pass
+        logger.debug("Ignoring a failure in get_cluster_stores", exc_info=True)
 
     backend_id = runtime_env_value("BACKEND_ID") or socket.gethostname()
     secret_key = runtime_env_value("USR_SECRET_KEY") or os.environ.get("USR_SECRET_KEY")
@@ -1656,7 +1663,7 @@ async def get_cluster_stores() -> ClusterStoresResponse:
                     ).first()
                 settings_id = st.id if st else None
     except Exception:
-        pass
+        logger.debug("Ignoring a failure in get_cluster_stores", exc_info=True)
 
     local_ip = BackendInstance._resolve_local_ip()
     api_port = int(
@@ -1681,7 +1688,7 @@ async def get_cluster_stores() -> ClusterStoresResponse:
 
 @router.get("/backends", response_model=AllBackendsResponse)
 async def get_all_backends(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> AllBackendsResponse:
     """Get status of all backends from Redis (distributed mode).
 
@@ -1711,7 +1718,7 @@ async def get_all_backends(
         # Get all backends from Redis
         all_backends = await BackendRegistry.get_all_backends(cast(Any, backend.redis))
 
-        for _backend_id, info in all_backends.items():
+        for info in all_backends.values():
             metadata = info.metadata
             drives = _coerce_remote_drives(metadata)
             workers = _coerce_remote_workers(metadata)
@@ -1753,7 +1760,7 @@ async def get_all_backends(
                             inv_map[inv.hostname] = inv.backend_name
                         inv_map[inv.backend_name] = inv.backend_name
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in get_all_backends", exc_info=True)
 
         from ...redis.worker_registry import WorkerRegistry
         from ...redis.worker_registry import WorkerStatus as WStatus
@@ -1811,7 +1818,7 @@ async def get_all_backends(
                         b_info.max_workers = len(workers)
                         b_info.active_workers = active_count
                 except Exception as exc:
-                    logger.debug("Could not read workers for backend %s: %s", b_info.backend_id, exc)
+                    logger.debug("Could not read workers for backend %s: %s", b_info.backend_id, exc, exc_info=True)
 
             if not b_info.drives and backend.redis is not None:
                 try:
@@ -1855,7 +1862,7 @@ async def get_all_backends(
                                     break
                         b_info.drives = drives
                 except Exception as exc:
-                    logger.debug("Could not read drives for backend %s: %s", b_info.backend_id, exc)
+                    logger.debug("Could not read drives for backend %s: %s", b_info.backend_id, exc, exc_info=True)
 
         return AllBackendsResponse(
             success=True,
@@ -1865,8 +1872,8 @@ async def get_all_backends(
             total_backends=len(backends_list),
         )
 
-    except Exception as e:
-        logger.exception("Failed to get all backends: %s", e)
+    except Exception:
+        logger.exception("Failed to get all backends")
         return AllBackendsResponse(
             success=False,
             local_backend_id=backend.instance_id,
@@ -1878,8 +1885,8 @@ async def get_all_backends(
 
 @router.get("/bootstrap", response_model=SystemBootstrapResponse)
 def get_system_bootstrap(
-    backend: BackendInstance = Depends(get_backend_instance),
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> SystemBootstrapResponse:
     """Return a small bootstrap payload for the WebUI shell."""
     settings_service = SettingsService()
@@ -2007,7 +2014,7 @@ def _get_maintenance_engine(site: str | None = None) -> Any:
         if owner is not None:
             return owner
     except Exception:
-        pass
+        logger.debug("Ignoring a failure in _get_maintenance_engine", exc_info=True)
 
     try:
         db_manager = MultiSiteDatabaseManager()
@@ -2017,13 +2024,13 @@ def _get_maintenance_engine(site: str | None = None) -> Any:
                 if manager and hasattr(manager, "engine") and manager.engine:
                     return manager.engine
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in _get_maintenance_engine", exc_info=True)
         for s in db_manager.get_all_sites():
             mgr = db_manager.get_manager(s)
             if mgr and hasattr(mgr, "engine") and mgr.engine:
                 return mgr.engine
     except Exception:
-        pass
+        logger.debug("Ignoring a failure in _get_maintenance_engine", exc_info=True)
     return None
 
 
@@ -2061,6 +2068,7 @@ def _get_available_database_sites(
                     engine = mgr.engine
                     break
             except Exception:
+                logger.debug("Ignoring a failure in _get_available_database_sites", exc_info=True)
                 continue
 
     if engine and getattr(engine, "dialect", None) and engine.dialect.name == "postgresql":
@@ -2081,7 +2089,7 @@ def _get_available_database_sites(
                     if clean and clean not in sites:
                         sites.append(clean)
         except Exception as exc:
-            logger.debug("Failed to discover database schemas: %s", exc)
+            logger.debug("Failed to discover database schemas: %s", exc, exc_info=True)
 
     if not sites:
         sites = ["management", *SUPPORTED_SITE_KEYS]
@@ -2136,7 +2144,7 @@ def _collect_database_overview(
                                 server_version = str(row[0])
                                 total_cluster_size = int(row[1] or 0)
                         except Exception as exc:
-                            logger.debug("Failed to query database cluster size: %s", exc)
+                            logger.debug("Failed to query database cluster size: %s", exc, exc_info=True)
 
                     tables_rows = conn.execute(
                         text("""
@@ -2253,6 +2261,7 @@ def _collect_database_overview(
                         try:
                             count_res = conn.execute(text(f'SELECT COUNT(*) FROM "{tbl}"')).scalar() or 0
                         except Exception:
+                            logger.debug("Ignoring a failure in _collect_database_overview", exc_info=True)
                             count_res = 0
                         total_live += int(count_res)
                         tables.append(
@@ -2281,8 +2290,8 @@ def _collect_database_overview(
                             tables=tables,
                         )
                     )
-        except Exception as exc:
-            logger.exception("Failed to query database stats for site %s: %s", site, exc)
+        except Exception:
+            logger.exception("Failed to query database stats for site %s", site)
             databases.append(
                 DatabaseOverview(
                     site=site,
@@ -2303,6 +2312,7 @@ def _collect_database_overview(
                     primary_engine = m.engine
                     break
             except Exception:
+                logger.debug("Ignoring a failure in _collect_database_overview", exc_info=True)
                 continue
 
     active_operations = _collect_active_operations(primary_engine)
@@ -2330,10 +2340,10 @@ def _register_database_op(
     table_name: str | None,
     tables_total: int,
 ) -> str:
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     op_id = f"op_{int(time.time() * 1000)}_{operation_type}_{site}"
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     with _active_database_ops_lock:
         _active_database_ops[op_id] = {
             "id": op_id,
@@ -2407,7 +2417,8 @@ def _is_database_op_cancelled(op_id: str) -> bool:
 
 
 def _collect_active_operations(engine: Any = None) -> list[DatabaseActiveOperation]:
-    from datetime import datetime, timezone
+    from datetime import datetime
+
     from sqlalchemy import text
 
     active_ops: list[DatabaseActiveOperation] = []
@@ -2504,7 +2515,7 @@ def _collect_active_operations(engine: Any = None) -> list[DatabaseActiveOperati
                                 heap_blks_total=tot_blks,
                                 heap_blks_scanned=scan_blks,
                                 heap_blks_vacuumed=vac_blks,
-                                started_at=datetime.now(timezone.utc).isoformat(),
+                                started_at=datetime.now(UTC).isoformat(),
                                 duration_seconds=0.0,
                                 status="running",
                                 message=msg,
@@ -2573,14 +2584,14 @@ def _collect_active_operations(engine: Any = None) -> list[DatabaseActiveOperati
                                     progress_percent=pct,
                                     heap_blks_total=tot_blks,
                                     heap_blks_scanned=scan_blks,
-                                    started_at=datetime.now(timezone.utc).isoformat(),
+                                    started_at=datetime.now(UTC).isoformat(),
                                     duration_seconds=0.0,
                                     status="running",
                                     message=msg,
                                 )
                             )
                 except Exception as exc:
-                    logger.debug("Failed querying pg_stat_progress_cluster: %s", exc)
+                    logger.debug("Failed querying pg_stat_progress_cluster: %s", exc, exc_info=True)
 
                 act_rows = conn.execute(
                     text("""
@@ -2610,14 +2621,14 @@ def _collect_active_operations(engine: Any = None) -> list[DatabaseActiveOperati
                             id=f"pg_act_{pid}",
                             operation_type=op_type,
                             site="database",
-                            started_at=datetime.now(timezone.utc).isoformat(),
+                            started_at=datetime.now(UTC).isoformat(),
                             duration_seconds=round(dur, 1),
                             status="running",
                             message=f"PostgreSQL executing: {query_text[:80]}",
                         )
                     )
         except Exception as exc:
-            logger.debug("Failed to query live PostgreSQL maintenance progress: %s", exc)
+            logger.debug("Failed to query live PostgreSQL maintenance progress: %s", exc, exc_info=True)
 
     return active_ops
 
@@ -2654,6 +2665,7 @@ def _execute_vacuum(
                 mgr = db_manager.get_or_create_manager(site)
                 engine = getattr(mgr, "engine", None)
             except Exception:
+                logger.debug("Ignoring a failure in _execute_vacuum", exc_info=True)
                 engine = None
         if not engine:
             continue
@@ -2676,7 +2688,7 @@ def _execute_vacuum(
                         site_tables_map[site] = [str(t) for t in tbls]
                         total_tables_count += len(tbls)
                 except Exception as exc:
-                    logger.debug("Failed to list tables for vacuum on %s: %s", site, exc)
+                    logger.debug("Failed to list tables for vacuum on %s: %s", site, exc, exc_info=True)
                     site_tables_map[site] = []
             else:
                 site_tables_map[site] = [site]
@@ -2715,6 +2727,7 @@ def _execute_vacuum(
                     mgr = db_manager.get_or_create_manager(site)
                     engine = getattr(mgr, "engine", None)
                 except Exception:
+                    logger.debug("Ignoring a failure in _execute_vacuum", exc_info=True)
                     engine = None
             if not engine:
                 continue
@@ -2770,7 +2783,7 @@ def _execute_vacuum(
         )
     except Exception as exc:
         duration = time.monotonic() - start_time
-        logger.exception("Database vacuum failed: %s", exc)
+        logger.exception("Database vacuum failed")
         err_msg = f"Vacuum failed: {exc}"
         _finish_database_op(op_id, success=False, message=err_msg)
         return DatabaseVacuumResponse(
@@ -2805,6 +2818,7 @@ def _execute_analyze(
                 mgr = db_manager.get_or_create_manager(site)
                 engine = getattr(mgr, "engine", None)
             except Exception:
+                logger.debug("Ignoring a failure in _execute_analyze", exc_info=True)
                 engine = None
         if not engine:
             continue
@@ -2827,7 +2841,7 @@ def _execute_analyze(
                         site_tables_map[site] = [str(t) for t in tbls]
                         total_tables_count += len(tbls)
                 except Exception as exc:
-                    logger.debug("Failed to list tables for analyze on %s: %s", site, exc)
+                    logger.debug("Failed to list tables for analyze on %s: %s", site, exc, exc_info=True)
                     site_tables_map[site] = []
             else:
                 site_tables_map[site] = [site]
@@ -2865,6 +2879,7 @@ def _execute_analyze(
                     mgr = db_manager.get_or_create_manager(site)
                     engine = getattr(mgr, "engine", None)
                 except Exception:
+                    logger.debug("Ignoring a failure in _execute_analyze", exc_info=True)
                     engine = None
             if not engine:
                 continue
@@ -2918,7 +2933,7 @@ def _execute_analyze(
         )
     except Exception as exc:
         duration = time.monotonic() - start_time
-        logger.exception("Database analyze failed: %s", exc)
+        logger.exception("Database analyze failed")
         err_msg = f"Analyze failed: {exc}"
         _finish_database_op(op_id, success=False, message=err_msg)
         return DatabaseAnalyzeResponse(
@@ -2963,6 +2978,7 @@ def _execute_reindex(
                     mgr = db_manager.get_or_create_manager(site)
                     engine = getattr(mgr, "engine", None)
                 except Exception:
+                    logger.debug("Ignoring a failure in _execute_reindex", exc_info=True)
                     engine = None
             if not engine:
                 continue
@@ -3020,7 +3036,7 @@ def _execute_reindex(
         err_msg = str(exc)
         if "permission denied" in err_msg.lower() or getattr(getattr(exc, "orig", None), "sqlstate", None) == "42501":
             err_msg = "Reindexing requires table owner privileges. Configure ULTIMA_ARCHIVE_OWNER_DATABASE_URL in .env to enable reindexing."
-        logger.exception("Database reindex failed: %s", exc)
+        logger.exception("Database reindex failed")
         full_err = f"Reindex failed: {err_msg}"
         _finish_database_op(op_id, success=False, message=full_err)
         return DatabaseReindexResponse(
@@ -3035,8 +3051,8 @@ def _execute_reindex(
 @router.get("/database", response_model=DatabaseOverviewResponse)
 @router.get("/database/overview", response_model=DatabaseOverviewResponse)
 async def get_database_overview(
-    backend: BackendInstance = Depends(get_backend_instance),
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> DatabaseOverviewResponse:
     """Return database status, metrics, table sizes, bloat, and active operations for all sites."""
     return await asyncio.to_thread(_collect_database_overview, backend.instance_id, config)
@@ -3045,7 +3061,7 @@ async def get_database_overview(
 @router.post("/database/vacuum", response_model=DatabaseVacuumResponse)
 async def vacuum_database(
     request: DatabaseVacuumRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> DatabaseVacuumResponse:
     """Run VACUUM on database tables (supports options: full, analyze, freeze).
 
@@ -3057,7 +3073,7 @@ async def vacuum_database(
 @router.post("/database/analyze", response_model=DatabaseAnalyzeResponse)
 async def analyze_database(
     request: DatabaseAnalyzeRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> DatabaseAnalyzeResponse:
     """Run ANALYZE on database tables to update planner statistics.
 
@@ -3069,7 +3085,7 @@ async def analyze_database(
 @router.post("/database/reindex", response_model=DatabaseReindexResponse)
 async def reindex_database(
     request: DatabaseReindexRequest,
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> DatabaseReindexResponse:
     """Rebuild indexes for database tables or schemas.
 
@@ -3112,9 +3128,9 @@ async def cancel_database_operation(
                         conn.execute(text("SELECT pg_cancel_backend(:pid)"), {"pid": pid})
                         cancelled_count += 1
                     except Exception:
-                        pass
+                        logger.debug("Ignoring a failure in cancel_database_operation", exc_info=True)
         except Exception as exc:
-            logger.debug("Failed to cancel PG backend query: %s", exc)
+            logger.debug("Failed to cancel PG backend query: %s", exc, exc_info=True)
 
     return DatabaseCancelResponse(
         success=True,

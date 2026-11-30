@@ -419,7 +419,7 @@ class Limits:
 
             planner_setting = _persisted_job_execution_setting("ledger_planner_batch")
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in load", exc_info=True)
         planner_default = (
             resolved["batch"]
             if configured_batch and configured_batch.strip()
@@ -2609,7 +2609,7 @@ class ExecutionLedger:
             row = history.get(task_id)
             if row is not None and row.definition_json:
                 payload = json.loads(row.definition_json)
-            elif task_id in definitions and definitions[task_id]:
+            elif definitions.get(task_id):
                 payload = json.loads(definitions[task_id])
             elif row is not None:
                 payload = {

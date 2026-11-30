@@ -2,7 +2,7 @@ import os
 import socket
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, Self, cast
+from typing import Any, ClassVar, Literal, Self, cast
 from urllib.parse import unquote, urlparse
 
 from pydantic import (
@@ -22,11 +22,10 @@ from ultima_scraper_api.config import Network as USAPINetwork
 from ultima_scraper_api.config import OnlyFansAPIConfig as USAOnlyFansAPIConfig
 from ultima_scraper_api.config import PrivacyAPIConfig as USAPrivacyAPIConfig
 from ultima_scraper_api.config import Proxy as USAPIProxy
-from ultima_scraper_api.config import ProxyGroupSettings
+from ultima_scraper_api.config import ProxyGroupSettings, UltimaScraperAPIConfig
 from ultima_scraper_api.config import Redis as USAPIRedisConfig
 from ultima_scraper_api.config import Settings as USAPISettings
 from ultima_scraper_api.config import Sites as USASites
-from ultima_scraper_api.config import UltimaScraperAPIConfig
 from ultima_scraper_api.config import Webhook as USAPIWebhook
 from ultima_scraper_api.config import Webhooks as USAPIWebhooks
 from ultima_scraper_core import runtime_env_value
@@ -35,6 +34,7 @@ from ultima_scraper_db_archive.crypto import (
     encrypt_secret_value,
 )
 
+from .helpers.errors import InvalidValueTypeError
 from .security import (
     DEFAULT_LOCAL_HOSTS,
     DEFAULT_LOCAL_ORIGINS,
@@ -348,7 +348,7 @@ class DownloadPathSetup(GlobalXPathSetup):
         if not value:
             return {}
         if not isinstance(value, dict):
-            raise ValueError("site directory aliases must be an object")
+            raise InvalidValueTypeError("site directory aliases must be an object")
 
         normalized: dict[str, list[str]] = {}
         for site_key, raw_aliases in value.items():
@@ -361,7 +361,7 @@ class DownloadPathSetup(GlobalXPathSetup):
             if isinstance(raw_aliases, str):
                 raw_aliases = [raw_aliases]
             if not isinstance(raw_aliases, (list, tuple)):
-                raise ValueError(
+                raise InvalidValueTypeError(
                     f"site directory aliases for {cleaned_key} must be a list"
                 )
 

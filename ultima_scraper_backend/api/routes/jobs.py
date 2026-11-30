@@ -14,14 +14,106 @@ import asyncio
 import json
 import logging
 import mimetypes
-from collections.abc import AsyncIterable, Iterable
+from collections.abc import AsyncIterable, Iterable, Mapping, Sequence
 from contextlib import aclosing, asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import insert, or_
+from sqlalchemy.exc import SQLAlchemyError
+from ultima_scraper_api import ContentType
+
+from ...config import UltimaScraperCollectionConfig
 from ...database.threads import run_database_call
+from ...database.write_queue import DatabaseWriteOperation, stable_command_id
+from ...helpers import resolve_user_identifier
+from ...helpers.background_tasks import spawn_background_task
+from ...job_system import (
+    Job,
+    JobManager,
+    JobStatus,
+    JobStorage,
+    Task,
+    TaskState,
+    TaskType,
+    build_job,
+    build_task,
+    get_subscribed_auths,
+    mps_state,
+)
+from ...job_system.event_log import EventLog, EventType
+from ...job_system.models import JobConfig, JobSource
+from ...job_system.mps_attempt import StaleTaskDefinition
+from ...job_system.payloads import DownloadTaskPayload, ScrapeTaskPayload
+from ...job_system.storage import TaskLoadLimitExceeded
+from ...job_system.templates import (
+    JobTemplate,
+    JobTemplateStore,
+    JobTemplateTaskDefinition,
+)
+from ...manager import BackendManager
+from ...models.backend import BackendInstance
+from ...redis_events import publish_ws_event
+from ..dependencies import get_backend_instance, get_backend_manager, get_config
 from ..job_update_body import read_job_update, request_body_schema
+from .job_central_store import (
+    _central_task_insert_batch_size,
+    _central_task_row_batches,
+    _fetch_central_task_detail_sync,
+    _fetch_central_task_details_sync,
+    _find_job_ids_older_than_sync,
+    _job_requires_cancellation_before_delete,
+    _mark_central_jobs_failed_sync,
+    _normalize_supported_site_name,
+    _purge_job_tasks_sync,
+    _restore_central_ghost_jobs_sync,
+)
+from .job_schemas import (
+    ActiveTaskDetail,
+    ActiveTaskListResponse,
+    CreateJobRequest,
+    CreateJobTemplateFromJobRequest,
+    CreateJobTemplateFromTasksRequest,
+    CreateJobTemplateRequest,
+    DeleteJobFailure,
+    DeleteJobsRequest,
+    DeleteJobsResponse,
+    InstantiateTemplateRequest,
+    JobDetailResponse,
+    JobErrorStats,
+    JobListResponse,
+    JobResponse,
+    JobRuntimeSamplesPage,
+    JobTemplateCreateBase,
+    JobTemplateResponse,
+    JsonValue,
+    RetryJobRequest,
+    TaskDetail,
+    TaskPageResponse,
+    TaskPayload,
+    TaskStats,
+    TemplateEntry,
+    UpdateJobRequest,
+)
+from .job_template_requests import (
+    ALL_SCRAPABLE_TYPES,
+    CONTENT_TYPE_MAP,
+    _build_schedule_from_request,
+    _coerce_json_mapping,
+    _normalize_bool,
+    _normalize_content_type,
+    _normalize_max_items,
+    _normalize_nonnegative_int,
+    _normalize_paid_feed_content_types,
+    _parameter_definitions_from_payloads,
+    _payload_to_template,
+    _payload_to_template_payload,
+    _template_to_response,
+)
 from .job_views import (
     ACTIVE_LIVE_JOB_STATUSES,
     ACTIVE_MATERIALIZATION_STATUSES,
@@ -49,99 +141,6 @@ from .job_views import (
     _task_result_output,
     _ui_task_type,
 )
-from .job_template_requests import (
-    ALL_SCRAPABLE_TYPES,
-    CONTENT_TYPE_MAP,
-    _build_schedule_from_request,
-    _coerce_json_mapping,
-    _normalize_bool,
-    _normalize_content_type,
-    _normalize_max_items,
-    _normalize_nonnegative_int,
-    _normalize_paid_feed_content_types,
-    _parameter_definitions_from_payloads,
-    _payload_to_template,
-    _payload_to_template_payload,
-    _template_to_response,
-)
-from .job_central_store import (
-    _central_task_insert_batch_size,
-    _central_task_row_batches,
-    _fetch_central_task_detail_sync,
-    _fetch_central_task_details_sync,
-    _find_job_ids_older_than_sync,
-    _job_requires_cancellation_before_delete,
-    _mark_central_jobs_failed_sync,
-    _normalize_supported_site_name,
-    _purge_job_tasks_sync,
-    _restore_central_ghost_jobs_sync,
-)
-from .job_schemas import (
-    JsonValue,
-    TaskPayload,
-    CreateJobRequest,
-    CreateJobTemplateRequest,
-    UpdateJobRequest,
-    RetryJobRequest,
-    DeleteJobsRequest,
-    DeleteJobFailure,
-    DeleteJobsResponse,
-    TaskStats,
-    JobErrorStats,
-    JobResponse,
-    TaskDetail,
-    ActiveTaskDetail,
-    ActiveTaskListResponse,
-    JobRuntimeSamplesPage,
-    JobDetailResponse,
-    TaskPageResponse,
-    JobTemplateResponse,
-    JobTemplateCreateBase,
-    CreateJobTemplateFromTasksRequest,
-    CreateJobTemplateFromJobRequest,
-    TemplateEntry,
-    InstantiateTemplateRequest,
-    JobListResponse,
-)
-
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import insert, or_
-from sqlalchemy.exc import SQLAlchemyError
-from ultima_scraper_api import ContentType
-
-from ...config import UltimaScraperCollectionConfig
-from ...database.write_queue import DatabaseWriteOperation, stable_command_id
-from ...helpers import resolve_user_identifier
-from ...helpers.background_tasks import spawn_background_task
-from ...job_system import (
-    Job,
-    JobManager,
-    JobStatus,
-    JobStorage,
-    Task,
-    TaskState,
-    TaskType,
-    build_job,
-    build_task,
-    get_subscribed_auths,
-)
-from ...job_system import mps_state
-from ...job_system.event_log import EventLog, EventType
-from ...job_system.models import JobConfig, JobSource
-from ...job_system.payloads import DownloadTaskPayload, ScrapeTaskPayload
-from ...job_system.storage import TaskLoadLimitExceeded
-from ...job_system.mps_attempt import StaleTaskDefinition
-from ...job_system.templates import (
-    JobTemplate,
-    JobTemplateStore,
-    JobTemplateTaskDefinition,
-)
-from ...manager import BackendManager
-from ...models.backend import BackendInstance
-from ..dependencies import get_backend_instance, get_backend_manager, get_config
-from ...redis_events import publish_ws_event
 
 if TYPE_CHECKING:
     from ultima_scraper_backend.models.backend import BackendInstance
@@ -179,7 +178,6 @@ def _redis_zrange_has_members(raw_members: object) -> bool:
 def _fetch_central_error_stats_sync(job_id: str) -> JobErrorStats:
     from sqlalchemy import func as sa_func
     from sqlmodel import select as sql_select
-
     from ultima_scraper_db_archive.global_db import (
         CentralTaskModel,
         global_session,
@@ -223,7 +221,7 @@ async def _mark_central_jobs_failed(
             error_message=error_message,
         )
     except Exception as exc:
-        logger.warning("Failed to mark ghost jobs as failed in central DB: %s", exc)
+        logger.warning("Failed to mark ghost jobs as failed in central DB: %s", exc, exc_info=True)
 
 
 async def _restore_central_ghost_jobs(job_statuses: Mapping[str, str]) -> None:
@@ -232,7 +230,7 @@ async def _restore_central_ghost_jobs(job_statuses: Mapping[str, str]) -> None:
     try:
         await asyncio.to_thread(_restore_central_ghost_jobs_sync, job_statuses)
     except Exception as exc:
-        logger.warning("Failed to restore recovered ghost jobs in central DB: %s", exc)
+        logger.warning("Failed to restore recovered ghost jobs in central DB: %s", exc, exc_info=True)
 
 
 async def _redis_zrevrange(
@@ -268,7 +266,9 @@ async def _redis_pipeline_execute(
     return cast(list[object], await pipe.execute())
 
 
-from ...job_system.resources import task_insert_max_bytes as _central_task_insert_max_bytes
+from ...job_system.resources import (
+    task_insert_max_bytes as _central_task_insert_max_bytes,
+)
 
 
 def _persist_central_job_submission_sync(
@@ -330,7 +330,7 @@ def _persist_central_job_submission_sync(
                 session.execute(insert(CentralTaskModel), rows)
             # Recovery measures inactivity from publication, even when building
             # the bounded batches took longer than its normal grace period.
-            existing.last_event_at = datetime.now(timezone.utc)
+            existing.last_event_at = datetime.now(UTC)
             session.commit()
         except Exception:
             session.rollback()
@@ -429,9 +429,13 @@ def _task_progress(task: Task | Any) -> tuple[float, int, int | None]:
     if items_total is not None and items_processed > items_total:
         items_total = items_processed
 
-    if items_total is None and items_processed > 0 and task.result:
-        if getattr(task.result, "success", False):
-            items_total = items_processed
+    if (
+        items_total is None
+        and items_processed > 0
+        and task.result
+        and getattr(task.result, "success", False)
+    ):
+        items_total = items_processed
 
     progress = 0.0
     if items_total and items_total > 0:
@@ -479,7 +483,7 @@ def _task_to_detail(task: Task) -> TaskDetail:
                 if key not in task_payload:
                     task_payload[key] = value
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _task_to_detail", exc_info=True)
 
     is_paid_content_feed = (
         isinstance(task.payload, ScrapeTaskPayload) and task.payload.paid_content_feed
@@ -518,14 +522,14 @@ def _task_to_detail(task: Task) -> TaskDetail:
     elif isinstance(result_metrics, dict) and "resolved_route_url" in result_metrics:
         proxy_url = result_metrics.get("resolved_route_url")
     elif "guest_proxy_url" in task_payload:
-        proxy_url = cast(Optional[str], task_payload.get("guest_proxy_url"))
+        proxy_url = cast(str | None, task_payload.get("guest_proxy_url"))
     elif "proxy_url" in task_payload:
-        proxy_url = cast(Optional[str], task_payload.get("proxy_url"))
+        proxy_url = cast(str | None, task_payload.get("proxy_url"))
 
     if isinstance(result_output, dict) and "proxy_routes" in result_output:
-        proxy_routes = cast(Optional[list[Optional[str]]], result_output.get("proxy_routes"))
+        proxy_routes = cast(list[str | None] | None, result_output.get("proxy_routes"))
     elif isinstance(result_metrics, dict) and "proxy_routes" in result_metrics:
-        proxy_routes = cast(Optional[list[Optional[str]]], result_metrics.get("proxy_routes"))
+        proxy_routes = cast(list[str | None] | None, result_metrics.get("proxy_routes"))
     elif "guest_proxy_url" in task_payload or "guest_fallback_proxy_urls" in task_payload:
         from ...job_system.handlers.scrape.handler import _build_guest_proxy_routes
 
@@ -583,6 +587,7 @@ def _fetch_durable_headers_sync(job_ids: list[str]) -> dict[str, dict[str, Any]]
     from contextlib import nullcontext
 
     from ultima_scraper_db_archive.global_db import global_session
+
     from ...database.job_history import headers
     from ...job_system.ledger import ExecutionLedger, owns
 
@@ -653,7 +658,6 @@ def _fetch_central_task_page_sync(
     error_only: bool = False,
 ) -> TaskPageResponse:
     from sqlmodel import select as sql_select
-
     from ultima_scraper_db_archive.global_db import (
         CentralTaskModel,
         global_session,
@@ -778,8 +782,8 @@ async def _fetch_event_log_task_page(
 
 
 def _tasks_to_template_definitions(
-    tasks: Sequence["Task | JobSystemTask"],
-) -> list["JobTemplateTaskDefinition"]:
+    tasks: Sequence[Task | JobSystemTask],
+) -> list[JobTemplateTaskDefinition]:
     from ...job_system.models import TaskType as JobSystemTaskType
     from ...job_system.templates import JobTemplateTaskDefinition
 
@@ -827,10 +831,10 @@ def _tasks_to_template_definitions(
 
 def _build_template_from_request(
     request: JobTemplateCreateBase,
-    tasks: Sequence["Task | JobSystemTask"],
+    tasks: Sequence[Task | JobSystemTask],
     *,
     metadata: dict[str, JsonValue],
-) -> "JobTemplate":
+) -> JobTemplate:
     from ...job_system.templates import BackendStrategy, JobTemplate, RetryPolicy
 
     retry_policy = (
@@ -971,8 +975,8 @@ async def _resolve_auth_from_subscription(
         )
         return first_sub.auth_id
 
-    except Exception as e:
-        logger.error(f"Error resolving auth from subscription: {e}", exc_info=True)
+    except Exception:
+        logger.exception("Error resolving auth from subscription")
         return None
 
 
@@ -991,7 +995,6 @@ async def _resolve_auth_from_message_history(
         from sqlalchemy import case
         from sqlalchemy import func as sa_func
         from sqlmodel import select as sql_select
-
         from ultima_scraper_db_archive import MessageModel, UserAuthModel
 
         def _lookup_message_history() -> list[int]:
@@ -1064,12 +1067,8 @@ async def _resolve_auth_from_message_history(
             "" if len(auth_ids) == 1 else "s",
         )
         return selected_auth_id
-    except Exception as exc:
-        logger.error(
-            "Error resolving auth from message history: %s",
-            exc,
-            exc_info=True,
-        )
+    except Exception:
+        logger.exception("Error resolving auth from message history")
         return None
 
 
@@ -1135,7 +1134,6 @@ async def _normalize_auth_id_for_site(
     account: Any | None = None
     try:
         from sqlmodel import select as sql_select
-
         from ultima_scraper_db_archive import UserAuthModel
 
         site_db = backend_manager.multi_site_db_manager.get_or_create_manager(
@@ -1178,6 +1176,7 @@ async def _normalize_auth_id_for_site(
             parsed_auth_id,
             site_name,
             exc,
+            exc_info=True,
         )
         return parsed_auth_id
 
@@ -1693,8 +1692,8 @@ async def _prepare_created_job(request, backend: BackendInstance, backend_manage
 @router.post("", response_model=JobResponse, openapi_extra={"requestBody": request_body_schema(CreateJobRequest)})
 async def create_job(
     request: Request,
-    backend: BackendInstance = Depends(get_backend_instance),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> JobResponse:
     """Read a submission incrementally, retaining its public JSON request schema."""
     if backend.redis is None or not backend.redis.is_connected:
@@ -1827,8 +1826,8 @@ async def _create_job(
 @router.post("/templates/from-tasks", response_model=JobTemplateResponse)
 async def create_job_template_from_tasks(
     request: CreateJobTemplateFromTasksRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> JobTemplateResponse:
     """Create a job template from task payloads."""
     if not backend.redis or not backend.redis.is_connected:
@@ -1863,7 +1862,7 @@ async def create_job_template_from_tasks(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        logger.error("Failed to create job template: %s", exc, exc_info=True)
+        logger.exception("Failed to create job template")
         raise HTTPException(
             status_code=500, detail="Failed to create job template"
         ) from exc
@@ -1874,7 +1873,7 @@ async def create_job_template_from_tasks(
 @router.post("/templates/from-job", response_model=JobTemplateResponse)
 async def create_job_template_from_job(
     request: CreateJobTemplateFromJobRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> JobTemplateResponse:
     """Create a job template from an existing job."""
     if not backend.redis or not backend.redis.is_connected:
@@ -1918,7 +1917,7 @@ async def create_job_template_from_job(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        logger.error("Failed to create job template: %s", exc, exc_info=True)
+        logger.exception("Failed to create job template")
         raise HTTPException(
             status_code=500, detail="Failed to create job template"
         ) from exc
@@ -1928,7 +1927,7 @@ async def create_job_template_from_job(
 
 @router.get("/templates", response_model=list[JobTemplateResponse])
 async def list_templates(
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> list[JobTemplateResponse]:
     """List all available job templates."""
     if not backend.redis or not backend.redis.is_connected:
@@ -1941,7 +1940,7 @@ async def list_templates(
 @router.get("/templates/{template_id}", response_model=JobTemplateResponse)
 async def get_template(
     template_id: str,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> JobTemplateResponse:
     """Get a specific job template by ID."""
     if not backend.redis or not backend.redis.is_connected:
@@ -1959,8 +1958,8 @@ async def get_template(
 async def instantiate_template(
     template_id: str,
     request: InstantiateTemplateRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> JobResponse:
     """Instantiate a job template with the given parameter values and enqueue the job."""
     if not backend.redis or not backend.redis.is_connected:
@@ -2022,12 +2021,7 @@ async def instantiate_template(
                 param_values, created_by=request.created_by
             )
         except (ValueError, KeyError) as exc:
-            logger.error(
-                "instantiate_template failed for %s: %s",
-                entry.username,
-                exc,
-                exc_info=True,
-            )
+            logger.exception("instantiate_template failed for %s", entry.username)
             errors.append(f"{entry.username}: {exc}")
             continue
 
@@ -2136,8 +2130,8 @@ EXECUTION_REPLAY_MAX_LAG = 5000
 
 @router.get("/execution-events")
 async def execution_events(
-    after: int | None = Query(None, ge=0),
-    limit: int = Query(100, ge=1, le=500),
+    after: Annotated[int | None, Query(ge=0)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> dict[str, Any]:
     """Replay committed lifecycle events; an omitted cursor starts at the head."""
     from ...job_system.ledger import ExecutionLedger
@@ -2155,9 +2149,9 @@ async def execution_events(
 @router.get("/{job_id}/attempts")
 async def execution_attempts(
     job_id: str,
-    after_task: str = Query(""),
-    after_attempt: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=500),
+    after_task: Annotated[str, Query()] = "",
+    after_attempt: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> dict[str, Any]:
     from ...job_system.ledger import ExecutionLedger
     ledger = ExecutionLedger()
@@ -2192,22 +2186,17 @@ async def resume_execution(job_id: str):
 
 @router.get("", response_model=JobListResponse)
 async def list_jobs(
-    status: Optional[JobStatus] = Query(None, description="Filter by status"),
-    search: str | None = Query(
-        None, description="Search by job ID, name, type, or task username"
-    ),
-    include_tasks: bool = Query(
-        False,
-        description="Compatibility flag. Task arrays are no longer included in list responses.",
-    ),
-    include_api_commands: bool = Query(True, description="Include internal API command jobs"),
-    page: int = Query(1, ge=1, description="Page number"),
-    page_size: int = Query(50, ge=1, le=200, description="Items per page"),
-    job_type: str | None = Query(None, description="Filter by job type", alias="type"),
-    owner: str | None = Query(None, description="Filter by job creator / owner"),
-    schedule: str | None = Query(None, description="Filter by schedule ('scheduled' or 'manual')"),
-    site: str | None = Query(None, description="Filter by site"),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    status: Annotated[JobStatus | None, Query(description="Filter by status")] = None,
+    search: Annotated[str | None, Query(description="Search by job ID, name, type, or task username")] = None,
+    include_tasks: Annotated[bool, Query(description="Compatibility flag. Task arrays are no longer included in list responses.")] = False,
+    include_api_commands: Annotated[bool, Query(description="Include internal API command jobs")] = True,
+    page: Annotated[int, Query(ge=1, description="Page number")] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200, description="Items per page")] = 50,
+    job_type: Annotated[str | None, Query(description="Filter by job type", alias="type")] = None,
+    owner: Annotated[str | None, Query(description="Filter by job creator / owner")] = None,
+    schedule: Annotated[str | None, Query(description="Filter by schedule ('scheduled' or 'manual')")] = None,
+    site: Annotated[str | None, Query(description="Filter by site")] = None,
 ) -> JobListResponse:
     """List jobs with optional filtering.
 
@@ -2227,7 +2216,6 @@ async def list_jobs(
     import json
 
     from sqlmodel import select as sql_select
-
     from ultima_scraper_db_archive.global_db import (
         CentralJobModel,
         CentralTaskModel,
@@ -2381,6 +2369,7 @@ async def list_jobs(
                     config_blob = json.loads(raw_config)
                     redis_configs[job_id] = JobConfig.from_dict(config_blob)
                 except Exception:
+                    logger.debug("Ignoring a failure in list_jobs", exc_info=True)
                     continue
 
             for job_id, raw_task_index in zip(job_ids, task_index_results, strict=True):
@@ -2803,6 +2792,7 @@ async def list_jobs(
                             if isinstance(raw_cfg, (str, bytes, bytearray)):
                                 cfg_obj = JobConfig.from_dict(json.loads(raw_cfg))
                         except Exception:
+                            logger.debug("Ignoring a failure in list_jobs", exc_info=True)
                             cfg_obj = None
                         if cfg_obj is None:
                             continue
@@ -2934,6 +2924,7 @@ async def list_jobs(
                                 logger.debug(
                                     "Backfill of Redis jobs to central DB failed: %s",
                                     bf_err,
+                                    exc_info=True,
                                 )
 
                         asyncio.get_event_loop().run_in_executor(
@@ -2941,7 +2932,7 @@ async def list_jobs(
                         )
 
             except Exception as rf_err:
-                logger.debug("Redis fallback scan for missing jobs failed: %s", rf_err)
+                logger.debug("Redis fallback scan for missing jobs failed: %s", rf_err, exc_info=True)
 
         return JobListResponse(
             jobs=all_jobs,
@@ -2972,9 +2963,9 @@ async def list_jobs(
 
 @router.get("/active-tasks", response_model=ActiveTaskListResponse)
 async def list_active_tasks(
-    limit_jobs: int = Query(120, ge=1, le=1000),
-    limit_tasks: int = Query(250, ge=1, le=100000),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    limit_jobs: Annotated[int, Query(ge=1, le=1000)] = 120,
+    limit_tasks: Annotated[int, Query(ge=1, le=100000)] = 250,
 ) -> ActiveTaskListResponse:
     from ...job_system.ledger import ExecutionLedger
     tasks = []
@@ -2996,9 +2987,9 @@ async def list_active_tasks(
 )
 async def get_job_runtime_samples(
     job_id: str,
-    after_id: str | None = Query(None, pattern=r"^\d+-\d+$"),
-    limit: int = Query(10_000, ge=1, le=10_000),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    after_id: Annotated[str | None, Query(pattern=r"^\d+-\d+$")] = None,
+    limit: Annotated[int, Query(ge=1, le=10_000)] = 10_000,
 ) -> JobRuntimeSamplesPage:
     if backend.redis is None or not backend.redis.is_connected:
         raise HTTPException(status_code=503, detail="Redis is unavailable")
@@ -3012,11 +3003,8 @@ async def get_job_runtime_samples(
 @router.get("/{job_id}", response_model=JobDetailResponse)
 async def get_job(
     job_id: str,
-    include_tasks: bool = Query(
-        False,
-        description="Compatibility flag. Use /jobs/{job_id}/tasks for paged task drilldown.",
-    ),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    include_tasks: Annotated[bool, Query(description="Compatibility flag. Use /jobs/{job_id}/tasks for paged task drilldown.")] = False,
 ) -> JobDetailResponse:
     """Get detailed job information by ID.
 
@@ -3030,7 +3018,6 @@ async def get_job(
     import json
 
     from sqlmodel import select as sql_select
-
     from ultima_scraper_db_archive.global_db import (
         CentralJobModel,
         CentralTaskModel,
@@ -3105,7 +3092,7 @@ async def get_job(
                 task_stats = _build_task_stats_model(
                     await storage.get_job_task_stats(job_id)
                 )
-                task_stats_observed_at_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+                task_stats_observed_at_ms = int(datetime.now(UTC).timestamp() * 1000)
                 last_activity_at = (
                     redis_job.updated_at
                     or redis_job.completed_at
@@ -3122,6 +3109,7 @@ async def get_job(
                     "Failed to load Redis job %s: %s",
                     job_id,
                     redis_error,
+                    exc_info=True,
                 )
 
         durable_header = None
@@ -3146,7 +3134,7 @@ async def get_job(
                     storage._client(), job_id, limit=64
                 )
             except Exception as trace_error:
-                logger.debug("Failed to load MPS refill trace for job %s: %s", job_id, trace_error)
+                logger.debug("Failed to load MPS refill trace for job %s: %s", job_id, trace_error, exc_info=True)
 
         def _fetch_db_tasks() -> list[TaskDetail]:
             from sqlalchemy import func as sa_func
@@ -3217,6 +3205,7 @@ async def get_job(
                     _fetch_central_error_stats_sync, job_id
                 )
             except Exception:
+                logger.debug("Ignoring a failure in get_job", exc_info=True)
                 error_stats = JobErrorStats(total=0, groups={})
 
         # Parse args JSON
@@ -3297,7 +3286,7 @@ async def get_job(
             result_error = result_error or GHOST_JOB_ERROR
             if task_stats.total == 0 and expected_task_count > 0:
                 task_stats.total = expected_task_count
-            ghost_completed_at = datetime.now(timezone.utc).isoformat()
+            ghost_completed_at = datetime.now(UTC).isoformat()
             completed_at_value = completed_at_value or ghost_completed_at
             last_activity_at = ghost_completed_at
             await _mark_central_jobs_failed([job_id], error_message=result_error)
@@ -3371,15 +3360,13 @@ async def get_job(
 @router.get("/{job_id}/tasks", response_model=TaskPageResponse)
 async def get_job_tasks(
     job_id: str,
-    cursor: str | None = Query(
-        None, description="Cursor returned by the previous task page"
-    ),
-    offset: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=1000),
-    state: str | None = Query(None, description="Optional task-state filter"),
-    task_type: str | None = Query(None, description="Optional task-type filter"),
-    error_only: bool = Query(False, description="Only return tasks with errors"),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    cursor: Annotated[str | None, Query(description="Cursor returned by the previous task page")] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+    state: Annotated[str | None, Query(description="Optional task-state filter")] = None,
+    task_type: Annotated[str | None, Query(description="Optional task-type filter")] = None,
+    error_only: Annotated[bool, Query(description="Only return tasks with errors")] = False,
 ) -> TaskPageResponse:
     """Get paginated tasks for a job.
 
@@ -3475,9 +3462,9 @@ async def get_job_tasks(
 @router.get("/{job_id}/tasks/{task_id}/evidence/{selection_id}")
 async def get_task_media_evidence(
     job_id: str, task_id: str, selection_id: str,
-    kind: str = Query("download_results"), after: int = Query(-1, ge=-1),
-    limit: int = Query(100, ge=1),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    kind: Annotated[str, Query()] = "download_results", after: Annotated[int, Query(ge=-1)] = -1,
+    limit: Annotated[int, Query(ge=1)] = 100,
 ) -> dict[str, Any]:
     """Return one task-owned evidence page without loading its full report."""
     from ...database.media_selection import MediaSelectionStore, page_byte_budget
@@ -3502,8 +3489,8 @@ async def stream_job_task_download_file(
     job_id: str,
     task_id: str,
     result_index: int,
-    backend: BackendInstance = Depends(get_backend_instance),
-    config: UltimaScraperCollectionConfig = Depends(get_config),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> FileResponse:
     """Stream the exact local file retained in a download task result.
 
@@ -3553,12 +3540,12 @@ async def stream_job_task_download_file(
 @router.get("/{job_id}/tasks/stream")
 async def stream_job_tasks(
     job_id: str,
-    cursor: str | None = Query(None, description="Optional starting cursor"),
-    batch_size: int = Query(100, ge=1, le=1000),
-    state: str | None = Query(None, description="Optional task-state filter"),
-    task_type: str | None = Query(None, description="Optional task-type filter"),
-    error_only: bool = Query(False, description="Only stream tasks with errors"),
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    cursor: Annotated[str | None, Query(description="Optional starting cursor")] = None,
+    batch_size: Annotated[int, Query(ge=1, le=1000)] = 100,
+    state: Annotated[str | None, Query(description="Optional task-state filter")] = None,
+    task_type: Annotated[str | None, Query(description="Optional task-type filter")] = None,
+    error_only: Annotated[bool, Query(description="Only stream tasks with errors")] = False,
 ):
     """Stream all tasks for a job using Server-Sent Events (SSE).
 
@@ -3632,7 +3619,7 @@ async def stream_job_tasks(
 
             yield "data: [DONE]\n\n"
         except Exception as e:
-            logger.error(f"Error streaming tasks for job {job_id}: {e}")
+            logger.exception(f"Error streaming tasks for job {job_id}")
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
@@ -3642,7 +3629,7 @@ async def stream_job_tasks(
 async def create_job_template_from_job_id(
     job_id: str,
     request: CreateJobTemplateRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> JobTemplateResponse:
     """Create a job template from an existing job."""
     if backend.redis is None or not backend.redis.is_connected:
@@ -3694,8 +3681,8 @@ async def create_job_template_from_job_id(
 async def update_job(
     job_id: str,
     request: Request,
-    backend: BackendInstance = Depends(get_backend_instance),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> JobResponse:
     """Update metadata or stream task replacement inputs into durable storage."""
     # Direct Python callers already have a validated model.
@@ -3746,8 +3733,8 @@ async def update_job(
 async def _update_job(
     job_id: str,
     request: UpdateJobRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     *,
     streamed_tasks: AsyncIterable[Task] | None = None,
 ) -> JobResponse:
@@ -3815,7 +3802,7 @@ async def _update_job(
 async def retry_job(
     job_id: str,
     request: RetryJobRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> JobResponse:
     """Retry a job by cloning failed tasks and overriding the auth ID.
 
@@ -3834,7 +3821,6 @@ async def retry_job(
         )
 
     from sqlmodel import select as sql_select
-
     from ultima_scraper_db_archive import UserAuthModel
     from ultima_scraper_db_archive.global_db import (
         CentralJobModel,
@@ -3943,7 +3929,7 @@ async def retry_job(
             # Persist to central DB
             with global_session() as session:
                 try:
-                    now_dt = datetime.now(timezone.utc)
+                    now_dt = datetime.now(UTC)
                     original_db_job = session.exec(
                         sql_select(CentralJobModel).where(
                             CentralJobModel.job_id == original_job.job_id
@@ -3982,7 +3968,7 @@ async def retry_job(
                         batch_size=insert_batch_size,
                     ):
                         session.execute(insert(CentralTaskModel), rows)
-                    db_job.last_event_at = datetime.now(timezone.utc)
+                    db_job.last_event_at = datetime.now(UTC)
                     session.commit()
                 except Exception:
                     session.rollback()
@@ -4047,7 +4033,7 @@ async def retry_job(
 @router.post("/{job_id}/prioritize")
 async def prioritize_job(
     job_id: str,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> dict[str, str | int]:
     """Boost a running job so its queued tasks are claimed before others.
 
@@ -4093,8 +4079,8 @@ async def prioritize_job(
 async def _run_cancel_cleanup(redis_manager: Any, job_id: str) -> None:
     try:
         await JobManager(redis_manager).finalize_job_cancellation(job_id)
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("Deferred cancel cleanup failed for %s: %s", job_id, exc)
+    except Exception:
+        logger.exception("Deferred cancel cleanup failed for %s", job_id)
 
 
 def _schedule_cancel_cleanup(redis_manager: Any, job_id: str) -> None:
@@ -4107,7 +4093,7 @@ def _schedule_cancel_cleanup(redis_manager: Any, job_id: str) -> None:
 @router.post("/{job_id}/cancel")
 async def cancel_job(
     job_id: str,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> dict[str, str]:
     """Cancel a pending or running job immediately.
 
@@ -4149,7 +4135,7 @@ async def cancel_job(
     if job.metadata.get("execution_engine") == "ledger":
         return {"job_id": job_id, "status": job.state.value}
     stale_definition = False
-    completed_at = datetime.now(timezone.utc).isoformat()
+    completed_at = datetime.now(UTC).isoformat()
     try:
         status_result = await job_manager.database_writes.submit(
             DatabaseWriteOperation.SYNC_JOB_STATUS,
@@ -4215,7 +4201,7 @@ async def _purge_remaining_tasks_background(job_id: str, storage: Any = None) ->
                 client = getattr(storage, "_client", lambda: storage.redis.client)()
                 await client.srem(storage.PENDING_TASK_PURGE_KEY, job_id)
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in _purge_remaining_tasks_background", exc_info=True)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Background task purge failed for job %s: %s", job_id, exc)
 
@@ -4223,7 +4209,7 @@ async def _purge_remaining_tasks_background(job_id: str, storage: Any = None) ->
 @router.post("/bulk-delete", response_model=DeleteJobsResponse)
 async def bulk_delete_jobs(
     request: DeleteJobsRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> DeleteJobsResponse:
     return await _bulk_delete_jobs(request, backend)
 
@@ -4238,7 +4224,7 @@ async def _bulk_delete_jobs(request, backend: BackendInstance, progress=None) ->
         )
 
     if request.older_than_hours is not None:
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=request.older_than_hours)
+        cutoff = datetime.now(UTC) - timedelta(hours=request.older_than_hours)
         try:
             job_ids = await run_database_call(_find_job_ids_older_than_sync, cutoff)
         except SQLAlchemyError as exc:
@@ -4270,7 +4256,7 @@ async def _bulk_delete_jobs(request, backend: BackendInstance, progress=None) ->
             except HTTPException as exc:
                 detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
                 failure_map[jid] = detail
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 logger.exception("Bulk deletion failed for job %s", jid)
                 failure_map[jid] = str(exc)
             finally:
@@ -4299,7 +4285,7 @@ async def _bulk_delete_jobs(request, backend: BackendInstance, progress=None) ->
 @router.post("/bulk-delete-stream")
 async def bulk_delete_jobs_stream(
     request: DeleteJobsRequest,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ):
     """Stream actual job completion and heartbeats during large SQL purges."""
     # Validate before opening a successful response.
@@ -4312,6 +4298,7 @@ async def bulk_delete_jobs_stream(
             result = await _bulk_delete_jobs(request, backend, queue.put_nowait)
             queue.put_nowait({"type": "result", **result.model_dump()})
         except Exception as exc:
+            logger.debug("Ignoring a failure in bulk_delete_jobs_stream.run", exc_info=True)
             queue.put_nowait({"type": "error", "error": str(getattr(exc, "detail", exc))})
 
     # Keep deletion running if the browser disconnects halfway through cleanup.
@@ -4321,7 +4308,7 @@ async def bulk_delete_jobs_stream(
         while True:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=5)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 event = {"type": "heartbeat"}
             yield json.dumps(event) + "\n"
             if event["type"] in {"result", "error"}:
@@ -4335,7 +4322,7 @@ async def bulk_delete_jobs_stream(
 @router.delete("/{job_id}")
 async def delete_job(
     job_id: str,
-    backend: BackendInstance = Depends(get_backend_instance),
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
 ) -> dict[str, str]:
     return await _delete_job_impl(job_id, backend)
 
@@ -4344,15 +4331,19 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
     """Delete durable work before releasing its bounded runtime window."""
     from contextlib import AsyncExitStack
 
-    from sqlalchemy import delete as sql_delete, select as sql_select
+    from sqlalchemy import delete as sql_delete
+    from sqlalchemy import select as sql_select
     from sqlalchemy.exc import SQLAlchemyError
     from ultima_scraper_db_archive.global_db import (
-        CentralJobModel, CentralTaskModel, MPSPlanModel, global_session,
+        CentralJobModel,
+        CentralTaskModel,
+        MPSPlanModel,
+        global_session,
     )
 
+    from ...job_system import durable as mps_durable
     from ...job_system import mps_attempt, mps_state
     from ...job_system.storage import JobStorage
-    from ...job_system import durable as mps_durable
 
     storage = JobStorage(backend.redis) if backend.redis is not None else None
     stored_job = await storage.fetch_job(job_id, include_tasks=False) if storage else None
@@ -4448,6 +4439,7 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
                         {"job_id": job_id},
                     ).rowcount
                 except Exception:
+                    logger.debug("Ignoring a failure in _delete_job_impl.delete_from_db", exc_info=True)
                     subq = session.execute(
                         sql_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(5000)
                     ).scalars().all()
@@ -4506,7 +4498,7 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
                 try:
                     await storage._client().sadd(storage.PENDING_TASK_PURGE_KEY, job_id)
                 except Exception:
-                    pass
+                    logger.debug("Ignoring a failure in _delete_job_impl", exc_info=True)
             spawn_background_task(_purge_remaining_tasks_background(job_id, storage=storage))
     except mps_attempt.StaleTaskDefinition as exc:
         raise HTTPException(status_code=409, detail="The job definition changed during deletion; the current definition was retained") from exc

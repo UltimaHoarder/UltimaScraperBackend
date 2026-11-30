@@ -8,10 +8,11 @@ import os
 import re
 import sys
 import threading
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator, cast
+from typing import Any, cast
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -36,9 +37,9 @@ from ..logging_utils import (
 
 configure_runtime_logging("api")
 
+from .. import cluster_clients, peer_tokens
 from ..models.backend import BackendInstance
 from ..runtime_mode import get_runtime_mode, is_api_only_runtime
-from .. import cluster_clients, peer_tokens
 from ..security import (
     SECURITY_METRICS,
     admin_token_required,
@@ -74,20 +75,20 @@ from .routes import (
     chats,
     cluster,
     consolidation,
-    media_dedupe,
     curl_parser,
     database_browser,
+    favourites,
     files,
-    server_restore,
     jobs,
     media,
+    media_dedupe,
     mps,
     object_storage,
     offload,
     orders,
     proxies,
     search_loadouts,
-    favourites,
+    server_restore,
     settings,
     setup,
     statistics,
@@ -139,9 +140,12 @@ def _resolve_plugins_dir() -> Path:
 
 def _create_plugin_platform() -> Any:
     """Build the control-process plugin facade over the migrated plugin schema."""
-    from ultima_scraper_backend.plugin_system.platform import PluginPlatform
-    from ultima_scraper_backend.plugin_system.postgres_repository import PostgresPluginRepository
     from ultima_scraper_db_archive.global_db import global_session
+
+    from ultima_scraper_backend.plugin_system.platform import PluginPlatform
+    from ultima_scraper_backend.plugin_system.postgres_repository import (
+        PostgresPluginRepository,
+    )
 
     plugins_dir = _resolve_plugins_dir()
     plugins_dir.mkdir(parents=True, exist_ok=True)
@@ -296,7 +300,7 @@ async def _refresh_daily_statistics_once(
                 schedule_if_missing=True,
             )
         except Exception as exc:
-            logger.warning("Failed refreshing statistics for %s: %s", site, exc)
+            logger.warning("Failed refreshing statistics for %s: %s", site, exc, exc_info=True)
     return True
 
 
@@ -351,7 +355,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     api_only = is_api_only_runtime()
     logger.info("FastAPI runtime contract: %s", "api-only" if api_only else "full")
     await admin.ensure_api_postgres_dependency()
-    from ultima_scraper_backend.plugin_system.postgres_repository import PluginSchemaNotReady
+    from ultima_scraper_backend.plugin_system.postgres_repository import (
+        PluginSchemaNotReady,
+    )
 
     plugin_platform: Any = None
     plugin_runtime_coordinator: Any = None
@@ -426,7 +432,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             _template_store = JobTemplateStore(cast(Any, backend.redis))
             await seed_builtin_templates(_template_store)
         except Exception as exc:
-            logger.warning("Failed to seed built-in templates: %s", exc)
+            logger.warning("Failed to seed built-in templates: %s", exc, exc_info=True)
 
         await log_redis_memory_guardrail(cast(Any, backend.redis))
 
@@ -450,9 +456,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         logger.warning("Redis not available, WebUI logs will not be available")
 
-    from ..job_system import ledger_runtime, mps_state
-
     from ..config import UltimaScraperCollectionConfig
+    from ..job_system import ledger_runtime, mps_state
     if backend.redis and backend.redis.is_connected:
         await mps_state.sync_runtime_settings(
             backend.redis.client,
@@ -612,8 +617,10 @@ async def security_http_middleware(
             or request.url.path.startswith("/api/v1/plugins/runtime/http/")
             or request.url.path.startswith("/api/v1/plugins/runtime/state/")
             or request.url.path.startswith("/api/v1/plugins/runtime/profiles/")):
-            from ..plugin_system.api_routes import _get_runtime_identity
-            from ..plugin_system.api_routes import resolve_plugin_platform
+            from ..plugin_system.api_routes import (
+                _get_runtime_identity,
+                resolve_plugin_platform,
+            )
             platform = await asyncio.to_thread(resolve_plugin_platform, request.app)
             if platform is None:
                 raise HTTPException(status_code=503, detail="Plugin platform not initialized")
@@ -694,7 +701,7 @@ try:
     from ultima_scraper_backend.plugin_system.api_routes import router as plugin_router
 
     app.include_router(plugin_router, prefix="/api/v1")
-except Exception:  # noqa: BLE001
+except Exception:
     logger.exception("Plugin API routes could not be registered")
 
 
@@ -958,8 +965,8 @@ def run_control():
                 )
         finally:
             sys.stdin = original_stdin
-    except Exception as exc:
-        logger.exception("Control plane startup failed: %s", exc)
+    except Exception:
+        logger.exception("Control plane startup failed")
         raise
 
 

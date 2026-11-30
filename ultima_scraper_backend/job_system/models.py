@@ -28,17 +28,14 @@ import asyncio
 import copy
 import json
 import logging
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import (
     TYPE_CHECKING,
     Any,
-    Awaitable,
-    Callable,
-    Dict,
-    Iterable,
-    Optional,
+    ClassVar,
     Protocol,
     cast,
 )
@@ -82,12 +79,12 @@ def _empty_dict() -> dict[str, Any]:
     return {}
 
 
-def _empty_task_list() -> list["Task"]:
+def _empty_task_list() -> list[Task]:
     return []
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _utc_now_iso() -> str:
@@ -123,7 +120,7 @@ def _serialize_task_payload(payload: Any) -> Any:
     return payload
 
 
-def _deserialize_task_payload(task_type: "TaskType", payload: Any) -> Any:
+def _deserialize_task_payload(task_type: TaskType, payload: Any) -> Any:
     if payload is None:
         return None
     if isinstance(
@@ -148,6 +145,7 @@ def _deserialize_task_payload(task_type: "TaskType", payload: Any) -> Any:
             "Falling back to raw payload dict for task type %s: %s",
             task_type.value,
             exc,
+            exc_info=True,
         )
     return payload_dict
 
@@ -228,7 +226,7 @@ class TaskResult:
     metrics: dict[str, Any] = field(default_factory=_empty_dict)
     continue_job_on_failure: bool = False
     completed_at: str = field(default_factory=_utc_now_iso)
-    new_tasks: list["Task"] = field(default_factory=_empty_task_list)
+    new_tasks: list[Task] = field(default_factory=_empty_task_list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -277,7 +275,7 @@ TaskHandler = Callable[["Task", "TaskRunContext"], Awaitable[TaskResult]]
 class TaskRegistry:
     """Registry for task execution handlers keyed by :class:`TaskType`."""
 
-    _handlers: Dict[TaskType, TaskHandler] = {}
+    _handlers: ClassVar[dict[TaskType, TaskHandler]] = {}
 
     @classmethod
     def register(cls, task_type: TaskType, handler: TaskHandler) -> None:
@@ -287,7 +285,7 @@ class TaskRegistry:
         cls._handlers[task_type] = handler
 
     @classmethod
-    def get(cls, task_type: TaskType) -> Optional[TaskHandler]:
+    def get(cls, task_type: TaskType) -> TaskHandler | None:
         return cls._handlers.get(task_type)
 
     @classmethod
@@ -323,23 +321,23 @@ class Task:
     job_id: str | None = None
     mps_task_manifest: str | None = None
     capabilities: list[str] = field(default_factory=_empty_str_list)
-    ip_lock_key: Optional[str] = None
-    deferred_dedup_key: Optional[str] = None
+    ip_lock_key: str | None = None
+    deferred_dedup_key: str | None = None
     task_id: str = field(default_factory=lambda: f"task-{uuid4().hex[:12]}")
     state: TaskState = TaskState.PENDING
     worker_id: str | None = None
     created_at: str = field(default_factory=_utc_now_iso)
     updated_at: str = field(default_factory=_utc_now_iso)
-    started_at: Optional[str] = None
-    completed_at: Optional[str] = None
+    started_at: str | None = None
+    completed_at: str | None = None
     depends_on: list[str] = field(default_factory=_empty_str_list)
-    result: Optional[TaskResult] = None
+    result: TaskResult | None = None
     attempts: int = 0
     max_attempts: int = 3
     database_outage_retries: int = 0
     # Hierarchical structure
-    parent_task_id: Optional[str] = None  # Set if this is a subtask
-    subtasks: list["Task"] = field(default_factory=_empty_task_list)  # Child tasks
+    parent_task_id: str | None = None  # Set if this is a subtask
+    subtasks: list[Task] = field(default_factory=_empty_task_list)  # Child tasks
 
     def forgive_database_outage(self) -> None:
         """Give back the try an outage took, up to a limit in case this task caused it."""
@@ -487,7 +485,7 @@ class Task:
         )
 
     async def _publish_subtask_progress(
-        self, job: "Job", context: Optional[dict[str, Any]]
+        self, job: Job, context: dict[str, Any] | None
     ) -> None:
         """Publish subtask progress event to Redis."""
         if not context or "redis" not in context:
@@ -513,11 +511,11 @@ class Task:
     async def run(
         self,
         *,
-        job: "Job",
+        job: Job,
         storage: TaskStorage,
-        context: Optional[dict[str, Any]] = None,
+        context: dict[str, Any] | None = None,
         previous_output: Any = None,
-        timeout: Optional[timedelta] = None,
+        timeout: timedelta | None = None,
     ) -> TaskResult:
         """Execute the task and its subtasks using registered handlers.
 
@@ -627,8 +625,8 @@ class Task:
             self.result = TaskResult(success=False, message="Task cancelled")
             await storage.persist_task(job_id=job.job_id, task=self)
             raise TaskCancelled("Task execution cancelled") from exc
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Task %s failed: %s", self.task_id, exc)
+        except Exception as exc:
+            logger.exception("Task %s failed", self.task_id)
             self.state = TaskState.FAILED
             self.completed_at = _utc_now_iso()
             self.updated_at = self.completed_at
@@ -656,9 +654,9 @@ class Task:
 class JobSchedule:
     """Represents the scheduling metadata for a job."""
 
-    scheduled_for: Optional[str] = None
-    interval_seconds: Optional[int] = None
-    cron: Optional[str] = None
+    scheduled_for: str | None = None
+    interval_seconds: int | None = None
+    cron: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -668,7 +666,7 @@ class JobSchedule:
         }
 
     @classmethod
-    def from_dict(cls, data: Optional[dict[str, Any]]) -> JobSchedule:
+    def from_dict(cls, data: dict[str, Any] | None) -> JobSchedule:
         if not data:
             return cls()
         return cls(
@@ -700,7 +698,7 @@ class JobConfig:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "JobConfig":
+    def from_dict(cls, data: dict[str, Any]) -> JobConfig:
         raw_task_ids = data.get("task_ids")
         task_ids = raw_task_ids if isinstance(raw_task_ids, list) else []
         return cls(
@@ -722,8 +720,8 @@ class JobRuntimeState:
     status: JobState = JobState.PENDING
     created_at: str = field(default_factory=_utc_now_iso)
     updated_at: str = field(default_factory=_utc_now_iso)
-    started_at: Optional[str] = None
-    completed_at: Optional[str] = None
+    started_at: str | None = None
+    completed_at: str | None = None
     total_tasks: int = 0
     completed_tasks: int = 0
     failed_tasks: int = 0
@@ -741,7 +739,7 @@ class JobRuntimeState:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "JobRuntimeState":
+    def from_dict(cls, data: dict[str, Any]) -> JobRuntimeState:
         def _as_int(key: str) -> int:
             raw_value = data.get(key, 0)
             try:
@@ -778,8 +776,8 @@ class Job:
     state: JobState = JobState.PENDING
     created_at: str = field(default_factory=_utc_now_iso)
     updated_at: str = field(default_factory=_utc_now_iso)
-    started_at: Optional[str] = None
-    completed_at: Optional[str] = None
+    started_at: str | None = None
+    completed_at: str | None = None
     schedule: JobSchedule = field(default_factory=JobSchedule)
     metadata: dict[str, Any] = field(default_factory=_empty_dict)
     task_ids: list[str] = field(default_factory=_empty_str_list)
@@ -846,7 +844,7 @@ class Job:
         )
 
     @property
-    def source(self) -> Optional[JobSource]:
+    def source(self) -> JobSource | None:
         """Get the job source from metadata."""
         source_value = self.metadata.get("source")
         if source_value and isinstance(source_value, str):
@@ -914,8 +912,8 @@ class Job:
         name: str,
         created_by: str,
         tasks: Iterable[Task],
-        schedule: Optional[JobSchedule] = None,
-        metadata: Optional[dict[str, Any]] = None,
+        schedule: JobSchedule | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> Job:
         """Unified job creation method."""
         return cls(
@@ -961,7 +959,7 @@ class Job:
         )
 
     @classmethod
-    def from_split_data(cls, config: JobConfig, state: JobRuntimeState) -> "Job":
+    def from_split_data(cls, config: JobConfig, state: JobRuntimeState) -> Job:
         return cls(
             job_id=config.job_id,
             name=config.name,
@@ -982,7 +980,7 @@ class Job:
             completed_at=state.completed_at,
         )
 
-    async def publish_progress(self, context: Optional[dict[str, Any]] = None) -> None:
+    async def publish_progress(self, context: dict[str, Any] | None = None) -> None:
         """Compatibility helper for callers that publish progress outside run()."""
 
         if not context or "redis" not in context:
@@ -1008,9 +1006,9 @@ class Job:
     async def run(
         self,
         *,
-        storage: "JobStorage",
-        context: Optional[dict[str, Any]] = None,
-        timeout_per_task: Optional[timedelta] = None,
+        storage: JobStorage,
+        context: dict[str, Any] | None = None,
+        timeout_per_task: timedelta | None = None,
     ) -> Any:
         """Execute job tasks sequentially with chaining support."""
 
@@ -1114,10 +1112,10 @@ class JobDispatchEnvelope:
 
     job: Job
     capabilities: list[str] = field(default_factory=_empty_str_list)
-    ip_lock_key: Optional[str] = None
+    ip_lock_key: str | None = None
     priority: int = 0
     metadata: dict[str, Any] = field(default_factory=_empty_dict)
-    backend_id: Optional[str] = None
+    backend_id: str | None = None
     dispatched_at: str = field(default_factory=_utc_now_iso)
 
     def to_dict(self) -> dict[str, Any]:
@@ -1132,7 +1130,7 @@ class JobDispatchEnvelope:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "JobDispatchEnvelope":
+    def from_dict(cls, data: dict[str, Any]) -> JobDispatchEnvelope:
         return cls(
             job=Job.from_dict(data["job"]),
             capabilities=list(data.get("capabilities") or []),
@@ -1154,12 +1152,12 @@ class TaskRunContext:
     context: dict[str, Any]
     site_api: Any = None
     user_manager: Any = None
-    db_managers: dict[str, "BaseDatabaseManager"] | None = None
-    config: "UltimaScraperCollectionConfig | None" = None
+    db_managers: dict[str, BaseDatabaseManager] | None = None
+    config: UltimaScraperCollectionConfig | None = None
     site: str | None = None
     worker_id: str | None = None
-    redis: "RedisManager | None" = None
-    database_writes: "DatabaseWriteClient | None" = None
+    redis: RedisManager | None = None
+    database_writes: DatabaseWriteClient | None = None
 
     def __post_init__(self) -> None:
         runtime_context = self.context or {}

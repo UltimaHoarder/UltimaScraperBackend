@@ -19,14 +19,15 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, Protocol, TypeAlias, cast
+from typing import Any, Protocol, cast
 from uuid import uuid4
 
 from redis.exceptions import RedisError
 from ultima_scraper_core import runtime_env_value
 
+from ..helpers.errors import InvalidValueTypeError
 from ..redis_channels import KEY_PREFIX
 from . import write_queue_scripts, write_result_cache
 from .write_receipts import DatabaseWriteReceiptBusy
@@ -34,13 +35,13 @@ from .write_receipts import DatabaseWriteReceiptBusy
 logger = logging.getLogger(__name__)
 WRITE_TIMING_KEY = "__database_write_timing__"
 
-RedisFields: TypeAlias = Mapping[str | bytes, Any]
-StreamEntry: TypeAlias = tuple[str | bytes, RedisFields]
+type RedisFields = Mapping[str | bytes, Any]
+type StreamEntry = tuple[str | bytes, RedisFields]
 
 
 @dataclass(slots=True)
 class _OpenLaneBatch:
-    pending: list[tuple[str, "DatabaseWriteCommand"]]
+    pending: list[tuple[str, DatabaseWriteCommand]]
     encoded_bytes: int
     refill_wait_ms: float
     opened_at: float = field(default_factory=time.monotonic)
@@ -95,7 +96,7 @@ class _WriterSlots:
     async def __aexit__(self, *_exc: object) -> None:
         self.release()
 
-    def priority(self) -> "_PrioritySlot":
+    def priority(self) -> _PrioritySlot:
         return _PrioritySlot(self)
 
 
@@ -203,12 +204,12 @@ class DatabaseWriteCommand:
         return encoded.encode("ascii")
 
     @classmethod
-    def from_json(cls, raw: str | bytes) -> "DatabaseWriteCommand":
+    def from_json(cls, raw: str | bytes) -> DatabaseWriteCommand:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         value = json.loads(raw)
         if not isinstance(value, dict):
-            raise ValueError("Database write command must be a JSON object")
+            raise InvalidValueTypeError("Database write command must be a JSON object")
         version = int(value.get("version", 0))
         if version not in {1, 2}:
             raise ValueError(f"Unsupported database write command version: {version}")
@@ -226,7 +227,7 @@ class DatabaseWriteCommand:
             raise ValueError("Execution attempts require writer command version 2")
         payload = value.get("payload")
         if not isinstance(payload, dict):
-            raise ValueError("Database write command payload must be an object")
+            raise InvalidValueTypeError("Database write command payload must be an object")
         site_value = value.get("site")
         return cls(
             command_id=str(value["command_id"]),
@@ -265,15 +266,15 @@ class DatabaseWriteResult:
         )
 
     @classmethod
-    def from_json(cls, raw: str | bytes) -> "DatabaseWriteResult":
+    def from_json(cls, raw: str | bytes) -> DatabaseWriteResult:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         value = json.loads(raw)
         if not isinstance(value, dict):
-            raise ValueError("Database write result must be a JSON object")
+            raise InvalidValueTypeError("Database write result must be a JSON object")
         payload = value.get("payload") or {}
         if not isinstance(payload, dict):
-            raise ValueError("Database write result payload must be an object")
+            raise InvalidValueTypeError("Database write result payload must be an object")
         return cls(
             command_id=str(value["command_id"]),
             success=bool(value["success"]),
@@ -328,7 +329,7 @@ def _archive_redis_fields(fields: RedisFields) -> dict[str, str]:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _positive_float_env(
@@ -554,12 +555,12 @@ class DatabaseWriteClient:
         return ""
 
     @staticmethod
-    def command_partition(command: "DatabaseWriteCommand", partitions: int) -> int:
+    def command_partition(command: DatabaseWriteCommand, partitions: int) -> int:
         """Route a command by the identity the writer orders it on."""
         if partitions <= 1:
             return 0
         site, domain, target = DatabaseWriterService._writer_identity_key(command)
-        digest = hashlib.sha256(f"{site}\0{domain}\0{target}".encode("utf-8")).digest()
+        digest = hashlib.sha256(f"{site}\0{domain}\0{target}".encode()).digest()
         return int.from_bytes(digest[:8], "big") % partitions
 
     @classmethod
@@ -976,7 +977,7 @@ class DatabaseWriterService:
     ) -> None:
         self.redis = redis_manager
         self.executor = executor
-        self.partitions = tuple(sorted(set(int(partition) for partition in partitions)))
+        self.partitions = tuple(sorted({int(partition) for partition in partitions}))
         if not self.partitions or self.partitions[0] < 0:
             raise ValueError("A database writer needs at least one partition")
         self.consume_priority = (
@@ -1176,16 +1177,15 @@ class DatabaseWriterService:
                     priority_due = False
                     next_priority_poll = now + poll_seconds
                     priority_entries: list[StreamEntry] = []
-                    if priority_recovering:
-                        # Same recovery barrier as the bulk stream, scoped to
-                        # the independent priority stream.
-                        if not priority_active:
-                            if await self._pending_entry_count(
-                                stream=DatabaseWriteClient.PRIORITY_STREAM_KEY
-                            ):
-                                priority_entries = await self._claim_stale_priority_entries()
-                            else:
-                                priority_recovering = False
+                    # Same recovery barrier as the bulk stream, scoped to the
+                    # independent priority stream.
+                    if priority_recovering and not priority_active:
+                        if await self._pending_entry_count(
+                            stream=DatabaseWriteClient.PRIORITY_STREAM_KEY
+                        ):
+                            priority_entries = await self._claim_stale_priority_entries()
+                        else:
+                            priority_recovering = False
                     if not priority_recovering:
                         priority_entries = await self._read_stream_entries(
                             DatabaseWriteClient.PRIORITY_STREAM_KEY,
@@ -1214,14 +1214,13 @@ class DatabaseWriterService:
                 if not active and self.consume_priority:
                     # One owner archives the shared legacy diagnostic cache.
                     await self._run_owned(self._archive_legacy_dead_letters())
-                if recovering:
-                    # Unknown older work is a recovery barrier. Do not reclaim
-                    # this process's in-flight entries or overtake another owner.
-                    if not active:
-                        if await self._pending_entry_count():
-                            entries = await self._claim_stale_entries()
-                        else:
-                            recovering = False
+                # Unknown older work is a recovery barrier. Do not reclaim
+                # this process's in-flight entries or overtake another owner.
+                if recovering and not active:
+                    if await self._pending_entry_count():
+                        entries = await self._claim_stale_entries()
+                    else:
+                        recovering = False
                 refill_ready = (
                     not active or remaining_count >= self.refill_min_commands
                 )
@@ -1302,8 +1301,6 @@ class DatabaseWriterService:
                     )
                 else:
                     await asyncio.sleep(poll_seconds)
-        except asyncio.CancelledError:
-            raise
         finally:
             self._running = False
             stopping.set()
@@ -1583,6 +1580,7 @@ class DatabaseWriterService:
                 )
                 parsed.append(item)
             except Exception as exc:
+                logger.debug("Ignoring a failure in _prepare_entries", exc_info=True)
                 entry_id = _decode(entry[0])
                 async with self._batch_slots:
                     await self._dead_letter_unparseable(entry_id, entry[1], exc)
@@ -1913,7 +1911,7 @@ class DatabaseWriterService:
         except (RedisError, TypeError, ValueError):
             # Profiling is best-effort and must never reject a durable write.
             pass
-        writer_started_wall = datetime.now(timezone.utc)
+        writer_started_wall = datetime.now(UTC)
         writer_started = time.monotonic()
         lane_idle_ms = 0.0
         if lane_key is not None and lane_key in self._lane_last_finished:
@@ -1937,6 +1935,7 @@ class DatabaseWriterService:
             logger.info("Database writer deferred %d command(s): receipt transaction still active", len(commands))
             return list(pending)
         except Exception as exc:
+            logger.debug("Ignoring a failure in _execute_and_ack_batch", exc_info=True)
             stale = None if isinstance(exc, DatabaseWriteRejected) else _stale_attempt(exc)
             if stale is not None:
                 # An expired or replaced attempt's fence fails the whole batch
@@ -1967,7 +1966,7 @@ class DatabaseWriterService:
         writer_total_ms = (time.monotonic() - writer_started) * 1000.0
         if lane_key is not None:
             self._lane_last_finished[lane_key] = time.monotonic()
-        writer_finished_wall = datetime.now(timezone.utc)
+        writer_finished_wall = datetime.now(UTC)
         try:
             redis_publish_started = await client.time()
             writer_publish_started_at_ms = (

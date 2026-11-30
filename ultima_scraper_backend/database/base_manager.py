@@ -10,17 +10,16 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from sqlalchemy import func, select as sa_select
+from sqlalchemy import func
+from sqlalchemy import select as sa_select
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
-
 from ultima_scraper_db_archive.site import utcnow
 
 if TYPE_CHECKING:
     from sqlalchemy import Engine
-
     from ultima_scraper_db_archive import (
         SubscriptionModel,
         UserAuthModel,
@@ -46,7 +45,7 @@ class BaseDatabaseManager(ABC):
 
     # Mapping of database table names to content type names
     # This serves as the single source of truth for table-to-content-type conversion
-    TABLENAME_TO_CONTENT_TYPE: dict[str, str] = {
+    TABLENAME_TO_CONTENT_TYPE: ClassVar[dict[str, str]] = {
         "x_posts": "Posts",
         "x_messages": "Messages",
         "x_stories": "Stories",
@@ -54,7 +53,7 @@ class BaseDatabaseManager(ABC):
         "user_profile_media": "Profile",
     }
 
-    def __init__(self, site: str, engine: Optional[Engine] = None):
+    def __init__(self, site: str, engine: Engine | None = None):
         """Initialize the database manager.
 
         Args:
@@ -63,7 +62,7 @@ class BaseDatabaseManager(ABC):
         """
         self.site = site.lower()
         self.engine = engine
-        self.db_path: Optional[Path] = None
+        self.db_path: Path | None = None
         self._is_connected = False
 
     @abstractmethod
@@ -73,12 +72,10 @@ class BaseDatabaseManager(ABC):
         Creates the engine and initializes tables if needed.
         Should be called before any database operations.
         """
-        pass
 
     @abstractmethod
     def disconnect(self) -> None:
         """Close database connection and cleanup resources."""
-        pass
 
     def get_database_stats(self) -> dict[str, Any]:
         """Return basic database stats for compatibility callers."""
@@ -91,7 +88,6 @@ class BaseDatabaseManager(ABC):
         Returns:
             A SQLModel Session instance for database operations.
         """
-        pass
 
     def ensure_connected(self) -> None:
         """Ensure database connection is established.
@@ -139,6 +135,7 @@ class BaseDatabaseManager(ABC):
         try:
             session.refresh(instance)
         except Exception:
+            logger.debug("Ignoring a failure in _refresh_safe", exc_info=True)
             return
 
     @staticmethod
@@ -150,8 +147,8 @@ class BaseDatabaseManager(ABC):
     # ========================
 
     def get_user(
-        self, identifier: int | str, session: Optional[Session] = None
-    ) -> Optional[UserModel]:
+        self, identifier: int | str, session: Session | None = None
+    ) -> UserModel | None:
         """Get a user by ID.
 
         Args:
@@ -191,7 +188,7 @@ class BaseDatabaseManager(ABC):
     def get_users_by_username_or_alias(
         self,
         username: str,
-        session: Optional[Session] = None,
+        session: Session | None = None,
     ) -> list[UserModel]:
         """Return every case-insensitive canonical or alias username match."""
         self.ensure_connected()
@@ -345,14 +342,14 @@ class BaseDatabaseManager(ABC):
         with self.get_session() as session:
             rows = session.exec(statement)
             try:
-                for identity, username in rows:
-                    yield {"id": int(identity), "username": username}
+                for identity, row_username in rows:
+                    yield {"id": int(identity), "username": row_username}
             finally:
                 rows.close()
 
 
     def create_or_update_user(
-        self, user_data: dict[str, Any], session: Optional[Session] = None
+        self, user_data: dict[str, Any], session: Session | None = None
     ) -> UserModel:
         """Create or update a user using only ``user_id``.
 
@@ -408,8 +405,8 @@ class BaseDatabaseManager(ABC):
         self,
         user_id: int,
         updates: dict[str, Any],
-        session: Optional[Session] = None,
-    ) -> Optional[UserModel]:
+        session: Session | None = None,
+    ) -> UserModel | None:
         """Update an existing user.
 
         Args:
@@ -452,10 +449,10 @@ class BaseDatabaseManager(ABC):
 
     def list_users(
         self,
-        limit: Optional[int] = None,
+        limit: int | None = None,
         offset: int = 0,
         active_only: bool = False,
-        session: Optional[Session] = None,
+        session: Session | None = None,
     ) -> list[UserModel]:
         """List users with optional filtering.
 
@@ -495,8 +492,8 @@ class BaseDatabaseManager(ABC):
     # ========================
 
     def get_user_auth(
-        self, user_id: int, session: Optional[Session] = None
-    ) -> Optional[UserAuthModel]:
+        self, user_id: int, session: Session | None = None
+    ) -> UserAuthModel | None:
         """Get user authentication details.
 
         Searches by ``user_id`` first, then falls back to the record's
@@ -541,7 +538,7 @@ class BaseDatabaseManager(ABC):
     # ========================
 
     def get_subscriptions(
-        self, user_id: int, session: Optional[Session] = None
+        self, user_id: int, session: Session | None = None
     ) -> list[SubscriptionModel]:
         """Get all subscriptions for a user.
 
@@ -568,7 +565,7 @@ class BaseDatabaseManager(ABC):
                 session.close()
 
     def create_subscription(
-        self, subscription_data: dict[str, Any], session: Optional[Session] = None
+        self, subscription_data: dict[str, Any], session: Session | None = None
     ) -> SubscriptionModel:
         """Create a new subscription.
 
@@ -605,8 +602,8 @@ class BaseDatabaseManager(ABC):
         self,
         user_id: int,
         subscriber_id: int,
-        data: Optional[dict[str, Any]] = None,
-        session: Optional[Session] = None,
+        data: dict[str, Any] | None = None,
+        session: Session | None = None,
     ) -> tuple[SubscriptionModel, bool]:
         """Create or update a subscription by user and subscriber IDs.
 
@@ -677,9 +674,9 @@ class BaseDatabaseManager(ABC):
         self,
         user_id: int,
         content_type: str,
-        limit: Optional[int] = None,
-        content_ids: Optional[list[int]] = None,
-        session: Optional[Session] = None,
+        limit: int | None = None,
+        content_ids: list[int] | None = None,
+        session: Session | None = None,
     ) -> list[Any]:
         """Get content items for a user by content type.
 
@@ -772,10 +769,9 @@ class BaseDatabaseManager(ABC):
                 f"[get_content] Fetched {len(results)} {content_type} items for user {user_id}"
             )
             return list(results)
-        except Exception as e:
-            logger.error(
-                f"[get_content] Failed to fetch {content_type} for user {user_id}: {e}",
-                exc_info=True,
+        except Exception:
+            logger.exception(
+                f"[get_content] Failed to fetch {content_type} for user {user_id}",
             )
             raise
         finally:
@@ -818,10 +814,9 @@ class BaseDatabaseManager(ABC):
                 f"[get_content] Fetched {len(results)} profile media items for user {user_id}"
             )
             return list(results)
-        except Exception as e:
-            logger.error(
-                f"[get_content] Failed to fetch profile for user {user_id}: {e}",
-                exc_info=True,
+        except Exception:
+            logger.exception(
+                f"[get_content] Failed to fetch profile for user {user_id}",
             )
             raise
         finally:
@@ -832,7 +827,7 @@ class BaseDatabaseManager(ABC):
         self,
         content_id: int,
         content_type: str,
-        session: Optional[Session] = None,
+        session: Session | None = None,
     ) -> list[Any]:
         """Get all media items for a content item.
 
@@ -894,10 +889,9 @@ class BaseDatabaseManager(ABC):
                 f"[get_media_for_content] Fetched {len(results)} media items for {content_type} {content_id}"
             )
             return list(results)
-        except Exception as e:
-            logger.error(
-                f"[get_media_for_content] Failed to fetch media for {content_type} {content_id}: {e}",
-                exc_info=True,
+        except Exception:
+            logger.exception(
+                f"[get_media_for_content] Failed to fetch media for {content_type} {content_id}",
             )
             raise
         finally:
@@ -909,8 +903,8 @@ class BaseDatabaseManager(ABC):
     # ========================
 
     def find_media_by_id(
-        self, media_id: int, session: Optional[Session] = None
-    ) -> Optional[Any]:  # MediaModel
+        self, media_id: int, session: Session | None = None
+    ) -> Any | None:  # MediaModel
         """Find a media item by ID.
 
         Args:
@@ -936,7 +930,7 @@ class BaseDatabaseManager(ABC):
                 session.close()
 
     def create_or_update_media(
-        self, media_data: dict[str, Any], session: Optional[Session] = None
+        self, media_data: dict[str, Any], session: Session | None = None
     ) -> Any:
         """Create or update a media record using only ``media_id``.
 
@@ -1014,7 +1008,7 @@ class BaseDatabaseManager(ABC):
     def batch_record_filepaths(
         self,
         rows: list[tuple[int, str, bool, bool]],
-        session: Optional[Session] = None,
+        session: Session | None = None,
     ) -> int:
         """Create or update FilePathModel rows in a single transaction.
 
@@ -1049,8 +1043,8 @@ class BaseDatabaseManager(ABC):
                         existing[1] or bool(downloaded),
                     )
 
-            media_ids = sorted({media_id for media_id, _ in merged_rows.keys()})
-            filepaths = sorted({filepath for _, filepath in merged_rows.keys()})
+            media_ids = sorted({media_id for media_id, _ in merged_rows})
+            filepaths = sorted({filepath for _, filepath in merged_rows})
             existing_rows = session.exec(
                 select(FilePathModel).where(
                     FilePathModel.media_id.in_(media_ids),
@@ -1098,7 +1092,7 @@ class BaseDatabaseManager(ABC):
     def mark_media_downloaded(
         self,
         media_ids: list[int],
-        session: Optional[Session] = None,
+        session: Session | None = None,
     ) -> int:
         """Mark media items as downloaded in the database.
 
@@ -1152,7 +1146,7 @@ class BaseDatabaseManager(ABC):
         self,
         media_id: int,
         file_size: int,
-        session: Optional[Session] = None,
+        session: Session | None = None,
     ) -> bool:
         """Update the size of a downloaded media item.
 
@@ -1210,7 +1204,7 @@ class BaseDatabaseManager(ABC):
     def update_media_sizes_bulk(
         self,
         media_sizes: dict[int, int],
-        session: Optional[Session] = None,
+        session: Session | None = None,
     ) -> int:
         """Update many media sizes in a single DB transaction.
 
@@ -1226,7 +1220,6 @@ class BaseDatabaseManager(ABC):
 
         self.ensure_connected()
         from sqlalchemy import bindparam, update
-
         from ultima_scraper_db_archive import MediaModel
 
         close_session = session is None

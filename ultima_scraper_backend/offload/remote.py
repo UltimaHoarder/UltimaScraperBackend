@@ -19,7 +19,10 @@ from typing import Any
 
 from .. import peer_tokens
 from ..config import UltimaScraperCollectionConfig
-from ..job_system.drive_selection import UserDirectorySelection, has_usable_download_root
+from ..job_system.drive_selection import (
+    UserDirectorySelection,
+    has_usable_download_root,
+)
 from .client import OffloadClient, OffloadError, find_owners, mirror_base
 
 logger = logging.getLogger(__name__)

@@ -17,9 +17,9 @@ import asyncio
 import logging
 import time
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
@@ -29,7 +29,6 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 from ultima_scraper_api import ContentType, user_types
 from ultima_scraper_api.helpers import media_types
-
 from ultima_scraper_db_archive import (
     ContentMediaAssoModel,
     DRMManifestModel,
@@ -41,12 +40,12 @@ from ultima_scraper_db_archive import (
     UserProfileMediaModel,
 )
 
+from ...content_persistence import _resolve_usapi_media_size
 from ...database.helpers.user_sync import schedule_user_sync
 from ...helpers.background_tasks import spawn_background_task
-from ...content_persistence import _resolve_usapi_media_size
 from ...manager import BackendManager
-from ..dependencies import get_backend_instance, get_backend_manager
 from ...redis_events import JsonValue, publish_ws_event
+from ..dependencies import get_backend_instance, get_backend_manager
 
 logger = logging.getLogger(__name__)
 
@@ -261,7 +260,7 @@ def _save_message_to_db(
             receiver_id = auth_id
 
         # Parse created_at
-        created_at = datetime.now(timezone.utc)
+        created_at = datetime.now(UTC)
         if hasattr(msg, "created_at") and msg.created_at:
             created_at = msg.created_at
 
@@ -329,10 +328,9 @@ def _save_message_to_db(
                 f"is_from_me={is_from_me}, media={len(media_list)}"
             )
 
-    except Exception as exc:
-        logger.error(
-            f"Failed to save message {getattr(msg, 'id', 'unknown')} to DB: {exc}",
-            exc_info=True,
+    except Exception:
+        logger.exception(
+            f"Failed to save message {getattr(msg, 'id', 'unknown')} to DB",
         )
 
 
@@ -359,9 +357,13 @@ def _save_media_to_db(
 
     # Determine DRM status up-front (needed for both existing & new paths)
     has_drm = False
-    if hasattr(media, "files") and media.files:
-        if hasattr(media.files, "drm") and media.files.drm:
-            has_drm = True
+    if (
+        hasattr(media, "files")
+        and media.files
+        and hasattr(media.files, "drm")
+        and media.files.drm
+    ):
+        has_drm = True
 
     # Check if media exists
     existing = session.exec(select(MediaModel).where(MediaModel.id == media_id)).first()
@@ -416,7 +418,7 @@ def _save_media_to_db(
                 url = raw_url if isinstance(raw_url, str) else None
 
         # Get created_at
-        created_at = datetime.now(timezone.utc)
+        created_at = datetime.now(UTC)
         if hasattr(media, "created_at") and media.created_at:
             created_at = media.created_at
 
@@ -549,7 +551,7 @@ async def _publish_sync_event(
         broadcast = cast(Any, broadcast_event)
         await broadcast(event)
     except Exception as exc:
-        logger.debug("Failed to broadcast sync event directly: %s", exc)
+        logger.debug("Failed to broadcast sync event directly: %s", exc, exc_info=True)
 
 
 def _get_chats_from_db(
@@ -702,8 +704,8 @@ def _get_chats_from_db(
                     )
                 )
 
-    except Exception as exc:
-        logger.error("Failed to load chats from DB: %s", exc, exc_info=True)
+    except Exception:
+        logger.exception("Failed to load chats from DB")
 
     return chats
 
@@ -837,13 +839,14 @@ def _get_messages_from_db(
                             paid_msg_ids.add(paid_message_id)
 
                 for media_id, message_id, post_id, story_id in assoc_rows:
-                    # Owned via post or story (always accessible)
-                    if post_id or story_id:
+                    # Owned via a post or story (always accessible), or via a
+                    # different message that is free or already paid
+                    if post_id or story_id or (
+                        message_id
+                        and message_id not in locked_msg_ids
+                        and message_id in paid_msg_ids
+                    ):
                         already_owned_ids.add(media_id)
-                    # Owned via a different message that's free or already paid
-                    elif message_id and message_id not in locked_msg_ids:
-                        if message_id in paid_msg_ids:
-                            already_owned_ids.add(media_id)
 
             # ----- Build response messages -----
             for msg in rows:
@@ -870,9 +873,8 @@ def _get_messages_from_db(
 
                     # Build local_url fallback for DRM or missing-URL media
                     local_url: str | None = None
-                    if m.drm or (can_view and not m.url):
-                        if has_local:
-                            local_url = f"/api/v1/media/stream/{site_name}/{m.id}"
+                    if (m.drm or (can_view and not m.url)) and has_local:
+                        local_url = f"/api/v1/media/stream/{site_name}/{m.id}"
 
                     # Build thumb_url — serve a thumbnail for any media
                     # that has a downloaded file on disk
@@ -919,8 +921,8 @@ def _get_messages_from_db(
                     )
                 )
 
-    except Exception as exc:
-        logger.error("Failed to load messages from DB: %s", exc, exc_info=True)
+    except Exception:
+        logger.exception("Failed to load messages from DB")
 
     return messages, has_more, next_offset_id
 
@@ -960,7 +962,7 @@ def _get_auth_ids_for_site(engine: object, site: str, auth_id: int | None) -> li
 
             return []
     except Exception as exc:
-        logger.debug("Failed to query auth IDs from DB: %s", exc)
+        logger.debug("Failed to query auth IDs from DB: %s", exc, exc_info=True)
         return [auth_id] if auth_id is not None else []
 
 
@@ -972,9 +974,7 @@ def _get_auth_ids_for_site(engine: object, site: str, auth_id: int | None) -> li
 def _sync_on_cooldown(sync_key: str, last_map: dict[str, float]) -> bool:
     """Return ``True`` if *sync_key* was synced recently (within cooldown)."""
     last = last_map.get(sync_key)
-    if last is not None and (time.monotonic() - last) < _SYNC_COOLDOWN_SECONDS:
-        return True
-    return False
+    return bool(last is not None and time.monotonic() - last < _SYNC_COOLDOWN_SECONDS)
 
 
 async def _fetch_single_page_chats(
@@ -1007,6 +1007,7 @@ async def _fetch_single_page_chats(
             try:
                 chats.append(APIChatModel(item, auth))  # type: ignore[arg-type]
             except Exception:
+                logger.debug("Ignoring a failure in _fetch_single_page_chats", exc_info=True)
                 continue
         return chats
     except Exception as exc:
@@ -1023,10 +1024,10 @@ async def _fetch_single_page_messages(
     Avoids ``user.get_messages()`` which recursively walks all pages.
     """
     try:
-        from ultima_scraper_api.apis.onlyfans.urls import APIRoutes
         from ultima_scraper_api.apis.onlyfans.classes.message_model import (
             MessageModel as APIMessageModel,
         )
+        from ultima_scraper_api.apis.onlyfans.urls import APIRoutes
 
         link = APIRoutes().list_messages(
             user.id,
@@ -1052,6 +1053,7 @@ async def _fetch_single_page_messages(
                     from_user = user
                 messages.append(APIMessageModel(item, from_user))
             except Exception:
+                logger.debug("Ignoring a failure in _fetch_single_page_messages", exc_info=True)
                 continue
         return messages
     except Exception as exc:
@@ -1133,7 +1135,7 @@ async def _background_sync_chats(
                     # Yield to event loop between chat processing
                     await asyncio.sleep(0)
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning(
                     "Background chat sync timed out for auth %s",
                     getattr(auth, "id", "?"),
@@ -1156,10 +1158,10 @@ async def _background_sync_chats(
             },
         )
 
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("Background chat sync timed out: %s", sync_key)
-    except Exception as exc:
-        logger.error("Background chat sync error: %s", exc, exc_info=True)
+    except Exception:
+        logger.exception("Background chat sync error")
     finally:
         _active_chat_syncs.discard(sync_key)
         _last_chat_sync[sync_key] = time.monotonic()
@@ -1245,10 +1247,10 @@ async def _background_sync_messages(
             },
         )
 
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("Background message sync timed out: %s", sync_key)
-    except Exception as exc:
-        logger.error("Background message sync error: %s", exc, exc_info=True)
+    except Exception:
+        logger.exception("Background message sync error")
     finally:
         _active_message_syncs.discard(sync_key)
         _last_message_sync[sync_key] = time.monotonic()
@@ -1263,10 +1265,10 @@ def get_chat_sites() -> list[str]:
 @router.get("/{site}", response_model=ChatListResponse)
 async def list_chats(
     site: str,
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     auth_id: int | None = Query(None, description="Filter by auth ID"),
     limit: int = Query(100, ge=1, le=500, description="Max results to return"),
     offset: int = Query(0, ge=0, description="Offset for pagination"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
 ) -> ChatListResponse:
     """List all chats for a site/auth.
 
@@ -1338,7 +1340,7 @@ async def list_chats(
         )
 
     except Exception as exc:
-        logger.error("Error listing chats: %s", exc, exc_info=True)
+        logger.exception("Error listing chats")
         return ChatListResponse(success=False, error=str(exc))
 
 
@@ -1346,10 +1348,10 @@ async def list_chats(
 async def list_messages(
     site: str,
     user_id: int,
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     auth_id: int | None = Query(None, description="Auth ID to use"),
     limit: int = Query(50, ge=1, le=200, description="Max messages to return"),
     offset_id: int | None = Query(None, description="Message ID to start from"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
 ) -> MessageListResponse:
     """Get messages for a specific chat.
 
@@ -1408,7 +1410,7 @@ async def list_messages(
         )
 
     except Exception as exc:
-        logger.error("Error listing messages: %s", exc, exc_info=True)
+        logger.exception("Error listing messages")
         return MessageListResponse(success=False, error=str(exc))
 
 
@@ -1417,8 +1419,8 @@ async def send_message(
     site: str,
     user_id: int,
     request: SendMessageRequest,
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     auth_id: int | None = Query(None, description="Auth ID to use"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
 ) -> SendMessageResponse:
     """Send a message to a user."""
     try:
@@ -1458,7 +1460,7 @@ async def send_message(
 
         # Parse result into MessageInfo
         msg_data = result_data
-        created_at = datetime.now(timezone.utc)
+        created_at = datetime.now(UTC)
         if "createdAt" in msg_data:
             try:
                 created_at = datetime.fromisoformat(str(msg_data["createdAt"]))
@@ -1501,12 +1503,12 @@ async def send_message(
                         session.add(new_msg)
                         session.commit()
             except Exception as db_exc:
-                logger.debug("Failed to persist sent message to DB: %s", db_exc)
+                logger.debug("Failed to persist sent message to DB: %s", db_exc, exc_info=True)
 
         return SendMessageResponse(success=True, message=message_info)
 
     except Exception as exc:
-        logger.error(f"Error sending message: {exc}", exc_info=True)
+        logger.exception("Error sending message")
         return SendMessageResponse(success=False, error=str(exc))
 
 
@@ -1603,7 +1605,7 @@ async def _create_ppv_scrape_job(
     try:
         backend_instance = await get_backend_instance()
     except Exception:
-        pass
+        logger.debug("Ignoring a failure in _create_ppv_scrape_job", exc_info=True)
 
     if (
         backend_instance
@@ -1646,8 +1648,8 @@ async def buy_message(
     site: str,
     user_id: int,
     message_id: int,
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     auth_id: int | None = Query(None, description="Auth ID to use"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
 ) -> BuyMessageResponse:
     """Buy/unlock a PPV message.
 
@@ -1701,6 +1703,7 @@ async def buy_message(
                     "get_messages(offset_id=%s) failed: %s",
                     message_id,
                     fetch_exc,
+                    exc_info=True,
                 )
 
         # Strategy 2: dedicated endpoint (may error on some API versions)
@@ -1722,6 +1725,7 @@ async def buy_message(
                     "get_message_by_id(%s) failed: %s",
                     message_id,
                     fetch_exc,
+                    exc_info=True,
                 )
 
         if not message:
@@ -1785,7 +1789,7 @@ async def buy_message(
                         db_msg.paid = True
                         session.commit()
             except Exception as db_exc:
-                logger.debug("Failed to update paid status in DB: %s", db_exc)
+                logger.debug("Failed to update paid status in DB: %s", db_exc, exc_info=True)
 
         # Create a scrape+download job so the purchased media gets downloaded
         try:
@@ -1800,12 +1804,13 @@ async def buy_message(
             logger.warning(
                 "Failed to create scrape+download job after PPV purchase: %s",
                 job_exc,
+                exc_info=True,
             )
 
         return BuyMessageResponse(success=True, message=None)
 
     except Exception as exc:
-        logger.error(f"Error buying message: {exc}", exc_info=True)
+        logger.exception("Error buying message")
         return BuyMessageResponse(success=False, error=str(exc))
 
 
@@ -1817,8 +1822,8 @@ async def like_message(
     site: str,
     user_id: int,
     message_id: int,
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
     auth_id: int | None = Query(None, description="Auth ID to use"),
-    backend_manager: BackendManager = Depends(get_backend_manager),
 ) -> LikeMessageResponse:
     """Toggle like/unlike on a message.
 
@@ -1862,7 +1867,8 @@ async def like_message(
                 )
             except Exception as fetch_exc:
                 logger.warning(
-                    "get_messages(offset_id=%s) failed: %s", message_id, fetch_exc
+                    "get_messages(offset_id=%s) failed: %s", message_id, fetch_exc,
+                    exc_info=True,
                 )
 
         if not message and hasattr(user_obj, "get_message_by_id"):
@@ -1874,7 +1880,8 @@ async def like_message(
                     message = None
             except Exception as fetch_exc:
                 logger.warning(
-                    "get_message_by_id(%s) failed: %s", message_id, fetch_exc
+                    "get_message_by_id(%s) failed: %s", message_id, fetch_exc,
+                    exc_info=True,
                 )
 
         if not message:
@@ -1903,7 +1910,7 @@ async def like_message(
                         if db_msg_check:
                             currently_liked = bool(db_msg_check.liked)
                 except Exception:
-                    pass
+                    logger.debug("Ignoring a failure in like_message", exc_info=True)
             method: str = "DELETE" if currently_liked else "POST"
             result = await requester.json_request(
                 like_url, method=method, payload={"withUserId": user_id}
@@ -1933,7 +1940,7 @@ async def like_message(
                         new_liked = db_msg.liked
                         session.commit()
             except Exception as db_exc:
-                logger.debug("Failed to update liked status in DB: %s", db_exc)
+                logger.debug("Failed to update liked status in DB: %s", db_exc, exc_info=True)
 
         logger.info(
             "Toggled like on message %s (now liked=%s) for user %s",
@@ -1945,5 +1952,5 @@ async def like_message(
         return LikeMessageResponse(success=True, is_liked=new_liked)
 
     except Exception as exc:
-        logger.error(f"Error toggling like on message: {exc}", exc_info=True)
+        logger.exception("Error toggling like on message")
         return LikeMessageResponse(success=False, error=str(exc))

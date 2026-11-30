@@ -9,13 +9,14 @@ from __future__ import annotations
 import logging
 import os
 import re
-import stat
 import shutil
+import stat
+from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
-from typing import Callable, Iterable, Literal, Mapping, Tuple
+from typing import Literal
 
 from ultima_scraper_backend.config import (
     DownloadPathSetup,
@@ -853,8 +854,8 @@ def _select_root_by_capacity(
     required_space: int,
     ignore_space_requirements: bool = False,
 ) -> Path | None:
-    best_primary: Tuple[int, _DriveRootProbe] | None = None
-    best_overflow: Tuple[int, _DriveRootProbe] | None = None
+    best_primary: tuple[int, _DriveRootProbe] | None = None
+    best_overflow: tuple[int, _DriveRootProbe] | None = None
     for drive_dir in drive_directories:
         if not drive_dir.drive.store:
             continue

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,14 +24,20 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
 from ultima_scraper_db_archive.global_db import (
     TaskMediaEvidenceModel as Evidence,
+)
+from ultima_scraper_db_archive.global_db import (
     TaskMediaPlanModel as Plan,
+)
+from ultima_scraper_db_archive.global_db import (
     TaskMediaSelectionModel as Media,
+)
+from ultima_scraper_db_archive.global_db import (
     global_session,
 )
-from sqlalchemy.orm import Session
 
 
 def positive_budget(name: str, fallback: int) -> int:
@@ -65,7 +71,7 @@ def normalize_content_type(value: str) -> str:
 
 def _date(value: str | datetime) -> datetime:
     result = value if isinstance(value, datetime) else datetime.fromisoformat(value)
-    return result if result.tzinfo else result.replace(tzinfo=timezone.utc)
+    return result if result.tzinfo else result.replace(tzinfo=UTC)
 
 
 def _json(value: Any) -> str:

@@ -5,15 +5,15 @@ from __future__ import annotations
 import inspect
 import logging
 import math
-from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, cast
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Annotated, Any, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func
 from sqlalchemy import select as sa_select
-from sqlmodel import Session as SQLModelSession
 from sqlmodel import select as sql_select
 from ultima_scraper_api import (
     SUPPORTED_SITES_LITERALS,
@@ -21,7 +21,6 @@ from ultima_scraper_api import (
     auth_types,
     user_types,
 )
-
 from ultima_scraper_api.apis.onlyfans.urls import APIRoutes
 from ultima_scraper_db_archive import (
     UserAuthModel,
@@ -86,6 +85,7 @@ async def _refresh_spender_balance_after_purchase(
                 auth_id,
                 site_name,
                 exc,
+                exc_info=True,
             )
 
     get_user_attr = getattr(authed, "get_user", None)
@@ -100,6 +100,7 @@ async def _refresh_spender_balance_after_purchase(
                 auth_id,
                 site_name,
                 exc,
+                exc_info=True,
             )
 
     if refreshed_user is None:
@@ -115,10 +116,11 @@ async def _refresh_spender_balance_after_purchase(
                     auth_id,
                     site_name,
                     exc,
+                    exc_info=True,
                 )
 
     if refreshed_user is None and hasattr(authed, "user"):
-        refreshed_user = getattr(authed, "user")
+        refreshed_user = authed.user
 
     if refreshed_user is None or not hasattr(refreshed_user, "id"):
         logger.debug(
@@ -355,6 +357,7 @@ def _get_stored_tax_percents(
             ).all()
             return {int(user_id): percent for user_id, percent in rows}
     except Exception:
+        logger.debug("Ignoring a failure in _get_stored_tax_percents", exc_info=True)
         return {}
 
 
@@ -373,7 +376,8 @@ async def _spendable_balance(
             )
         except Exception as exc:
             logger.warning(
-                "Could not read spender %s tax on %s: %s", auth_id, site, exc
+                "Could not read spender %s tax on %s: %s", auth_id, site, exc,
+                exc_info=True,
             )
     return _after_tax(balance, tax_percent)
 
@@ -403,6 +407,7 @@ def _get_stored_user_balances(site_name: str, auth_ids: set[int]) -> dict[int, f
                 for user_id, balance, tax_percent in rows
             }
     except Exception:
+        logger.debug("Ignoring a failure in _get_stored_user_balances", exc_info=True)
         return {}
 
 
@@ -467,7 +472,6 @@ def _resolve_spender_usernames(site: str, auth_ids: set[int]) -> dict[int, str |
         return {}
 
     with site_db.get_session() as session:
-        session: SQLModelSession = session
         rows = session.exec(
             sql_select(UserModel.id, UserModel.username).where(
                 UserModel.id.in_(list(auth_ids))  # type: ignore[attr-defined]
@@ -540,14 +544,14 @@ def _coerce_subscription_expires_at(value: object | None) -> datetime | None:
         parsed = value
     elif isinstance(value, str):
         try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(value)
         except ValueError:
             return None
     else:
         return None
 
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
+        return parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -581,6 +585,7 @@ async def _upsert_subscription_after_purchase(
                 user_id,
                 site_name,
                 exc,
+                exc_info=True,
             )
 
     expires_at: datetime | None = None
@@ -591,6 +596,7 @@ async def _upsert_subscription_after_purchase(
             try:
                 raw_expires = raw_expires()
             except Exception:
+                logger.debug("Ignoring a failure in _upsert_subscription_after_purchase", exc_info=True)
                 raw_expires = None
         expires_at = _coerce_subscription_expires_at(raw_expires)
 
@@ -600,6 +606,7 @@ async def _upsert_subscription_after_purchase(
             try:
                 active_value = active_attr()
             except Exception:
+                logger.debug("Ignoring a failure in _upsert_subscription_after_purchase", exc_info=True)
                 active_value = None
         else:
             active_value = active_attr
@@ -692,7 +699,6 @@ def _resolve_user_from_db(
         return None
 
     with site_db.get_session() as session:
-        session: SQLModelSession = session
         query = sql_select(UserModel, UserInfoModel).outerjoin(
             UserInfoModel, UserModel.id == UserInfoModel.user_id
         )
@@ -728,7 +734,6 @@ def _get_candidate_auth_ids(
         return []
 
     with site_db.get_session() as session:
-        session: SQLModelSession = session
         query = (
             sql_select(UserAuthModel.user_id, UserModel.spender_type)
             .join(UserModel, UserAuthModel.user_id == UserModel.id)
@@ -766,7 +771,6 @@ def _get_any_active_auth_id(site: str) -> int | None:
         return None
 
     with site_db.get_session() as session:
-        session: SQLModelSession = session
         auth = session.exec(
             sql_select(UserAuthModel).where(UserAuthModel.active.is_(True)).limit(1)
         ).first()
@@ -850,7 +854,8 @@ async def _create_scrape_download_job(
                 backend_instance = await get_backend_instance()
             except Exception as exc:
                 logger.warning(
-                    "Failed to get backend instance for S+D enqueue: %s", exc
+                    "Failed to get backend instance for S+D enqueue: %s", exc,
+                    exc_info=True,
                 )
 
         redis_manager = getattr(
@@ -973,8 +978,8 @@ async def _create_scrape_download_job(
             logger.warning(
                 "Redis not connected and backend unavailable, cannot create S+D job"
             )
-    except Exception as exc:
-        logger.exception("Failed to create S+D job for performer %s: %s", user_id, exc)
+    except Exception:
+        logger.exception("Failed to create S+D job for performer %s", user_id)
 
 
 def _knapsack_optimize(
@@ -1109,9 +1114,8 @@ async def _select_spender(
             balance = _after_tax(balance, tax_percent)
 
         # Check if spender has sufficient balance for paid items
-        if price is not None and price > 0:
-            if balance is None or balance < price:
-                continue
+        if price is not None and price > 0 and (balance is None or balance < price):
+            continue
 
         balance_value = balance if balance is not None else 0.0
         candidates.append((balance_value, authed, auth_id))
@@ -1156,7 +1160,8 @@ async def _get_cached_authed_session(
             await _refresh_spender_tax(site=site, authed=authed, auth_id=auth_id)
         except Exception as exc:
             logger.warning(
-                "Could not refresh spender %s balance on %s: %s", auth_id, site, exc
+                "Could not refresh spender %s balance on %s: %s", auth_id, site, exc,
+                exc_info=True,
             )
     return authed
 
@@ -1232,7 +1237,7 @@ async def _execute_subscription(
             if existing_sub is not None:
                 return True, None, price
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _execute_subscription", exc_info=True)
 
     # Free subscriptions often don't support buy_subscription; try subscribe if available.
     if price is not None and price <= 0:
@@ -1258,7 +1263,7 @@ async def _execute_subscription(
                     return False, "Subscription failed", price
                 return True, None, price
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in _execute_subscription", exc_info=True)
 
         # If free and no explicit purchase method works, assume no purchase needed.
         return True, None, price
@@ -1326,6 +1331,7 @@ async def _execute_ppv(
                     Callable[..., Awaitable[object]], get_message_by_id_attr
                 )(user_id=user_id, message_id=post_id, limit=10, offset=0)
             except Exception:
+                logger.debug("Ignoring a failure in _execute_ppv", exc_info=True)
                 message_obj = None
         if not message_obj:
             get_messages_attr = getattr(user_obj, "get_messages", None)
@@ -1339,6 +1345,7 @@ async def _execute_ppv(
                         None,
                     )
                 except Exception:
+                    logger.debug("Ignoring a failure in _execute_ppv", exc_info=True)
                     message_obj = None
 
         if not message_obj:
@@ -1375,6 +1382,7 @@ async def _execute_ppv(
                     identifier=post_id
                 )
             except Exception:
+                logger.debug("Ignoring a failure in _execute_ppv", exc_info=True)
                 post_obj = None
 
         if not post_obj:
@@ -1446,6 +1454,7 @@ async def _execute_ppv(
                         logger.debug(
                             "Failed to create scrape+download job after message purchase: %s",
                             exc,
+                            exc_info=True,
                         )
             return True, None, target_price, username
         if isinstance(error_details, dict):
@@ -1587,7 +1596,7 @@ async def get_order_details(order_id: int) -> OrderDetailResponse:
 @router.post("/performers", response_model=OrderedPerformerCreateResponse)
 async def create_ordered_performer(
     request: OrderedPerformerCreateRequest,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> OrderedPerformerCreateResponse:
     """Create a performer order line item."""
     ensure_orders_schema()
@@ -1865,7 +1874,7 @@ async def create_ordered_performer(
 )
 async def check_ordered_performer(
     performer_id: int,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> OrderedPerformerActionResponse:
     """Validate and refresh a performer order line item."""
     ensure_orders_schema()
@@ -1940,7 +1949,7 @@ async def check_ordered_performer(
 )
 async def execute_ordered_performer(
     performer_id: int,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> OrderedPerformerActionResponse:
     """Execute a performer order line item."""
     ensure_orders_schema()
@@ -2115,7 +2124,8 @@ async def _refresh_spender_balances(site: str, backend_manager: BackendManager) 
                 await _refresh_spender_tax(site=site, authed=authed, auth_id=auth_id)
         except Exception as exc:
             logger.warning(
-                "Could not refresh spender %s balance on %s: %s", auth_id, site, exc
+                "Could not refresh spender %s balance on %s: %s", auth_id, site, exc,
+                exc_info=True,
             )
 
 
@@ -2175,7 +2185,7 @@ async def check_order(
 @router.post("/{order_id}/calculate", response_model=CalculateOrderResponse)
 async def calculate_order(
     order_id: int,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> CalculateOrderResponse:
     """Preview spender assignments without executing purchases.
 
@@ -2364,7 +2374,7 @@ async def calculate_order(
 @router.post("/{order_id}/execute", response_model=OrderDetailResponse)
 async def execute_order(
     order_id: int,
-    backend_manager: BackendManager = Depends(get_backend_manager),
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> OrderDetailResponse:
     """Execute all pending items in an order using knapsack optimization.
 

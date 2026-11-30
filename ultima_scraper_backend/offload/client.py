@@ -13,7 +13,7 @@ import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import aiohttp
 
@@ -75,7 +75,7 @@ class OffloadClient:
             else None
         )
 
-    async def __aenter__(self) -> OffloadClient:
+    async def __aenter__(self) -> Self:
         if self._session is None:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=300))
         return self
@@ -96,7 +96,7 @@ class OffloadClient:
                     detail = body.get("detail") if isinstance(body, dict) else body
                     raise OffloadError(f"{self.owner.backend_id} refused {route}: {response.status} {detail}")
                 return body
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, aiohttp.ClientError) as exc:
             raise OffloadError(f"{self.owner.backend_id} unreachable for {route}: {exc}") from exc
 
     async def destination(self, **request: Any) -> dict[str, Any]:

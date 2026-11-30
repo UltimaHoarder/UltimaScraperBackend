@@ -9,10 +9,10 @@ from fastapi import HTTPException
 
 from ...database import job_history
 from ...database.mps_manifest import MPSManifestStore, mps_task_id
+from ...database.threads import run_database_call
 from ...database.write_queue import _positive_int_env
 from ...job_system import JobStorage, Task
 from ...job_system.storage import TaskLoadLimitExceeded
-from ...database.threads import run_database_call
 
 
 def record_detail(record):
@@ -70,9 +70,8 @@ async def _assert_definition(store, plan):
 
 
 async def task_detail(storage: JobStorage | None, plan, task_id: str):
-    from .jobs import _task_to_detail
-
     from ...job_system.ledger import ExecutionLedger, owns
+    from .jobs import _task_to_detail
     if owns(plan["job_config"]):
         payload = await run_database_call(ExecutionLedger().task, plan["job_id"], task_id)
         return _task_to_detail(Task.from_dict(payload)) if payload is not None else None

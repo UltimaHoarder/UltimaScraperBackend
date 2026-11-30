@@ -94,8 +94,8 @@ class APICommandTaskPayload(BaseModel):
 
 
 __all__ = [
-    "DefaultPayload",
-    "ScrapeTaskPayload",
-    "DownloadTaskPayload",
     "APICommandTaskPayload",
+    "DefaultPayload",
+    "DownloadTaskPayload",
+    "ScrapeTaskPayload",
 ]

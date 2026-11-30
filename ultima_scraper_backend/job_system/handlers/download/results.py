@@ -97,7 +97,6 @@ def categorize_media_items(
         content_id = resolve_content_id(item)
         media_metadata = item.media_metadata
         media_exists = item.exists()
-        pass
 
         # Check content expiry (if metadata is available)
         if media_metadata and media_metadata.content_metadata:

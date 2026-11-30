@@ -114,7 +114,7 @@ class DownloadItem:
     media_id: int | None = None
     content_id: int | None = None
     size: int | None = None
-    headers: dict[str, str] = field(default_factory=lambda: {})
+    headers: dict[str, str] = field(default_factory=dict)
     user: user_types | None = None
     media_metadata: MediaMetadata | None = None
     drm_media_settings: DownloadWorkspace = field(default_factory=DownloadWorkspace)
@@ -166,9 +166,7 @@ class DownloadItem:
                     if current_filepath_exists:
                         filepath_size = filepath.stat().st_size
                         legacy_filepath_size = legacy_filepath.stat().st_size
-                        if filepath_size == legacy_filepath_size:
-                            legacy_filepath.unlink()
-                        elif filepath_size - 1 == legacy_filepath_size:
+                        if filepath_size == legacy_filepath_size or filepath_size - 1 == legacy_filepath_size:
                             legacy_filepath.unlink()
                         else:
                             pass
@@ -1126,7 +1124,7 @@ class DownloadManager:
                             )
                             continue
 
-                except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                except (TimeoutError, aiohttp.ClientError) as exc:
                     logger.warning(f"Download part {part_num} error: {exc}")
                     await asyncio.sleep(1)
                     continue

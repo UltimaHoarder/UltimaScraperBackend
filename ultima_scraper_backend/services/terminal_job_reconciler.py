@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
-from typing import Any, Sequence, cast
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, cast
 
 from ..job_system.manager import JobManager
 from ..job_system.models import JobState
@@ -27,7 +27,10 @@ _SETTING_ATTRIBUTES = {
 
 async def load_job_execution_settings_async() -> Any | None:
     """Read this backend's live job-execution settings, or ``None`` before setup."""
-    from ultima_scraper_db_archive.global_db import get_global_session, is_setup_complete
+    from ultima_scraper_db_archive.global_db import (
+        get_global_session,
+        is_setup_complete,
+    )
 
     from ..config_settings_sync import load_job_execution_settings
     from ..database.threads import run_database_call
@@ -206,7 +209,7 @@ class TerminalJobReconciler:
                 if total:
                     logger.info("Terminal reconciler resumed and purged %d task(s) for %s", total, purge_job_id)
         except Exception as exc:
-            logger.debug("Failed checking pending task purges: %s", exc)
+            logger.debug("Failed checking pending task purges: %s", exc, exc_info=True)
 
         try:
             from ..database.receipt_retention import run_retention_cycle

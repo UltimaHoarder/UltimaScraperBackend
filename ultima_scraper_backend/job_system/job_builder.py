@@ -36,9 +36,10 @@ Usage:
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Iterator, Sequence, cast
+from typing import Any, cast
 from uuid import uuid4
 
 from ultima_scraper_api import CONTENT_VALUES, SUPPORTED_SITES_LITERALS, ContentType

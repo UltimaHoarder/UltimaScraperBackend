@@ -6,14 +6,16 @@ import asyncio
 import json
 import logging
 import threading
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, ClassVar, Literal, cast
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, ClassVar, Literal, cast
 
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import Session
 from sqlmodel import select as sql_select
+from ultima_scraper_core import runtime_env_value
 from ultima_scraper_db_archive import (
     MassMessageModel,
     MediaModel,
@@ -25,7 +27,6 @@ from ultima_scraper_db_archive import (
 )
 
 from ultima_scraper_backend.database.factory import MultiSiteDatabaseManager
-from ultima_scraper_core import runtime_env_value
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ class DailyStatisticsSnapshot:
         return json.dumps(asdict(self), separators=(",", ":"), sort_keys=True)
 
     @classmethod
-    def from_cache_payload(cls, payload: str) -> "DailyStatisticsSnapshot":
+    def from_cache_payload(cls, payload: str) -> DailyStatisticsSnapshot:
         data = json.loads(payload)
         return cls(**data)
 
@@ -156,7 +157,7 @@ class StatisticsService:
     def utc_day_window(
         now: datetime | None = None,
     ) -> tuple[date, datetime, datetime]:
-        current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        current = (now or datetime.now(UTC)).astimezone(UTC)
         bucket_started_at = current.replace(
             hour=0,
             minute=0,
@@ -169,7 +170,7 @@ class StatisticsService:
     @staticmethod
     def seconds_until_next_utc_midnight(now: datetime | None = None) -> int:
         _, _, bucket_ends_at = StatisticsService.utc_day_window(now)
-        current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        current = (now or datetime.now(UTC)).astimezone(UTC)
         return max(1, int((bucket_ends_at - current).total_seconds()))
 
     @classmethod
@@ -244,7 +245,7 @@ class StatisticsService:
             updated_at = datetime.fromisoformat(status.updated_at)
         except ValueError:
             return True
-        current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        current = (now or datetime.now(UTC)).astimezone(UTC)
         return (current - updated_at).total_seconds() >= cls.BUILD_FAILURE_RETRY_SECONDS
 
     @staticmethod
@@ -281,7 +282,7 @@ class StatisticsService:
             try:
                 raw = await client.get(key)
             except Exception as exc:
-                logger.debug("Failed reading statistics cache key %s: %s", key, exc)
+                logger.debug("Failed reading statistics cache key %s: %s", key, exc, exc_info=True)
                 return None
 
             payload = cls._decode_redis_value(raw)
@@ -291,7 +292,7 @@ class StatisticsService:
             try:
                 snapshot = DailyStatisticsSnapshot.from_cache_payload(payload)
             except Exception as exc:
-                logger.debug("Failed decoding statistics cache key %s: %s", key, exc)
+                logger.debug("Failed decoding statistics cache key %s: %s", key, exc, exc_info=True)
                 continue
 
             if (
@@ -322,7 +323,7 @@ class StatisticsService:
             try:
                 await client.set(key, payload, ex=ttl)
             except Exception as exc:
-                logger.debug("Failed caching statistics key %s: %s", key, exc)
+                logger.debug("Failed caching statistics key %s: %s", key, exc, exc_info=True)
                 return
 
     @staticmethod
@@ -334,6 +335,7 @@ class StatisticsService:
             try:
                 return next(iter(mapping.values()))
             except Exception:
+                logger.debug("Ignoring a failure in _unwrap_scalar", exc_info=True)
                 return value
         return value
 
@@ -394,10 +396,10 @@ class StatisticsService:
             site=site.lower(),
             bucket_date=row.bucket_date.isoformat(),
             bucket_started_at=row.bucket_started_at.astimezone(
-                timezone.utc
+                UTC
             ).isoformat(),
-            bucket_ends_at=row.bucket_ends_at.astimezone(timezone.utc).isoformat(),
-            calculated_at=row.calculated_at.astimezone(timezone.utc).isoformat(),
+            bucket_ends_at=row.bucket_ends_at.astimezone(UTC).isoformat(),
+            calculated_at=row.calculated_at.astimezone(UTC).isoformat(),
             total_media_count=cls._coerce_int(row.total_media_count),
             sized_media_count=cls._coerce_int(row.sized_media_count),
             zero_size_media_count=cls._coerce_int(row.zero_size_media_count),
@@ -455,7 +457,7 @@ class StatisticsService:
         ):
             return candidate
         if hasattr(value, "_mapping"):
-            for mapped_value in getattr(value, "_mapping").values():
+            for mapped_value in value._mapping.values():
                 if hasattr(mapped_value, "bucket_date") and hasattr(
                     mapped_value, "calculated_at"
                 ):
@@ -484,7 +486,7 @@ class StatisticsService:
         def _average(total_bytes: int, sized_count: int) -> int:
             if sized_count <= 0:
                 return 0
-            return int(round(total_bytes / sized_count))
+            return round(total_bytes / sized_count)
 
         total_media_count = totals["total_media_count"]
         sized_media_count = totals["sized_media_count"]
@@ -622,7 +624,7 @@ class StatisticsService:
         ).one()
         min_id = cls._coerce_int(range_row[0])
         max_id = cls._coerce_int(range_row[1])
-        calculated_at = datetime.now(timezone.utc)
+        calculated_at = datetime.now(UTC)
 
         if min_id <= 0 or max_id <= 0:
             return cls._finalize_snapshot_from_totals(
@@ -723,7 +725,7 @@ class StatisticsService:
                         max_id=max_id,
                         last_processed_id=last_id,
                         started_at=calculated_at.isoformat(),
-                        updated_at=datetime.now(timezone.utc).isoformat(),
+                        updated_at=datetime.now(UTC).isoformat(),
                         message=(
                             f"Processed {totals['total_media_count']:,} media rows"
                         ),
@@ -736,7 +738,7 @@ class StatisticsService:
             bucket_date=bucket_date,
             bucket_started_at=bucket_started_at,
             bucket_ends_at=bucket_ends_at,
-            calculated_at=datetime.now(timezone.utc),
+            calculated_at=datetime.now(UTC),
             totals=totals,
         )
 
@@ -918,6 +920,7 @@ class StatisticsService:
                     site_key,
                     bucket_date,
                     exc,
+                    exc_info=True,
                 )
                 return False
 
@@ -946,6 +949,7 @@ class StatisticsService:
                     site_key,
                     bucket_date,
                     exc,
+                    exc_info=True,
                 )
 
         with cls._build_registry_lock:
@@ -982,6 +986,7 @@ class StatisticsService:
                 site_key,
                 bucket_date,
                 exc,
+                exc_info=True,
             )
             return False
         return bool(cls._decode_redis_value(raw))
@@ -998,7 +1003,7 @@ class StatisticsService:
         site_key = site.strip().lower()
         bucket_date, bucket_started_at, bucket_ends_at = cls.utc_day_window(now)
         task_key = cls._build_task_key(site_key, bucket_date)
-        current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        current = (now or datetime.now(UTC)).astimezone(UTC)
         existing_status = cls._get_local_build_status(site_key, bucket_date)
         if (
             not force_refresh
@@ -1055,7 +1060,7 @@ class StatisticsService:
                 )
                 await cls._cache_snapshot(snapshot, redis_manager)
             except Exception as exc:
-                failure_time = datetime.now(timezone.utc).isoformat()
+                failure_time = datetime.now(UTC).isoformat()
                 latest_status = cls._get_local_build_status(site_key, bucket_date)
                 cls._set_local_build_status(
                     site_key,
@@ -1128,25 +1133,24 @@ class StatisticsService:
         build_status = cls._get_local_build_status(site_key, bucket_date)
         cached = await cls._get_cached_snapshot(site_key, bucket_date, redis_manager)
 
-        if not schedule_refresh:
-            if (
-                cached is not None
-                and cached.bucket_date == target_bucket
-                and cls._has_inventory_metrics(cached)
-            ):
-                return SiteStatisticsAvailability(
-                    site=site_key,
-                    target_bucket_date=target_bucket,
-                    snapshot=cached,
-                    snapshot_source="current",
-                    is_current=True,
-                    is_building=await cls._is_build_in_progress(
-                        site_key,
-                        bucket_date,
-                        redis_manager,
-                    ),
-                    build_status=build_status,
-                )
+        if not schedule_refresh and (
+            cached is not None
+            and cached.bucket_date == target_bucket
+            and cls._has_inventory_metrics(cached)
+        ):
+            return SiteStatisticsAvailability(
+                site=site_key,
+                target_bucket_date=target_bucket,
+                snapshot=cached,
+                snapshot_source="current",
+                is_current=True,
+                is_building=await cls._is_build_in_progress(
+                    site_key,
+                    bucket_date,
+                    redis_manager,
+                ),
+                build_status=build_status,
+            )
 
         latest = cached
         if latest is None:
@@ -1342,6 +1346,7 @@ class StatisticsService:
                     site,
                     user_id,
                     exc,
+                    exc_info=True,
                 )
                 availability = None
         else:
@@ -1394,6 +1399,7 @@ class StatisticsService:
                     site,
                     user_id,
                     exc,
+                    exc_info=True,
                 )
                 known_media.total_size = actual_size
 

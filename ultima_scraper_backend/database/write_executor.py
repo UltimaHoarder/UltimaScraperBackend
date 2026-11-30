@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum
 from functools import lru_cache
@@ -19,7 +19,8 @@ from urllib.parse import urlparse
 
 from sqlmodel import Session, select
 
-from .write_queue import DatabaseWriteCommand, DatabaseWriteOperation, WRITE_TIMING_KEY
+from ..helpers.errors import InvalidValueTypeError
+from .write_queue import WRITE_TIMING_KEY, DatabaseWriteCommand, DatabaseWriteOperation
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +217,7 @@ def _serialize_media(item: object, media: object) -> dict[str, Any]:
 
     picker = getattr(item, "url_picker", None)
     if not callable(picker):
-        raise ValueError(f"Content {getattr(item, 'id', 'unknown')} has no URL picker")
+        raise InvalidValueTypeError(f"Content {getattr(item, 'id', 'unknown')} has no URL picker")
     parsed_url = picker(media)
     resolved_url = parsed_url.geturl() if parsed_url is not None else None
     has_drm, drm_payload = BackendManager._extract_drm_manifest_payload(media)
@@ -342,6 +343,7 @@ def _postgres_session(session: Any) -> bool:
     try:
         return get_bind().dialect.name == "postgresql"
     except Exception:
+        logger.debug("Ignoring a failure in _postgres_session", exc_info=True)
         return False
 
 
@@ -635,6 +637,7 @@ class PostgreSQLWriteExecutor:
     @staticmethod
     def _advance_mps_retries(commands):
         from ultima_scraper_db_archive.global_db import global_session
+
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
@@ -652,6 +655,7 @@ class PostgreSQLWriteExecutor:
     @staticmethod
     def _update_mps_configs(commands):
         from ultima_scraper_db_archive.global_db import global_session
+
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
@@ -675,6 +679,7 @@ class PostgreSQLWriteExecutor:
     @staticmethod
     def _replace_mps_definitions(commands):
         from ultima_scraper_db_archive.global_db import global_session
+
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
@@ -686,7 +691,12 @@ class PostgreSQLWriteExecutor:
                     operation = command.operation
                     payload = command.payload
                     manifest_id = payload["manifest_id"]
-                    from ..job_system.ledger import TERMINAL, ExecutionLedger, revise, _event
+                    from ..job_system.ledger import (
+                        TERMINAL,
+                        ExecutionLedger,
+                        _event,
+                        revise,
+                    )
                     ledger_run = ExecutionLedger()._locked_run(session, payload["job_id"])
                     if ledger_run is not None and operation in {
                         DatabaseWriteOperation.BEGIN_MPS_REPLACEMENT,
@@ -721,7 +731,9 @@ class PostgreSQLWriteExecutor:
                         )
                         if ledger_run is not None:
                             from sqlalchemy import delete
-                            from ultima_scraper_db_archive.execution_models import ExecutionWorkModel
+                            from ultima_scraper_db_archive.execution_models import (
+                                ExecutionWorkModel,
+                            )
                             session.execute(delete(ExecutionWorkModel).where(ExecutionWorkModel.run_id == payload["job_id"]))
                             ledger_run.state = "pending"
                             ledger_run.completed_at = None
@@ -736,10 +748,11 @@ class PostgreSQLWriteExecutor:
         commands: Sequence[DatabaseWriteCommand],
     ) -> Mapping[str, dict[str, Any]]:
         from ultima_scraper_db_archive.global_db import global_session
-        from .mps_manifest import MPSManifestStore
-        from .write_receipts import receipt_batch
+
         from ..job_system.models import Task
         from ..job_system.storage import _task_to_central_row
+        from .mps_manifest import MPSManifestStore
+        from .write_receipts import receipt_batch
 
         store = MPSManifestStore()
         results: dict[str, dict[str, Any]] = {}
@@ -764,6 +777,7 @@ class PostgreSQLWriteExecutor:
         commands: Sequence[DatabaseWriteCommand],
     ) -> Mapping[str, dict[str, Any]]:
         from ultima_scraper_db_archive.global_db import global_session
+
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
@@ -838,6 +852,7 @@ class PostgreSQLWriteExecutor:
                                 if command.payload.get("media_selection") is not None:
                                     selected_items.append(item_payload)
                             except Exception as exc:
+                                logger.debug("Ignoring a failure in _upsert_content_batch", exc_info=True)
                                 errors.append(
                                     f"Failed to save {content.id}: {type(exc).__name__}: {exc}"
                                 )
@@ -1047,7 +1062,7 @@ class PostgreSQLWriteExecutor:
                             if isinstance(sync_payload, dict):
                                 user_payload = sync_payload.get("user")
                                 if not isinstance(user_payload, dict):
-                                    raise ValueError(
+                                    raise InvalidValueTypeError(
                                         f"Invalid queued subscription user {user_id}"
                                     )
                                 synced = await sync_user_from_api(
@@ -1295,13 +1310,12 @@ class PostgreSQLWriteExecutor:
     def _sync_job_statuses(
         commands: Sequence[DatabaseWriteCommand],
     ) -> Mapping[str, dict[str, Any]]:
-        from ..job_system.storage import JobStorage
-
         from ultima_scraper_db_archive.global_db import global_session
-        from .write_receipts import receipt_batch
 
-        from ..job_system.mps_attempt import sql_definitions, sql_is_current
         from ..job_system import ordinary_edit
+        from ..job_system.mps_attempt import sql_definitions, sql_is_current
+        from ..job_system.storage import JobStorage
+        from .write_receipts import receipt_batch
 
         results: dict[str, dict[str, Any]] = {}
         with global_session() as session:
@@ -1343,8 +1357,8 @@ class PostgreSQLWriteExecutor:
     ) -> Mapping[str, dict[str, Any]]:
         from ultima_scraper_db_archive.global_db import CentralTaskModel, global_session
 
-        from ..job_system.mps_attempt import sql_definitions, sql_is_current
         from ..job_system import ordinary_edit
+        from ..job_system.mps_attempt import sql_definitions, sql_is_current
 
         results: dict[str, dict[str, Any]] = {}
         with global_session() as session:
@@ -1412,11 +1426,12 @@ class PostgreSQLWriteExecutor:
         self,
         commands: Sequence[DatabaseWriteCommand],
     ) -> Mapping[str, dict[str, Any]]:
-        from ..job_system import mps_attempt, retention
         from contextlib import nullcontext
+
+        from ..job_system import mps_attempt, retention
         from ..job_system.storage import JobStorage
-        from .write_receipts import lookup, record_success
         from .write_queue import DatabaseWriteClient
+        from .write_receipts import lookup, record_success
 
         storage = JobStorage(cast(Any, self.redis))
         results: dict[str, dict[str, Any]] = {}
@@ -1468,8 +1483,9 @@ class PostgreSQLWriteExecutor:
                         max_bytes=command.payload.get("max_bytes"),
                     )
                     if command.payload.get("archive_header"):
-                        from ..database.threads import run_database_call
                         from ultima_scraper_db_archive.global_db import global_session
+
+                        from ..database.threads import run_database_call
                         from .job_history import archive_runtime_header
 
                         assert snapshot is not None
@@ -1497,8 +1513,9 @@ class PostgreSQLWriteExecutor:
         commands: Sequence[DatabaseWriteCommand],
     ) -> Mapping[str, dict[str, Any]]:
         from ultima_scraper_db_archive.global_db import global_session
-        from .write_receipts import receipt_batch
+
         from ..job_system.storage import JobStorage
+        from .write_receipts import receipt_batch
 
         results: dict[str, dict[str, Any]] = {}
         with global_session() as session:
@@ -1548,15 +1565,15 @@ class PostgreSQLWriteExecutor:
 
 def _as_datetime(value: object) -> datetime:
     if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, str):
         normalized = value.strip()
         if normalized.endswith("Z"):
             normalized = f"{normalized[:-1]}+00:00"
         if normalized:
             parsed = datetime.fromisoformat(normalized)
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    return datetime.now(timezone.utc)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return datetime.now(UTC)
 
 
 def _as_optional_datetime(value: object) -> datetime | None:

@@ -23,6 +23,8 @@ from ..database import BaseDatabaseManager
 from .models import Task, TaskType
 from .payloads import DownloadTaskPayload, ScrapeTaskPayload
 
+logger = logging.getLogger(__name__)
+
 
 def iter_worker_submission_tasks(tasks: Iterable[Task]) -> Iterator[Task]:
     """Preserve the pool's expansion policy without collecting account tasks.
@@ -63,7 +65,7 @@ def iter_worker_submission_tasks(tasks: Iterable[Task]) -> Iterator[Task]:
                 expansion = iter_scrape_tasks_by_db_subscriptions(db_manager=manager, task=task)
                 first = next(expansion, None)
             except Exception as exc:
-                logging.getLogger(__name__).warning("[WorkerPool] Auth expansion skipped: %s", exc)
+                logger.warning("[WorkerPool] Auth expansion skipped: %s", exc, exc_info=True)
                 yield task
                 continue
             with closing(expansion):

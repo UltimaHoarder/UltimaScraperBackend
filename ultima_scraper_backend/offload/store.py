@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Generator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from io import BufferedRandom
 from pathlib import Path, PurePosixPath
 
 from ..config import DownloadPathSetup
@@ -79,11 +82,15 @@ def _free_bytes(path: Path) -> int:
     return 0
 
 
-def open_part(target: Path, offset: int, incoming: int | None) -> object:
+def open_part(
+    target: Path, offset: int, incoming: int | None
+) -> AbstractContextManager[BufferedRandom]:
     """A binary handle positioned at ``offset``, with anything after it dropped.
 
     ``offset`` may not be past what already arrived, so a lost request resumes
     rather than leaving a gap; ``incoming`` (the request's length) must fit.
+    Both are checked now, so a rejected upload raises before any file opens;
+    the handle opens when the returned context is entered and closes on exit.
     """
     part = part_path(target)
     received = part.stat().st_size if part.exists() else 0
@@ -92,10 +99,15 @@ def open_part(target: Path, offset: int, incoming: int | None) -> object:
     if incoming is not None and incoming > _free_bytes(target.parent):
         raise OffloadRejected("not enough free space on the destination drive")
     target.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(part, "r+b" if part.exists() else "w+b")
-    handle.truncate(offset)
-    handle.seek(offset)
-    return handle
+    return _positioned(part, offset)
+
+
+@contextmanager
+def _positioned(part: Path, offset: int) -> Generator[BufferedRandom]:
+    with open(part, "r+b" if part.exists() else "w+b") as handle:
+        handle.truncate(offset)
+        handle.seek(offset)
+        yield handle
 
 
 def commit(target: Path, size: int, mtime: float | None = None) -> Committed:
