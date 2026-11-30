@@ -7,12 +7,17 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sqlalchemy.engine import make_url
 from ultima_scraper_core import archive_database_url
 
 from ultima_scraper_backend.helpers.json_values import is_json_object
+
+if TYPE_CHECKING:
+    from ..redis.client import RedisManager
 
 logger = logging.getLogger(__name__)
 WAKE_EVENTS = frozenset(
@@ -30,14 +35,14 @@ WAKE_EVENTS = frozenset(
 
 
 class IdleDelay:
-    def __init__(self, initial=0.25, maximum=1.0):
+    def __init__(self, initial: float = 0.25, maximum: float = 1.0) -> None:
         self.initial, self.maximum = initial, maximum
         self.delay = initial
 
-    def reset(self):
+    def reset(self) -> None:
         self.delay = self.initial
 
-    def next(self, idle):
+    def next(self, idle: bool) -> float:
         if not idle:
             self.reset()
             return self.initial
@@ -45,7 +50,7 @@ class IdleDelay:
         self.delay = min(self.maximum, delay * 2)
         return delay
 
-    async def wait(self, event, *, idle):
+    async def wait(self, event: asyncio.Event, *, idle: bool) -> None:
         delay = self.next(idle)
         if not idle:
             # Hints may interrupt an idle backoff, not accelerate active SQL
@@ -75,7 +80,7 @@ class SchedulingLease:
     RENEW = "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('pexpire',KEYS[1],ARGV[2]) else return 0 end"
     RELEASE = "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end"
 
-    def __init__(self, redis, *, role: str | None = None):
+    def __init__(self, redis: RedisManager | None, *, role: str | None = None) -> None:
         url = make_url(archive_database_url() or "postgresql://unconfigured")
         identity = json.dumps([url.host, url.port or 5432, url.database])
         self.key = (
@@ -90,12 +95,12 @@ class SchedulingLease:
         self.state, self.deadline = "standby", 0.0
 
     @property
-    def allowed(self):
+    def allowed(self) -> bool:
         return self.state == "fallback" or (
             self.state == "leader" and time.monotonic() < self.deadline
         )
 
-    async def update(self):
+    async def update(self) -> None:
         try:
             if self.redis is None or not self.redis.is_connected:
                 raise ConnectionError("Redis scheduling transport unavailable")
@@ -106,7 +111,7 @@ class SchedulingLease:
                 if self.state == "leader":
                     acquired = bool(
                         await client.eval(
-                            self.RENEW, 1, self.key, self.token, self.TTL_MS
+                            self.RENEW, 1, self.key, self.token, str(self.TTL_MS)
                         )
                     )
                 if not acquired:
@@ -127,20 +132,20 @@ class SchedulingLease:
                 )
             self.state, self.deadline = "fallback", 0.0
 
-    async def run(self):
+    async def run(self) -> None:
         while True:
             await self.update()
             await asyncio.sleep(
                 self.RENEW_SECONDS if self.state == "leader" else self.STANDBY_SECONDS
             )
 
-    async def wait(self):
+    async def wait(self) -> None:
         while not self.allowed:
             await asyncio.sleep(self.STANDBY_SECONDS)
         if self.state == "fallback":
             await asyncio.sleep(1)
 
-    async def close(self):
+    async def close(self) -> None:
         if self.redis is not None and self.state == "leader":
             try:
                 async with asyncio.timeout(1):
@@ -151,7 +156,9 @@ class SchedulingLease:
                 )
 
 
-async def listen_for_wakeups(redis, events):
+async def listen_for_wakeups(
+    redis: RedisManager | None, events: Iterable[asyncio.Event]
+) -> None:
     """Hints shorten sleeps; bounded SQL polls cover lost publications."""
     from ..redis_channels import HOOKS_CHANNEL
 

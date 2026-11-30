@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
-from concurrent.futures import ThreadPoolExecutor, wait
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from itertools import islice
+from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import Connection, text
+from sqlalchemy.engine.interfaces import DBAPIModule
 from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
 
@@ -31,7 +34,14 @@ _READS = (
 )
 
 
-def _read(dbapi, arguments, parameters, query, job_id: str, task_ids):
+def _read(
+    dbapi: DBAPIModule,
+    arguments: Sequence[Any],
+    parameters: Mapping[str, Any],
+    query: str,
+    job_id: str,
+    task_ids: list[str],
+) -> bool:
     """Each reader owns and closes one connection; it returns no task data."""
     try:
         with dbapi.connect(*arguments, **parameters) as connection:
@@ -48,7 +58,7 @@ def _read(dbapi, arguments, parameters, query, job_id: str, task_ids):
         return False
 
 
-def prefetch_enabled():
+def prefetch_enabled() -> bool:
     """ULTIMA_ARCHIVE_PREFETCH=0/false/off/no disables warming; default on.
 
     Read per archive batch, so an env-file change applies without a restart
@@ -58,7 +68,7 @@ def prefetch_enabled():
     return value is None or value.strip().lower() not in _DISABLED
 
 
-def _index_is_cold(session: Session):
+def _index_is_cold(session: Session) -> bool:
     # Restrict extra reads to a directory whose primary index alone exceeds
     # PostgreSQL's shared cache. Small/hot installations keep the normal path.
     return bool(session.scalar(text(
@@ -68,7 +78,9 @@ def _index_is_cold(session: Session):
     )))
 
 
-def prefetch_archive_keys(session: Session, job_id: str, task_ids, *, directory=True):
+def prefetch_archive_keys(
+    session: Session, job_id: str, task_ids: Iterable[str], *, directory: bool = True
+) -> None:
     """Overlap cold index reads without changing archive data or transaction.
 
     The caller has already verified the history guards. Its transaction owns
@@ -86,7 +98,7 @@ def prefetch_archive_keys(session: Session, job_id: str, task_ids, *, directory=
     if len(ids) < _MIN_TASKS:
         return
     bind = session.get_bind()
-    engine = getattr(bind, "engine", bind)
+    engine = bind.engine if isinstance(bind, Connection) else bind
     dialect = engine.dialect
     if dialect.name != "postgresql" or dialect.driver != "psycopg":
         return
@@ -98,7 +110,7 @@ def prefetch_archive_keys(session: Session, job_id: str, task_ids, *, directory=
     )):
         return
     arguments, parameters = dialect.create_connect_args(engine.url)
-    parameters = {
+    connect_parameters: dict[str, Any] = {
         **parameters,
         "connect_timeout": 3,
         "prepare_threshold": None,
@@ -107,11 +119,11 @@ def prefetch_archive_keys(session: Session, job_id: str, task_ids, *, directory=
         "keepalives_count": 2,
         "tcp_user_timeout": 5000,
     }
-    futures = []
+    futures: list[Future[bool]] = []
     try:
         for query in _READS if directory else _READS[2:]:
             futures.append(_readers.submit(
-                _read, dialect.loaded_dbapi, arguments, parameters, query, job_id, ids
+                _read, dialect.loaded_dbapi, arguments, connect_parameters, query, job_id, ids
             ))
         for future in futures:
             future.result()

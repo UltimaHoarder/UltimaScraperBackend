@@ -2,6 +2,8 @@
 
 import hashlib
 import re
+from collections.abc import Sequence
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -25,28 +27,31 @@ PARENT = "management.execution_mutations"
 # commands. Their delivered events and idempotency mutations are retired (see
 # history_retirement).
 RETIRED_TABLES = ("execution_outbox", "execution_mutations")
+# A directory key: event_id (bigint) for the outbox, a text ID otherwise.
+IdentityKey = int | str
 
 
-def partition_name(run_id: str, table="execution_mutations"):
+def partition_name(run_id: str, table: str = "execution_mutations") -> str:
     if table not in HISTORY_TABLES:
         raise ValueError("Unknown history table")
     return table + "_job_" + hashlib.sha256(run_id.encode()).hexdigest()[:32]
 
 
-def _literal(value):
+def _literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _owner_ddl(session: Session):
+def partition_ddl_functions_available(session: Session) -> bool:
     """Whether migration b7c41e9a2d58's SECURITY DEFINER partition functions exist.
 
     With them, a DML-only runtime role (transaction-pooled PgBouncer) can
     attach and drop job partitions. Without them (older schema), the caller
     must own the tables, as before.
     """
-    info = getattr(session, "info", None)
+    # Session-like test doubles may have no ``info`` cache.
+    info: dict[str, Any] | None = getattr(session, "info", None)
     if info is not None and "partition_ddl_functions" in info:
-        return info["partition_ddl_functions"]
+        return bool(info["partition_ddl_functions"])
     available = bool(session.scalar(text(
         "SELECT to_regprocedure('management.usr_attach_history_partition(text,text)') IS NOT NULL"
     )))
@@ -55,9 +60,9 @@ def _owner_ddl(session: Session):
     return available
 
 
-def _drop_partition(session: Session, run_id: str, table):
+def _drop_partition(session: Session, run_id: str, table: str) -> bool:
     """Drop a run's own leaf; the caller holds the DDL fence and checked ownership."""
-    if _owner_ddl(session):
+    if partition_ddl_functions_available(session):
         return bool(session.scalar(
             text("SELECT management.usr_drop_history_partition(:table, :run)"),
             {"table": table, "run": run_id},
@@ -66,11 +71,13 @@ def _drop_partition(session: Session, run_id: str, table):
     return True
 
 
-def ensure_history_partition(session: Session, run_id: str, table):
+def ensure_history_partition(session: Session, run_id: str, table: str) -> bool:
     return _ensure_partitions(session, run_id, (table,))[table]
 
 
-def _ensure_partitions(session: Session, run_id: str, tables):
+def _ensure_partitions(
+    session: Session, run_id: str, tables: Sequence[str]
+) -> dict[str, bool]:
     """Provision leaves under one DDL fence after one catalog read.
 
     Returns, per table, whether the run owns a dedicated leaf.
@@ -125,7 +132,7 @@ def _ensure_partitions(session: Session, run_id: str, tables):
         # Attach a new empty table instead: the parent needs only SHARE UPDATE
         # EXCLUSIVE. PostgreSQL supplies its indexes, foreign keys and row triggers
         # during attachment. Both steps share this transaction and the DDL fence.
-        if _owner_ddl(session):
+        if partition_ddl_functions_available(session):
             # The same two statements, run with the table owner's rights.
             session.execute(
                 text("SELECT management.usr_attach_history_partition(:table, :run)"),
@@ -150,7 +157,9 @@ def _ensure_partitions(session: Session, run_id: str, tables):
     return owned
 
 
-def _owned_partition(session: Session, run_id: str, table="execution_mutations"):
+def _owned_partition(
+    session: Session, run_id: str, table: str = "execution_mutations"
+) -> bool:
     return (
         session.scalar(
             text("""SELECT pg_get_expr(c.relpartbound,c.oid)
@@ -165,7 +174,9 @@ def _owned_partition(session: Session, run_id: str, table="execution_mutations")
     )
 
 
-def drop_history_partition(session: Session, run_id: str, table, *, allow_orphan=False):
+def drop_history_partition(
+    session: Session, run_id: str, table: str, *, allow_orphan: bool = False
+) -> bool:
     if table not in HISTORY_TABLES:
         raise ValueError("Unknown history table")
     # Call with the run locked before DDL; preserve fencing until the leaf is gone.
@@ -209,11 +220,11 @@ def drop_history_partition(session: Session, run_id: str, table, *, allow_orphan
     return dropped
 
 
-def ensure_history_partitions(session: Session, run_id: str):
+def ensure_history_partitions(session: Session, run_id: str) -> None:
     _ensure_partitions(session, run_id, tuple(HISTORY_TABLES))
 
 
-def restore_retired_history(session: Session, run_id: str):
+def restore_retired_history(session: Session, run_id: str) -> None:
     """Recreate a finished run's retired leaves before it records events again.
 
     Call with the run row locked and before this transaction writes
@@ -222,11 +233,11 @@ def restore_retired_history(session: Session, run_id: str):
     _ensure_partitions(session, run_id, RETIRED_TABLES)
 
 
-def ensure_mutation_partition(session: Session, run_id: str):
+def ensure_mutation_partition(session: Session, run_id: str) -> bool:
     return ensure_history_partition(session, run_id, "execution_mutations")
 
 
-def drop_mutation_partition(session: Session, run_id: str):
+def drop_mutation_partition(session: Session, run_id: str) -> bool:
     return drop_history_partition(session, run_id, "execution_mutations")
 
 
@@ -290,12 +301,14 @@ def task_identity_model(session: Session):
     )
 
 
-def purge_identity_batch(session: Session, table, run_id: str, limit: int):
+def purge_identity_batch(
+    session: Session, table: str, run_id: str, limit: int
+) -> tuple[int, bool]:
     count, remaining, _ = purge_identity_page(session, table, run_id, limit)
     return count, remaining
 
 
-def identity_cleanup_uses_sweep(session: Session, table, run_id: str):
+def identity_cleanup_uses_sweep(session: Session, table: str, run_id: str) -> bool:
     """Prefer sequential heap reads for large owners of a global directory.
 
     Token/task keys are random relative to heap order. On a small shared-buffer
@@ -316,7 +329,9 @@ def identity_cleanup_uses_sweep(session: Session, table, run_id: str):
     return estimated >= IDENTITY_SWEEP_MIN_ROWS and estimated >= total * IDENTITY_SWEEP_MIN_SHARE
 
 
-def purge_identity_sweep_page(session: Session, table, run_id: str, limit: int, *, after="(0,0)"):
+def purge_identity_sweep_page(
+    session: Session, table: str, run_id: str, limit: int, *, after: str = "(0,0)"
+) -> tuple[int, bool, str | None]:
     """Delete at most one bounded heap range of a fenced owner's identities.
 
     Checkpoint the returned physical cursor with the commit. Empty and foreign
@@ -359,7 +374,14 @@ def purge_identity_sweep_page(session: Session, table, run_id: str, limit: int, 
     return count, bool(remaining), "(0,0)" if remaining else None
 
 
-def purge_identity_page(session: Session, table, run_id: str, limit: int, *, after=None):
+def purge_identity_page(
+    session: Session,
+    table: str,
+    run_id: str,
+    limit: int,
+    *,
+    after: IdentityKey | None = None,
+) -> tuple[int, bool, IdentityKey | None]:
     """Seek through an owner's directory, returning a commit-safe next cursor.
 
     Repeatedly starting at the owner's first key revisits every deleted index

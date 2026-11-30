@@ -321,7 +321,7 @@ def copy_graph_page(session: Any, source: Any, target: Any, state: dict[str, Any
     failures, auth_id = state["failed_only"], state.get("auth_id")
     counts: Counter[str] = Counter(state["type_counts"])
     proxy_pool = json.loads(source.proxy_pool_json)
-    source_selection = (
+    source_selection: dict[str, Any] = (
         json.loads(source.selection_json)
         if getattr(source, "selection_json", None)
         else {}
@@ -360,7 +360,7 @@ def copy_graph_page(session: Any, source: Any, target: Any, state: dict[str, Any
           ) END AS payload
         FROM sized ORDER BY ordinal
     """), {"job_id": target.job_id, "after": after, "limit": batch_size, "byte_limit": byte_limit})
-    page = []
+    page: list[dict[str, Any]] = []
     for row in rows:
         if row.payload is None:
             if not page:
@@ -376,7 +376,7 @@ def copy_graph_page(session: Any, source: Any, target: Any, state: dict[str, Any
         if proxy_pool and any(item["range_ordinal"] is not None for item in page)
         else {}
     )
-    definitions = []
+    definitions: list[dict[str, Any]] = []
     definition_bytes = 0
     for item in page:
         if item["range_ordinal"] is not None:
@@ -409,7 +409,7 @@ def copy_graph_page(session: Any, source: Any, target: Any, state: dict[str, Any
         task.depends_on = item["dependencies"]
         remap(task)
         payload = task.to_dict()
-        slots = []
+        slots: list[dict[str, Any]] = []
         for child in item["selected_children"]:
             slots.append(
                 {
@@ -479,7 +479,7 @@ def clone_graph(
     """Atomic compatibility entry point for callers that own one transaction."""
     total, failures = freeze_graph(session, source, target, live_tasks=live_tasks, auth_id=auth_id)
     target.total = total
-    state = {"after": -1, "copied": 0, "type_counts": {}, "failed_only": failures, "auth_id": auth_id}
+    state: dict[str, Any] = {"after": -1, "copied": 0, "type_counts": {}, "failed_only": failures, "auth_id": auth_id}
     while not copy_graph_page(session, source, target, state):
         pass
     return total, failures, state["type_counts"]
@@ -515,7 +515,8 @@ def reconcile_children(plan: Any, rows: list[dict[str, Any]], session: Any) -> N
             continue
         if len({child["task_id"] for child in emitted}) != len(emitted):
             raise ValueError("Retry producer emitted duplicate task IDs")
-        mappings, selected = {}, []
+        mappings: dict[str, str | None] = {}
+        selected: list[str | None] = []
         for index, raw in enumerate(emitted):
             target_id = raw["task_id"]
             if index < len(slots):
@@ -553,17 +554,19 @@ def reconcile_children(plan: Any, rows: list[dict[str, Any]], session: Any) -> N
                 },
             )
         }
-        admitted, evidence = [], []
-        updates = []
+        admitted: list[dict[str, Any]] = []
+        evidence: list[dict[str, Any]] = []
+        updates: list[dict[str, Any]] = []
         for raw, target_id in zip(emitted, selected):
             if target_id is None:
                 continue
             task = Task.from_dict(raw)
             task.task_id = target_id
             dependencies = [mappings.get(dep, dep) for dep in task.depends_on]
-            if None in dependencies:
+            resolved = [dep for dep in dependencies if dep is not None]
+            if len(resolved) != len(dependencies):
                 raise ValueError("Retry child depends on an excluded emission")
-            task.depends_on = dependencies
+            task.depends_on = resolved
             reset_task(
                 task, plan.job_id, json.loads(plan.selection_json).get("retry_auth_id")
             )
@@ -601,7 +604,7 @@ def reconcile_children(plan: Any, rows: list[dict[str, Any]], session: Any) -> N
             task["task_id"]: len(set(task["depends_on"]) & identities)
             for task in evidence
         }
-        dependents = {}
+        dependents: dict[str, list[str]] = {}
         for task in evidence:
             for dependency in set(task["depends_on"]) & identities:
                 dependents.setdefault(dependency, []).append(task["task_id"])

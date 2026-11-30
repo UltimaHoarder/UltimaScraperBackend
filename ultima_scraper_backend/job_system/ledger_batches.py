@@ -1,5 +1,10 @@
 """Bounded lifecycle transactions; one stale attempt cannot poison its peers."""
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
 from sqlalchemy import select, text, tuple_
 from sqlalchemy.orm import Session
 
@@ -8,8 +13,22 @@ from .ledger import Attempt, StaleAttempt, _attempt_timings, _dump, _task_event
 from .models import TaskResult, TaskState
 from .profile_completion import PROFILE_COMPLETION_KEY
 
+if TYPE_CHECKING:
+    from .ledger import Claim, ExecutionLedger
+    from .models import Task
 
-def checkpoint_request(ledger, claim, payload, *, persisting=False, renew=False):
+# One lifecycle request (see checkpoint_request / completion_request).
+LifecycleRequest = dict[str, Any]
+
+
+def checkpoint_request(
+    ledger: ExecutionLedger,
+    claim: Claim,
+    payload: dict[str, Any] | None,
+    *,
+    persisting: bool = False,
+    renew: bool = False,
+) -> LifecycleRequest:
     encoded = _dump(payload)
     if len(encoded) > ledger.limits.result_bytes:
         raise ValueError("Task progress exceeds the ledger payload budget")
@@ -22,7 +41,14 @@ def checkpoint_request(ledger, claim, payload, *, persisting=False, renew=False)
     }
 
 
-def completion_request(ledger, claim, task, *, retry=False, timings=None):
+def completion_request(
+    ledger: ExecutionLedger,
+    claim: Claim,
+    task: Task,
+    *,
+    retry: bool = False,
+    timings: dict[str, Any] | None = None,
+) -> LifecycleRequest:
     if task.result and any(
         len(_dump(child.to_dict()))
         > min(ledger.limits.bytes, ledger.limits.global_bytes)
@@ -178,7 +204,9 @@ SELECT w.* FROM finished_work w JOIN finished_attempt a
 _FINISH_PLANNER = text("SET LOCAL enable_mergejoin=off")
 
 
-def _encoded_requests(ledger, requests):
+def _encoded_requests(
+    ledger: ExecutionLedger, requests: Sequence[LifecycleRequest]
+) -> tuple[list[LifecycleRequest], str]:
     if not requests or len(requests) > ledger.limits.batch:
         raise ValueError("Lifecycle batch exceeds its task budget")
     if len({(r["run_id"], r["task_id"]) for r in requests}) != len(requests):
@@ -193,12 +221,16 @@ def _encoded_requests(ledger, requests):
     return rows, encoded
 
 
-def _requests(ledger, requests):
+def _requests(
+    ledger: ExecutionLedger, requests: Sequence[LifecycleRequest]
+) -> list[LifecycleRequest]:
     # Preserve the private rows-only helper for existing callers.
     return _encoded_requests(ledger, requests)[0]
 
 
-def checkpoint_batch(ledger, requests):
+def checkpoint_batch(
+    ledger: ExecutionLedger, requests: Sequence[LifecycleRequest]
+) -> list[StaleAttempt | None]:
     rows, encoded = _encoded_requests(ledger, requests)
     with ledger.session_factory() as session:
         run_turnstile.lock_shared(session, (r["run_id"] for r in rows))
@@ -218,7 +250,7 @@ def checkpoint_batch(ledger, requests):
     ]
 
 
-def _replayed(session: Session, requests):
+def _replayed(session: Session, requests: Sequence[LifecycleRequest]) -> set[int]:
     keys = [(r["run_id"], r["task_id"], r["number"]) for r in requests]
     if not keys:
         return set()
@@ -236,7 +268,9 @@ def _replayed(session: Session, requests):
     }
 
 
-def finish_batch(ledger, requests):
+def finish_batch(
+    ledger: ExecutionLedger, requests: Sequence[LifecycleRequest]
+) -> list[StaleAttempt | None]:
     rows, encoded = _encoded_requests(ledger, requests)
     with ledger.session_factory() as session:
         accepted = _replayed(session, rows)

@@ -20,18 +20,40 @@ TRUNCATE needs the table owner. A DML-only runtime role truncates through
 migration c8a3e5f71d26's SECURITY DEFINER function instead, when it exists.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, TypedDict
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from .job_partitions import partition_name
+
+if TYPE_CHECKING:
+    from ..redis.client import RedisManager
+
+SessionFactory = Callable[[], AbstractContextManager[Session]]
+
+
+class CompactionCounts(TypedDict):
+    """What ``compact_run`` kept and removed, stored on the run's metadata."""
+
+    compacted_at: str
+    retention_days: int
+    kept_tasks: int
+    removed_tasks: int
+    kept_attempts: int
+    removed_attempts: int
+    identities_pending: bool
+
 
 SETTING = "task_history_retention_days"
 DEFAULT_RETENTION_DAYS = 3
@@ -91,22 +113,23 @@ def retention_days(session: Session) -> int:
         with session.begin_nested():
             days = _persisted_job_execution_setting(SETTING, db_session=session)
     except Exception:
+        logger.debug("Task history retention setting unreadable; using the default", exc_info=True)
         days = None
     return DEFAULT_RETENTION_DAYS if days is None or days < 0 else days
 
 
-def _leaves(run_id: str):
+def _leaves(run_id: str) -> tuple[str, str]:
     return (
         "management." + partition_name(run_id, "job_tasks"),
         "management." + partition_name(run_id, "execution_attempts"),
     )
 
 
-def _owns_leaves(session: Session, run_id: str):
+def _owns_leaves(session: Session, run_id: str) -> bool:
     """Both leaves exist and are this run's dedicated partitions."""
 
     tasks_leaf, attempts_leaf = _leaves(run_id)
-    return session.scalar(
+    return bool(session.scalar(
         text("""
         SELECT count(*) = 2 FROM pg_inherits i
         JOIN pg_class c ON c.oid = i.inhrelid
@@ -116,14 +139,15 @@ def _owns_leaves(session: Session, run_id: str):
           AND pg_get_expr(c.relpartbound, c.oid) = 'FOR VALUES IN (' || quote_literal(:run) || ')'
         """),
         {"tasks": tasks_leaf, "attempts": attempts_leaf, "run": run_id},
-    )
+    ))
 
 
-def _truncate_function(session: Session):
+def _truncate_function(session: Session) -> bool:
     """Whether migration c8a3e5f71d26's owner truncate function exists."""
-    info = getattr(session, "info", None)
+    # Session-like test doubles may have no ``info`` cache.
+    info: dict[str, Any] | None = getattr(session, "info", None)
     if info is not None and "history_truncate_function" in info:
-        return info["history_truncate_function"]
+        return bool(info["history_truncate_function"])
     available = bool(session.scalar(text(
         "SELECT to_regprocedure('management.usr_truncate_history_partitions(text)') IS NOT NULL"
     )))
@@ -132,7 +156,7 @@ def _truncate_function(session: Session):
     return available
 
 
-def _set_metadata(session: Session, run_id: str, value):
+def _set_metadata(session: Session, run_id: str, value: Mapping[str, Any]) -> None:
     session.execute(
         text("""
         UPDATE management.execution_runs
@@ -146,7 +170,13 @@ def _set_metadata(session: Session, run_id: str, value):
     )
 
 
-def compact_run(session: Session, run_id: str, *, days, protected_run_ids=frozenset()):
+def compact_run(
+    session: Session,
+    run_id: str,
+    *,
+    days: int,
+    protected_run_ids: AbstractSet[str] = frozenset(),
+) -> CompactionCounts | None:
     """Rewrite one run's leaves to its kept rows. Returns counts, or ``None``.
 
     ``None`` means the run is no longer eligible. The caller commits; a lock
@@ -196,7 +226,7 @@ def compact_run(session: Session, run_id: str, *, days, protected_run_ids=frozen
         session.execute(text(f"TRUNCATE {attempts_leaf}, {tasks_leaf}"))
     session.execute(text(f"INSERT INTO {tasks_leaf} SELECT * FROM usr_compaction_tasks"))
     session.execute(text(f"INSERT INTO {attempts_leaf} SELECT * FROM usr_compaction_attempts"))
-    counts = {
+    counts: CompactionCounts = {
         "compacted_at": datetime.now(UTC).isoformat(),
         "retention_days": days,
         "kept_tasks": kept_tasks,
@@ -209,7 +239,9 @@ def compact_run(session: Session, run_id: str, *, days, protected_run_ids=frozen
     return counts
 
 
-def purge_identity_page(session: Session, run_id: str, kind, after, limit: int | None=None):
+def purge_identity_page(
+    session: Session, run_id: str, kind: str, after: str, limit: int | None = None
+) -> tuple[int, str | None]:
     """Delete one keyset page of directory rows whose history row is gone.
 
     Returns ``(deleted, next_cursor)``; ``next_cursor`` is ``None`` when the
@@ -235,22 +267,24 @@ def purge_identity_page(session: Session, run_id: str, kind, after, limit: int |
     ).one()
     if not page.scanned:
         return 0, None
-    deleted = session.execute(
+    result = session.execute(
         text(f"""
         DELETE FROM management.{directory} d
         WHERE d.{owner} = :run AND d.{key} > :after AND d.{key} <= :last
           AND NOT EXISTS (SELECT 1 FROM {leaf} h WHERE h.{key} = d.{key})
         """),
         {"run": run_id, "after": after, "last": page.last},
-    ).rowcount
-    return deleted, page.last
+    )
+    # A DELETE statement's result is always a CursorResult.
+    assert isinstance(result, CursorResult)
+    return result.rowcount, page.last
 
 
-def _purge_identities(factory, run_id: str, deadline):
+def _purge_identities(factory: SessionFactory, run_id: str, deadline: float) -> bool:
     """Clean both directories for one compacted run; True when finished."""
 
     for kind in ("task", "attempt"):
-        cursor = ""
+        cursor: str | None = ""
         while cursor is not None:
             if time.monotonic() >= deadline:
                 return False
@@ -270,7 +304,7 @@ def _purge_identities(factory, run_id: str, deadline):
     return True
 
 
-def _metadata(session: Session, run_id: str):
+def _metadata(session: Session, run_id: str) -> dict[str, Any]:
     raw = session.scalar(
         text(
             "SELECT config_json::jsonb->'metadata'->:key FROM management.execution_runs "
@@ -283,12 +317,12 @@ def _metadata(session: Session, run_id: str):
 
 def compact_finished_history(
     *,
-    protected_run_ids=frozenset(),
-    days=None,
-    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
-    run_limit=RUN_LIMIT,
-    budget_seconds=CYCLE_BUDGET_SECONDS,
-):
+    protected_run_ids: AbstractSet[str] = frozenset(),
+    days: int | None = None,
+    session_factory: SessionFactory | None = None,
+    run_limit: int = RUN_LIMIT,
+    budget_seconds: float = CYCLE_BUDGET_SECONDS,
+) -> dict[str, int]:
     """Compact the oldest eligible runs, then continue directory cleanup."""
 
     from ultima_scraper_db_archive.global_db import global_session
@@ -342,7 +376,7 @@ def compact_finished_history(
     return counts
 
 
-async def run_history_compaction_cycle(redis_manager):
+async def run_history_compaction_cycle(redis_manager: RedisManager) -> int:
     from .receipt_retention import pending_run_ids, retention_mode
     from .threads import run_database_call
 

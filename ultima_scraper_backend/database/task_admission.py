@@ -48,12 +48,16 @@ def prepare_task_plan(
         if select_backend is not None:
             config["metadata"]["dispatch_backend_id"] = select_backend(config)
             validate_durable_configuration(submission["job_id"], config)
-            session.get(MPSPlanModel, submission["job_id"]).job_config_json = json.dumps(config)
+            plan_row = session.get(MPSPlanModel, submission["job_id"])
+            assert plan_row is not None, "admission created this plan"
+            plan_row.job_config_json = json.dumps(config)
             from ..job_system.ledger import ExecutionLedger, owns, revise
             if owns(config):
                 ledger = ExecutionLedger()
                 run = ledger._locked_run(session, submission["job_id"])
-                plan = ledger.manifests._snapshot(session.get(MPSPlanModel, submission["job_id"]))
+                plan_row = session.get(MPSPlanModel, submission["job_id"])
+                assert plan_row is not None, "admission created this plan"
+                plan = ledger.manifests._snapshot(plan_row)
                 config = revise(session, run, plan)
         session.commit()
         return config
@@ -89,7 +93,7 @@ def create_task_plan(
             return json.loads(existing.job_config_json)
     if session.get(CentralJobModel, job_id) is not None:
         raise ValueError(f"Job {job_id} already exists")
-    config = {**job_config, "task_ids": []}
+    config: dict[str, Any] = {**job_config, "task_ids": []}
     config["metadata"] = {
         **job_config.get("metadata", {}),
         "mps_manifest": True,

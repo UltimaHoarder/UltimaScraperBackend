@@ -15,10 +15,14 @@ successful command's leaves go shortly after it finishes. A failed command's
 task and attempt leaves last as long as other jobs' full task history.
 """
 
+from __future__ import annotations
+
 import logging
 import time
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager
+from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -28,12 +32,17 @@ from ultima_scraper_core import runtime_env_value
 from .history_compaction import retention_days
 from .job_partitions import (
     RETIRED_TABLES,
+    IdentityKey,
     _drop_partition,
     _owned_partition,
     partition_name,
     purge_identity_page,
 )
 
+if TYPE_CHECKING:
+    from ..redis.client import RedisManager
+
+SessionFactory = Callable[[], AbstractContextManager[Session]]
 DEFAULT_RETIRE_AFTER_SECONDS = 3600
 IDENTITY_BATCH = 5000
 CYCLE_LIMIT = 64
@@ -140,7 +149,7 @@ def retire_after_seconds() -> int:
     return value
 
 
-def _terminal_run_locked(session: Session, run_id: str, grace):
+def _terminal_run_locked(session: Session, run_id: str, grace: float | None) -> bool:
     """Lock the run against reopening and check every retirement condition.
 
     The shared run lock conflicts with control and replacement paths, which
@@ -158,7 +167,9 @@ def _terminal_run_locked(session: Session, run_id: str, grace):
     return run is not None and run.state in TERMINAL and run.aged and not run.deleting
 
 
-def _eligible(session: Session, run_id: str, table, grace, floor):
+def _eligible(
+    session: Session, run_id: str, table: str, grace: float | None, floor: int | None
+) -> bool:
     if not _terminal_run_locked(session, run_id, grace):
         return False
     if not _owned_partition(session, run_id, table):
@@ -175,7 +186,13 @@ def _eligible(session: Session, run_id: str, table, grace, floor):
     )
 
 
-def _purge_event_identities(factory, run_id: str, grace, deadline, cursors):
+def _purge_event_identities(
+    factory: SessionFactory,
+    run_id: str,
+    grace: float | None,
+    deadline: float,
+    cursors: dict[str, IdentityKey],
+) -> bool:
     """Resume bounded directory cleanup after the consumed leaf is gone.
 
     Stale directory entries reserve their identities and join to no event;
@@ -208,7 +225,13 @@ def _purge_event_identities(factory, run_id: str, grace, deadline, cursors):
     return False
 
 
-def _drop_leaf(factory, run_id: str, table, grace, floor):
+def _drop_leaf(
+    factory: SessionFactory,
+    run_id: str,
+    table: str,
+    grace: float | None,
+    floor: int | None,
+) -> bool:
     with factory() as session:
         if not _eligible(session, run_id, table, grace, floor):
             return False
@@ -231,13 +254,13 @@ def _drop_leaf(factory, run_id: str, table, grace, floor):
 
 def retire_finished_history(
     *,
-    protected_run_ids=frozenset(),
-    grace_seconds=None,
-    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
-    limit=CYCLE_LIMIT,
-    budget_seconds=CYCLE_BUDGET_SECONDS,
-    identity_cursors=None,
-):
+    protected_run_ids: AbstractSet[str] = frozenset(),
+    grace_seconds: float | None = None,
+    session_factory: SessionFactory | None = None,
+    limit: int = CYCLE_LIMIT,
+    budget_seconds: float = CYCLE_BUDGET_SECONDS,
+    identity_cursors: dict[str, IdentityKey] | None = None,
+) -> dict[str, int]:
     """Drop eligible leaves, oldest finished runs first, within a time budget.
 
     Busy leaves are left for a later cycle. Returns per-outcome counts.
@@ -249,7 +272,7 @@ def retire_finished_history(
     factory = session_factory or global_session
     grace = retire_after_seconds() if grace_seconds is None else grace_seconds
     deadline = time.monotonic() + budget_seconds
-    cursors = {} if identity_cursors is None else identity_cursors
+    cursors: dict[str, IdentityKey] = {} if identity_cursors is None else identity_cursors
     with factory() as session:
         if not session.scalar(
             text(
@@ -311,13 +334,13 @@ def retire_finished_history(
 
 def retire_finished_api_commands(
     *,
-    protected_run_ids=frozenset(),
-    grace_seconds=API_COMMAND_GRACE_SECONDS,
-    failed_days=None,
-    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
-    limit=API_COMMAND_CYCLE_LIMIT,
-    budget_seconds=API_COMMAND_CYCLE_BUDGET_SECONDS,
-):
+    protected_run_ids: AbstractSet[str] = frozenset(),
+    grace_seconds: float = API_COMMAND_GRACE_SECONDS,
+    failed_days: int | None = None,
+    session_factory: SessionFactory | None = None,
+    limit: int = API_COMMAND_CYCLE_LIMIT,
+    budget_seconds: float = API_COMMAND_CYCLE_BUDGET_SECONDS,
+) -> dict[str, int]:
     """Drop finished API commands' leaves, oldest first, within a time budget."""
     from ultima_scraper_db_archive.global_db import global_session
 
@@ -356,7 +379,7 @@ def retire_finished_api_commands(
     return counts
 
 
-async def run_history_retirement_cycle(redis_manager):
+async def run_history_retirement_cycle(redis_manager: RedisManager) -> int:
     from .receipt_retention import pending_run_ids, retention_mode
     from .threads import run_database_call
 
@@ -366,7 +389,7 @@ async def run_history_retirement_cycle(redis_manager):
     # with queued writer commands until those commands have been consumed.
     protected = await pending_run_ids(redis_manager)
     previous = await redis_manager.client.hgetall(CURSOR_KEY)
-    cursors = {
+    cursors: dict[str, IdentityKey] = {
         key.decode() if isinstance(key, bytes) else key: int(value)
         for key, value in previous.items()
     }

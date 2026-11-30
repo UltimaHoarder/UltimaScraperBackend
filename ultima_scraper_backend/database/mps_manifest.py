@@ -10,16 +10,16 @@ import json
 import logging
 import time
 from bisect import bisect_left
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from itertools import groupby
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import NAMESPACE_URL, uuid5
 
-from sqlalchemy import func, select, text, tuple_, update
+from sqlalchemy import TextClause, func, literal, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -34,9 +34,17 @@ from ultima_scraper_db_archive.global_db import (
     global_session,
 )
 
+from ..helpers.validation import is_nonnegative_int, is_positive_int
+
+if TYPE_CHECKING:
+    from .mps_definitions import MPSTaskDefinitions
+
+# One archived task row: CentralTaskModel column names and values.
+ArchiveRow = dict[str, Any]
+
 
 @lru_cache(maxsize=64)
-def _archive_insert_statement(columns: tuple[str, ...], conflict: tuple[str, ...]):
+def _archive_insert_statement(columns: tuple[str, ...], conflict: tuple[str, ...]) -> TextClause:
     """One stable typed-array INSERT for each bounded archive column shape."""
     table = CentralTaskModel.__table__
     dialect = postgres_dialect()
@@ -220,7 +228,7 @@ _MPS_RANGE_INSERT_BATCH_SIZE = 1000
 
 
 def _positive_int(value: int, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    if not is_positive_int(value):
         raise ValueError(f"{name} must be a positive integer")
     return value
 
@@ -258,7 +266,7 @@ def _create_missing_only_plan(
     start_id = int(params["start_id"])
     end_id = int(params["end_id"])
     candidate_offset = int(params["candidate_offset"] or 0)
-    max_profiles = params["max_profiles"]
+    max_profiles: int | None = params["max_profiles"]
     range_size = max(end_id - start_id + 1, 0)
     if range_size <= 0:
         return None
@@ -448,6 +456,7 @@ def _create_missing_only_plan(
     else:
         # The window is full and a later candidate exists; the scanned prefix
         # is a lower bound for the range total.
+        assert max_profiles is not None, "only a finite window can fill"
         total = int(max_profiles)
         hint = params.get("candidate_count_hint")
         candidate_count = max(int(hint or 0), missing_count)
@@ -674,7 +683,7 @@ class MPSManifestStore:
         self.session_factory = session_factory
 
     @property
-    def definitions(self):
+    def definitions(self) -> MPSTaskDefinitions:
         from .mps_definitions import MPSTaskDefinitions
 
         return MPSTaskDefinitions(self)
@@ -1057,7 +1066,7 @@ class MPSManifestStore:
         self,
         job_id: str,
         *,
-        name: str | None = None,
+        name: object = None,
         schedule: dict[str, Any] | None = None,
         start_schedule_revision: int | None = None,
         db_session: Any | None = None,
@@ -1070,8 +1079,10 @@ class MPSManifestStore:
         """
         from ..job_system.models import JobSchedule
 
-        if name is not None and (not isinstance(name, str) or not name.strip()):
+        # ``name`` arrives from decoded write-command JSON.
+        if name is not None and not (isinstance(name, str) and name.strip()):
             raise ValueError("Job name cannot be empty")
+        new_name = name if isinstance(name, str) else None
         with (
             nullcontext(db_session)
             if db_session is not None
@@ -1089,7 +1100,7 @@ class MPSManifestStore:
             revision = int(metadata.get("mps_config_revision", 0))
             history_changes: dict[str, Any] = {}
             if start_schedule_revision is not None:
-                if name is not None or schedule is not None:
+                if new_name is not None or schedule is not None:
                     raise ValueError("A schedule trigger cannot also edit the job")
                 when = config.get("schedule", {}).get("scheduled_for")
                 if (
@@ -1106,10 +1117,10 @@ class MPSManifestStore:
                     return self._snapshot(plan)
                 metadata["mps_schedule_pending"] = False
             else:
-                if name is None and schedule is None:
+                if new_name is None and schedule is None:
                     return self._snapshot(plan)
-                if name is not None:
-                    config["name"] = name.strip()
+                if new_name is not None:
+                    config["name"] = new_name.strip()
                     history_changes["job_name"] = config["name"]
                 if schedule is not None:
                     normalized = JobSchedule.from_dict(schedule).to_dict()
@@ -1147,7 +1158,7 @@ class MPSManifestStore:
     ) -> list[int]:
         """Expand at most ``limit`` candidates from an indexed ordinal seek."""
         _positive_int(limit, "limit")
-        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        if not is_nonnegative_int(offset):
             raise ValueError("offset must be a non-negative integer")
         model = MPSCandidateRangeModel
         with (
@@ -1217,14 +1228,19 @@ class MPSManifestStore:
             return self._committed_task_ids(session, plan, task_ids, candidate_ordinals)
 
     @staticmethod
-    def _committed_task_ids(session: Session, plan, task_ids, candidate_ordinals):
-        selection = json.loads(plan.selection_json)
-        checkpoint = selection.get("candidate_checkpoint", {
+    def _committed_task_ids(
+        session: Session,
+        plan: MPSPlanModel,
+        task_ids: Iterable[str],
+        candidate_ordinals: Mapping[str, int],
+    ) -> set[str]:
+        selection: dict[str, Any] = json.loads(plan.selection_json)
+        checkpoint: dict[str, Any] = selection.get("candidate_checkpoint", {
             "next": min(plan.cursor, selection.get("candidate_total", plan.total)),
             "pending": [],
         })
-        pending = checkpoint["pending"]
-        committed = set()
+        pending: list[list[int]] = checkpoint["pending"]
+        committed: set[str] = set()
         for task_id, position in candidate_ordinals.items():
             index = bisect_left(pending, [position + 1]) - 1
             outstanding = index >= 0 and pending[index][0] <= position < pending[index][1]
@@ -1248,7 +1264,13 @@ class MPSManifestStore:
                 raise ValueError("Durable checkpoint is missing terminal task evidence")
         return committed
 
-    def _rolling_archive_evidence(self, session: Session, plan, rows, candidate_ordinals):
+    def _rolling_archive_evidence(
+        self,
+        session: Session,
+        plan: MPSPlanModel,
+        rows: list[ArchiveRow],
+        candidate_ordinals: Mapping[str, int],
+    ) -> tuple[list[ArchiveRow], dict[str, int | None], str | None]:
         """Validate arbitrary completed tasks and retain only unfinished positions."""
         rows, identities, source_manifest, positions = self._rolling_archive_checks(
             session, plan, rows, candidate_ordinals
@@ -1256,13 +1278,19 @@ class MPSManifestStore:
         self._merge_candidate_checkpoint(plan, positions)
         return rows, identities, source_manifest
 
-    def _rolling_archive_checks(self, session: Session, plan, rows, candidate_ordinals):
+    def _rolling_archive_checks(
+        self,
+        session: Session,
+        plan: MPSPlanModel,
+        rows: list[ArchiveRow],
+        candidate_ordinals: Mapping[str, int],
+    ) -> tuple[list[ArchiveRow], dict[str, int | None], str | None, dict[str, int]]:
         """Read-only part of ``_rolling_archive_evidence``; ``plan`` is not changed.
 
         Returns the not-yet-archived rows, their proven identities, the source
         definition manifest and the candidate positions of the returned rows.
         """
-        ids = {row["task_id"] for row in rows}
+        ids: set[str] = {row["task_id"] for row in rows}
         if len(ids) != len(rows) or not rows or any(
             row["job_id"] != plan.job_id or row["status"] not in {"completed", "failed"}
             for row in rows
@@ -1285,10 +1313,10 @@ class MPSManifestStore:
         archived = self._committed_task_ids(session, plan, ids, candidate_ordinals)
         rows = [row for row in rows if row["task_id"] not in archived]
         ids -= archived
-        selection = json.loads(plan.selection_json)
-        source_manifest = selection.get("task_manifest_id") or selection.get("spawned_manifest_id")
+        selection: dict[str, Any] = json.loads(plan.selection_json)
+        source_manifest: str | None = selection.get("task_manifest_id") or selection.get("spawned_manifest_id")
         positions = {key: value for key, value in candidate_ordinals.items() if key in ids}
-        if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in positions.values()):
+        if not all(is_nonnegative_int(value) for value in positions.values()):
             raise ValueError("Candidate positions must be non-negative integers")
         candidates = self.candidate_ids(plan.job_id, list(positions.values()), db_session=session)
         identities: dict[str, int | None] = {}
@@ -1321,20 +1349,20 @@ class MPSManifestStore:
         return rows, identities, source_manifest, positions
 
     @staticmethod
-    def _merge_candidate_checkpoint(plan, positions):
+    def _merge_candidate_checkpoint(plan: MPSPlanModel, positions: Mapping[str, int]) -> None:
         """Mark ``positions`` archived in the plan's candidate checkpoint."""
         if positions:
-            selection = json.loads(plan.selection_json)
-            checkpoint = selection.get("candidate_checkpoint", {
+            selection: dict[str, Any] = json.loads(plan.selection_json)
+            checkpoint: dict[str, Any] = selection.get("candidate_checkpoint", {
                 "next": min(plan.cursor, selection.get("candidate_total", plan.total)),
                 "pending": [],
             })
             completed = sorted(positions.values())
-            ranges = list(checkpoint["pending"])
-            frontier = max(checkpoint["next"], completed[-1] + 1)
+            ranges: list[list[int]] = list(checkpoint["pending"])
+            frontier: int = max(checkpoint["next"], completed[-1] + 1)
             if frontier > checkpoint["next"]:
                 ranges.append([checkpoint["next"], frontier])
-            pending = []
+            pending: list[list[int]] = []
             for first, last in ranges:
                 begin = first
                 index = bisect_left(completed, first)
@@ -1455,7 +1483,7 @@ class MPSManifestStore:
             # Candidate rows reaching here passed _rolling_archive_evidence:
             # each ID equals mps_task_id(job, ordinal, user), so it cannot
             # belong to another job. Explicit/spawned rows are never trusted.
-            trusted_ids = (
+            trusted_ids: set[str] = (
                 {row["task_id"] for row in rows if row["task_id"] in candidate_ordinals}
                 if trusted_identity and candidate_ordinals is not None
                 else set()
@@ -1564,7 +1592,9 @@ class MPSManifestStore:
         )
 
     @staticmethod
-    def _apply_archive_identities(rows, identities):
+    def _apply_archive_identities(
+        rows: list[ArchiveRow], identities: Mapping[str, int | None]
+    ) -> None:
         """Reject rows whose profile differs from their proven identity."""
         for row in rows:
             user_id = identities[row["task_id"]]
@@ -1573,7 +1603,16 @@ class MPSManifestStore:
             if user_id is not None:
                 row["user_id"] = user_id
 
-    def _insert_archive_history(self, session: Session, job_id: str, rows, trusted_ids, *, prefetch, lap):
+    def _insert_archive_history(
+        self,
+        session: Session,
+        job_id: str,
+        rows: list[ArchiveRow],
+        trusted_ids: set[str],
+        *,
+        prefetch: bool,
+        lap: PhaseTimer,
+    ) -> None:
         """Insert history rows; only ``trusted_ids`` may skip the task directory."""
         if prefetch and len(rows) >= 1024:
             from .archive_prefetch import prefetch_archive_keys
@@ -1600,7 +1639,7 @@ class MPSManifestStore:
         }
         # Untrusted rows first, so the transaction-local trust flag covers
         # only the trusted tail and is cleared before anything else runs.
-        parts = [(False, rows)]
+        parts: list[tuple[bool, list[ArchiveRow]]] = [(False, rows)]
         if trusted_ids:
             parts = [
                 (False, [row for row in rows if row["task_id"] not in trusted_ids]),
@@ -1643,8 +1682,16 @@ class MPSManifestStore:
         lap("history_insert")
 
     def _advance_archive_progress(
-        self, session: Session, plan, job_id: str, rows, source_manifest, end, runtime, lap
-    ):
+        self,
+        session: Session,
+        plan: MPSPlanModel,
+        job_id: str,
+        rows: list[ArchiveRow],
+        source_manifest: str | None,
+        end: int,
+        runtime: dict[str, Any] | None,
+        lap: PhaseTimer,
+    ) -> dict[str, Any]:
         """Record archived ``rows`` on the locked ``plan``: definition statuses,
         spawned children, counters, cursor ``end`` and completion."""
         if source_manifest is not None:
@@ -1661,7 +1708,7 @@ class MPSManifestStore:
         plan.completed += sum(row["status"] == "completed" for row in rows)
         plan.failed += sum(row["status"] == "failed" for row in rows)
         plan.updated_at = datetime.now(UTC)
-        config = json.loads(plan.job_config_json)
+        config: dict[str, Any] = json.loads(plan.job_config_json)
         if runtime is not None:
             # Preserve compact execution metadata in the same transaction
             # as the checkpoint, before a cache-pressure yield can remove it.
@@ -1721,7 +1768,7 @@ class MPSManifestStore:
                 if after_job_id:
                     after_time = session.scalar(select(MPSPlanModel.updated_at).where(MPSPlanModel.job_id == after_job_id))
                     if after_time is not None:
-                        query = query.where(tuple_(MPSPlanModel.updated_at, MPSPlanModel.job_id) > tuple_(after_time, after_job_id))
+                        query = query.where(tuple_(MPSPlanModel.updated_at, MPSPlanModel.job_id) > tuple_(after_time, literal(after_job_id)))
                 query = query.order_by(MPSPlanModel.updated_at, MPSPlanModel.job_id)
             else:
                 query = query.where(MPSPlanModel.job_id > after_job_id).order_by(MPSPlanModel.job_id)
@@ -1789,7 +1836,7 @@ class MPSManifestStore:
                     THEN output END AS output
                 FROM selected
             """), {"job_id": job_id, "task_ids": task_ids, "byte_limit": byte_limit})
-            result = {}
+            result: dict[str, str] = {}
             for row in rows:
                 if row.output is None:
                     raise RuntimeError("MPS dependency output changed beyond the admission byte budget")

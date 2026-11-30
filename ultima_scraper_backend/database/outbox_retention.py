@@ -1,17 +1,24 @@
 """Bound delivered terminal-job event history while yielding to execution."""
 
+from __future__ import annotations
+
 import logging
 import re
 import time
 from collections.abc import Callable
+from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .receipt_retention import ReceiptPurgeResult, pending_command_ids, retention_mode
+
+if TYPE_CHECKING:
+    from ..redis.client import RedisManager
 
 logger = logging.getLogger(__name__)
 
@@ -23,8 +30,12 @@ STATUS_KEY = "ultimascraper:database:outbox-retention:status"
 
 
 def purge_outbox(
-    *, cursor="(0,0)", mode="idle", protected_ids=frozenset(), session_factory: Callable[[], AbstractContextManager[Session]] | None = None
-):
+    *,
+    cursor: str = "(0,0)",
+    mode: str = "idle",
+    protected_ids: AbstractSet[str] = frozenset(),
+    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
+) -> ReceiptPurgeResult:
     from ultima_scraper_db_archive.global_db import global_session
 
     if mode not in {"idle", "paused", "always"}:
@@ -148,6 +159,7 @@ def _retention_hours(session: Session) -> int:
         with session.begin_nested():
             hours = _persisted_job_execution_setting("event_retention_hours", db_session=session)
     except Exception:
+        logger.debug("Event retention setting unreadable; using the default", exc_info=True)
         hours = None
     return hours if hours and hours > 0 else DEFAULT_RETENTION_HOURS
 
@@ -165,7 +177,14 @@ def _plugin_event_floor(session: Session) -> int | None:
         JOIN management.plugin_capability_grants g ON g.plugin_id=c.plugin_id AND g.capability='events.read'"""))
 
 
-def _purge_partitioned_outbox(session: Session, after, cutoff, *, floor=None, batch=IDLE_BATCH):
+def _purge_partitioned_outbox(
+    session: Session,
+    after: int,
+    cutoff: datetime,
+    *,
+    floor: int | None = None,
+    batch: int = IDLE_BATCH,
+) -> ReceiptPurgeResult:
     # Sweep the compact global event index. A partitioned parent's physical
     # size is zero, and ctid alone is not unique across its leaves.
     candidates = session.execute(
@@ -208,7 +227,7 @@ def _purge_partitioned_outbox(session: Session, after, cutoff, *, floor=None, ba
     )
 
 
-def reclaim_empty_outbox_partitions(*, mode="idle", session_factory: Callable[[], AbstractContextManager[Session]] | None = None, limit: int=16):
+def reclaim_empty_outbox_partitions(*, mode: str = "idle", session_factory: Callable[[], AbstractContextManager[Session]] | None = None, limit: int=16):
     """Return disk held by event partitions of finished runs that are now empty.
 
     Deleting a run's delivered events leaves its partition's pages allocated,
@@ -220,7 +239,7 @@ def reclaim_empty_outbox_partitions(*, mode="idle", session_factory: Callable[[]
     from sqlalchemy.exc import OperationalError, ProgrammingError
     from ultima_scraper_db_archive.global_db import global_session
 
-    from .job_partitions import _owner_ddl
+    from .job_partitions import partition_ddl_functions_available
 
     if mode == "paused":
         return 0
@@ -253,7 +272,7 @@ def reclaim_empty_outbox_partitions(*, mode="idle", session_factory: Callable[[]
                 session.execute(text("SET LOCAL lock_timeout='250ms'"))
                 session.execute(text(f"LOCK TABLE management.{leaf} IN ACCESS EXCLUSIVE MODE"))
                 if session.scalar(text(f"SELECT NOT EXISTS(SELECT 1 FROM management.{leaf})")):
-                    if _owner_ddl(session):
+                    if partition_ddl_functions_available(session):
                         # TRUNCATE needs the table owner; the runtime role may not be.
                         session.execute(
                             text("SELECT management.usr_truncate_outbox_partition(:leaf)"),
@@ -273,7 +292,9 @@ def reclaim_empty_outbox_partitions(*, mode="idle", session_factory: Callable[[]
     return reclaimed
 
 
-async def run_outbox_retention_cycle(redis_manager, *, max_batches=32):
+async def run_outbox_retention_cycle(
+    redis_manager: RedisManager, *, max_batches: int = 32
+) -> int:
     from .threads import run_database_call
 
     mode = retention_mode()
@@ -295,7 +316,7 @@ async def run_outbox_retention_cycle(redis_manager, *, max_batches=32):
             reason = result.paused_reason or ""
             break
         await redis_manager.client.set(
-            CURSOR_KEY, "(0,0)" if result.finished else result.next_cursor
+            CURSOR_KEY, result.next_cursor if result.next_cursor and not result.finished else "(0,0)"
         )
         if result.finished or time.monotonic() - started >= 5:
             status = "completed" if result.finished else "budget_exhausted"

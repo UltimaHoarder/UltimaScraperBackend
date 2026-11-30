@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
+
+if TYPE_CHECKING:
+    from ..redis.client import RedisManager
+    from .write_queue import DatabaseWriteCommand, StreamEntry
 
 REPLAYABLE_UPSERTS = frozenset({"upsert_user", "upsert_invalid_user"})
 # A receipt matters only briefly: a producer waits at most 15 minutes for its
@@ -17,6 +23,8 @@ REPLAYABLE_UPSERTS = frozenset({"upsert_user", "upsert_invalid_user"})
 # commands. Older envelopes cannot repeat a mutation without one: upserts are
 # idempotent, and run-owned commands fail their attempt fence once the run or
 # task is no longer active. Queued commands are protected separately.
+logger = logging.getLogger(__name__)
+
 RETENTION_SETTING = "receipt_retention_minutes"
 DEFAULT_RETENTION_MINUTES = 60
 MINIMUM_RETENTION_MINUTES = 15
@@ -40,13 +48,14 @@ def retention_minutes(session: Session) -> int:
         with session.begin_nested():
             minutes = _persisted_job_execution_setting(RETENTION_SETTING, db_session=session)
     except Exception:
+        logger.debug("Receipt retention setting unreadable; using the default", exc_info=True)
         minutes = None
     if minutes is None:
         return DEFAULT_RETENTION_MINUTES
     return max(MINIMUM_RETENTION_MINUTES, minutes)
 
 
-async def pending_command_ids(redis_manager, max_entries: int = 10000) -> set[str]:
+async def pending_command_ids(redis_manager: RedisManager, max_entries: int = 10000) -> set[str]:
     """Inspect the complete bounded accepted stream, including its pending list.
 
     Incomplete or malformed inventory aborts cleanup instead of treating it as
@@ -57,7 +66,7 @@ async def pending_command_ids(redis_manager, max_entries: int = 10000) -> set[st
     return {command.command_id for command in commands}
 
 
-async def pending_run_ids(redis_manager, max_entries: int = 10000) -> set[str]:
+async def pending_run_ids(redis_manager: RedisManager, max_entries: int = 10000) -> set[str]:
     """Runs that still own queued writer commands, under the same inventory rules."""
     commands = await _pending_commands(redis_manager, max_entries)
     return {
@@ -73,7 +82,7 @@ class ReceiptQueueSnapshot:
     run_ids: frozenset[str] = frozenset()
 
 
-async def pending_write_inventory(redis_manager, max_entries: int = 10000) -> ReceiptQueueSnapshot:
+async def pending_write_inventory(redis_manager: RedisManager, max_entries: int = 10000) -> ReceiptQueueSnapshot:
     """Inspect accepted and in-flight writes once for job-deletion protection."""
     commands = await _pending_commands(redis_manager, max_entries)
     return ReceiptQueueSnapshot(
@@ -83,7 +92,9 @@ async def pending_write_inventory(redis_manager, max_entries: int = 10000) -> Re
     )
 
 
-async def _pending_commands(redis_manager, max_entries: int):
+async def _pending_commands(
+    redis_manager: RedisManager, max_entries: int
+) -> list[DatabaseWriteCommand]:
     from .write_queue import (
         DatabaseWriteClient,
         DatabaseWriterService,
@@ -91,12 +102,10 @@ async def _pending_commands(redis_manager, max_entries: int):
     )
 
     client = redis_manager.client
-    if client is None:
-        raise RuntimeError("Receipt cleanup requires Redis queue inspection")
     current, target = parse_partition_layout(
         await client.get(DatabaseWriteClient.LAYOUT_KEY)
     )
-    rows = []
+    rows: list[StreamEntry] = []
     for stream in (
         *(
             DatabaseWriteClient.partition_keys(partition)[0]
@@ -257,13 +266,15 @@ def purge_receipts(
             ),
             {**parameters, "ids": ids},
         )
+        # A DELETE statement's result is always a CursorResult.
+        assert isinstance(result, CursorResult)
         session.commit()
         return ReceiptPurgeResult(
             len(ids), result.rowcount, next_cursor=next_cursor, finished=finished
         )
 
 
-async def run_retention_cycle(redis_manager, *, max_batches: int = 128) -> int:
+async def run_retention_cycle(redis_manager: RedisManager, *, max_batches: int = 128) -> int:
     import time
 
     from .threads import run_database_call
@@ -292,7 +303,7 @@ async def run_retention_cycle(redis_manager, *, max_batches: int = 128) -> int:
         batches += 1
         status = "running"
         await redis_manager.client.set(
-            cursor_key, "(0,0)" if result.finished else result.next_cursor
+            cursor_key, result.next_cursor if result.next_cursor and not result.finished else "(0,0)"
         )
         if result.finished or time.monotonic() - started >= 15:
             status = "completed" if result.finished else "budget_exhausted"

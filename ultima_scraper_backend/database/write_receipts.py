@@ -17,6 +17,9 @@ from ultima_scraper_db_archive.global_db import DatabaseWriteReceiptModel
 if TYPE_CHECKING:
     from .write_queue import DatabaseWriteCommand, DatabaseWriteResult
 
+# (run_id, task_id, execution_key) of one idempotent execution mutation.
+MutationKey = tuple[str, str, str]
+
 
 class DatabaseWriteReceiptBusy(Exception):
     """Another SQL transaction owns this command; defer without failing it."""
@@ -62,8 +65,8 @@ WHERE mutation.command_id IS NOT NULL OR direct_receipt.command_id IS NOT NULL
 def _read_execution_receipts(
     session: Any,
     command_ids: Sequence[str],
-    identities: Mapping[str, tuple[str, str, str] | None],
-) -> tuple[dict[tuple[str, str, str], str], dict[str, Any]]:
+    identities: Mapping[str, MutationKey | None],
+) -> tuple[dict[MutationKey, str], dict[str, _ReceiptSnapshot]]:
     """Read direct and logical outcomes together, after receipt locks are held.
 
     All three joins use primary keys. Keep the lock statement separate so this
@@ -72,8 +75,8 @@ def _read_execution_receipts(
     """
     ids = sorted(set(command_ids))
     keys = [identities[command_id] or (None, None, None) for command_id in ids]
-    committed = {}
-    existing = {}
+    committed: dict[MutationKey, str] = {}
+    existing: dict[str, _ReceiptSnapshot] = {}
     result = session.execute(_EXECUTION_RECEIPTS, {
         "command_ids": ids,
         "run_ids": [key[0] for key in keys],
@@ -233,7 +236,7 @@ def receipt_batch(
 
     from .write_queue import DatabaseWriteRejected, DatabaseWriteResult
 
-    def mutation_identity(command):
+    def mutation_identity(command: DatabaseWriteCommand) -> MutationKey | None:
         identity = command.execution_attempt
         return (identity["run_id"], identity["task_id"], command.execution_key) if identity and command.execution_key else None
 
@@ -244,7 +247,7 @@ def receipt_batch(
     if timing is not None:
         timing['receipt_lock_ms'] = (time.perf_counter()-started)*1000.0
         started = time.perf_counter()
-    committed_mutations = {}
+    committed_mutations: dict[MutationKey, str] = {}
     if logical:
         committed_mutations, existing = _read_execution_receipts(
             session, [command.command_id for command in commands], identities
@@ -256,11 +259,15 @@ def receipt_batch(
     pending: list[DatabaseWriteCommand] = []
     replayed: list[DatabaseWriteCommand] = []
     seen: set[str] = set()
-    logical_pending = {}
-    aliases = {}
+    logical_pending: dict[MutationKey, str] = {}
+    aliases: dict[str, str] = {}
     for command in commands:
         identity = identities[command.command_id]
-        row = existing.get(committed_mutations.get(identity, command.command_id))
+        row = existing.get(
+            committed_mutations.get(identity, command.command_id)
+            if identity is not None
+            else command.command_id
+        )
         if row is not None:
             if row.operation != command.operation.value or row.site != command.site:
                 raise ValueError(
@@ -302,15 +309,15 @@ def receipt_batch(
     for alias, original in aliases.items():
         results[alias] = results[original]
     completed_at = datetime.now(UTC).isoformat()
-    rows = []
-    mutation_rows = []
+    rows: list[dict[str, Any]] = []
+    mutation_rows: list[dict[str, Any]] = []
     pending_ids = {command.command_id for command in pending}
     by_id = {command.command_id: command for command in commands}
     applied = {command.command_id: command for command in [*pending, *replayed]}
     applied.update({alias: by_id[alias] for alias in aliases})
     replay_run_ids = {command.execution_attempt["run_id"] for command in replayed
                       if command.execution_attempt}
-    replay_owners = _receipt_owner_runs(session, list(replay_run_ids)) if replay_run_ids else set()
+    replay_owners = _receipt_owner_runs(session, list(replay_run_ids)) if replay_run_ids else set[str]()
     replayed_ids = {command.command_id for command in replayed}
     for command in applied.values():
         if (command.command_id in replayed_ids and command.execution_attempt

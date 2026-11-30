@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, Result, text
 from sqlalchemy.orm import Session
 
 from .receipt_retention import RECEIPT_BATCH_SIZE, ReceiptQueueSnapshot
@@ -50,7 +50,13 @@ _SET_PLANNER = text("""SELECT
     set_config('enable_bitmapscan',:bitmapscan,true)""")
 
 
-def _receipts_remaining(session: Session, eligible, params):
+def _deleted(result: Result[Any]) -> int:
+    """Rows a DELETE removed; its result is always a CursorResult."""
+    assert isinstance(result, CursorResult)
+    return result.rowcount
+
+
+def _receipts_remaining(session: Session, eligible: str, params: dict[str, Any]) -> bool:
     # A completion check starts at the owner's first key, which can mean
     # millions of dead index entries pointing to randomly ordered heap pages.
     # EXISTS underestimates this startup cost after a large purge. A bitmap
@@ -66,10 +72,12 @@ def _receipts_remaining(session: Session, eligible, params):
     # On an error the caller rolls back this page and its transaction-local
     # settings together. Restore successful checks before saving progress.
     session.execute(_SET_PLANNER, original)
-    return remaining
+    return bool(remaining)
 
 
-def _eligibility(session: Session, run_id: str, limit: int, queue):
+def _eligibility(
+    session: Session, run_id: str, limit: int, queue: ReceiptQueueSnapshot | None
+) -> tuple[str, dict[str, Any]]:
     """Check every precondition and return the shared eligibility predicate."""
     if not 1 <= limit <= RECEIPT_BATCH_SIZE:
         raise ValueError("Receipt deletion batch must be between 1 and 512")
@@ -95,13 +103,19 @@ def _eligibility(session: Session, run_id: str, limit: int, queue):
         AND NOT (r.command_id=ANY(CAST(:protected AS text[])))
         AND NOT EXISTS (SELECT 1 FROM management.execution_mutations m
                         WHERE m.command_id=r.command_id OFFSET 0)"""
-    params = {"run": run_id, "limit": limit,
+    params: dict[str, Any] = {"run": run_id, "limit": limit,
               "protected": sorted(queue.command_ids)}
     return eligible, params
 
 
-def purge_job_receipts(session: Session, run_id: str, *, limit=RECEIPT_BATCH_SIZE, after=None,
-                       queue: ReceiptQueueSnapshot | None = None):
+def purge_job_receipts(
+    session: Session,
+    run_id: str,
+    *,
+    limit: int = RECEIPT_BATCH_SIZE,
+    after: str | None = None,
+    queue: ReceiptQueueSnapshot | None = None,
+) -> JobReceiptPage:
     """Caller holds the run FOR UPDATE; commit this page with its checkpoint.
 
     Explicit deletion removes recent and failed receipts too. Queued writes for
@@ -110,16 +124,16 @@ def purge_job_receipts(session: Session, run_id: str, *, limit=RECEIPT_BATCH_SIZ
     """
     eligible, params = _eligibility(session, run_id, limit, queue)
     seek = " AND r.command_id>:after" if after is not None else ""
-    ids = list(session.scalars(text("""SELECT r.command_id
+    ids: list[str] = list(session.scalars(text("""SELECT r.command_id
         FROM management.database_write_receipts r WHERE """ + eligible + seek + """
         ORDER BY r.command_id LIMIT :limit FOR UPDATE OF r SKIP LOCKED"""),
         {**params, "after": after}))
     deleted = 0
     if ids:
         _lock(session, ids, defer_if_busy=True)
-        deleted = session.execute(text("""DELETE FROM management.database_write_receipts r
+        deleted = _deleted(session.execute(text("""DELETE FROM management.database_write_receipts r
             WHERE r.command_id=ANY(CAST(:ids AS text[])) AND """ + eligible),
-            {**params, "ids": ids}).rowcount
+            {**params, "ids": ids}))
     if len(ids) == limit:
         return JobReceiptPage(deleted, ids[-1], False)
     # A short page can have skipped row locks or protected references that
@@ -128,7 +142,9 @@ def purge_job_receipts(session: Session, run_id: str, *, limit=RECEIPT_BATCH_SIZ
     return JobReceiptPage(deleted, None, not remaining)
 
 
-def plan_receipt_sweep(session: Session, run_id: str, *, after=None):
+def plan_receipt_sweep(
+    session: Session, run_id: str, *, after: str | None = None
+) -> dict[str, Any] | None:
     """Return a physical sweep state for a large owner, or None for key pages.
 
     Rows after a command cursor are a uniform sample of the remaining receipts
@@ -152,7 +168,9 @@ def plan_receipt_sweep(session: Session, run_id: str, *, after=None):
     return {"cursor": f"({max(low - margin, 0)},0)", "end": high + margin + 1}
 
 
-def _delete_located(session: Session, eligible, params, locations):
+def _delete_located(
+    session: Session, eligible: str, params: dict[str, Any], locations: list[str]
+) -> int:
     """Lock eligible candidates by location, then delete them under writer locks."""
     if not locations:
         return 0
@@ -169,13 +187,19 @@ def _delete_located(session: Session, eligible, params, locations):
     # commit. Delete by location alone: an indexable command-ID list lets the
     # planner pick a random index leaf per hashed command ID over the heap
     # pages just read.
-    return session.execute(text("""DELETE FROM management.database_write_receipts r
+    return _deleted(session.execute(text("""DELETE FROM management.database_write_receipts r
         WHERE r.ctid=ANY(CAST(:locations AS tid[])) AND """ + eligible),
-        {**params, "locations": [location for _, location in rows]}).rowcount
+        {**params, "locations": [location for _, location in rows]}))
 
 
-def purge_job_receipts_sweep(session: Session, run_id: str, *, sweep, limit=RECEIPT_BATCH_SIZE,
-                             queue: ReceiptQueueSnapshot | None = None):
+def purge_job_receipts_sweep(
+    session: Session,
+    run_id: str,
+    *,
+    sweep: dict[str, Any],
+    limit: int = RECEIPT_BATCH_SIZE,
+    queue: ReceiptQueueSnapshot | None = None,
+) -> JobReceiptPage:
     """Delete one physically ordered page; checkpoint the returned sweep state.
 
     The range pass reads bounded heap windows in order. A tail pass then finds
@@ -191,14 +215,14 @@ def purge_job_receipts_sweep(session: Session, run_id: str, *, sweep, limit=RECE
         # Select candidates before the reference checks: in heap order their
         # command IDs are random, so checking a whole window costs a random
         # mutation-index read for every row the LIMIT would discard.
-        locations = list(session.scalars(text("""SELECT r.ctid::text
+        locations: list[str] = list(session.scalars(text("""SELECT r.ctid::text
             FROM management.database_write_receipts r WHERE r.run_id=:run
               AND r.ctid>CAST(:after AS tid) AND r.ctid<CAST(:high AS tid)
             ORDER BY r.ctid LIMIT :limit"""),
             {"run": run_id, "after": sweep["cursor"], "high": f"({high},0)", "limit": limit}))
         deleted = _delete_located(session, eligible, params, locations)
         if len(locations) == limit:
-            following = {**sweep, "cursor": locations[-1]}
+            following: dict[str, Any] = {**sweep, "cursor": locations[-1]}
         elif high < int(sweep["end"]):
             following = {**sweep, "cursor": f"({high},0)"}
         else:

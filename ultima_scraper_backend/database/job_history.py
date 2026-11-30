@@ -7,7 +7,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     BigInteger,
@@ -30,6 +30,9 @@ from ultima_scraper_backend.helpers.json_values import is_json_object
 
 from ..job_system.storage import TaskPayloadBudgetExceeded
 from .write_queue import DatabaseWriteClient, _positive_int_env
+
+if TYPE_CHECKING:
+    from ..job_system.retention import Snapshot
 
 
 def history_byte_limit() -> int:
@@ -74,24 +77,24 @@ def headers(session_factory: Callable[[], AbstractContextManager[Session]], job_
         """),
             {"job_ids": job_ids, "budget": budget},
         )
-        output = {}
+        output: dict[str, dict[str, Any]] = {}
         for row in rows:
             if row.config is None:
                 raise TaskPayloadBudgetExceeded(
                     row.job_id, budget + 1, budget, phase="job history headers"
                 )
-            output[row.job_id] = dict(
-                config=row.config,
-                total=row.total,
-                completed=row.completed,
-                failed=row.failed,
-                cursor=row.cursor,
-                status=row.status,
-            )
+            output[row.job_id] = {
+                "config": row.config,
+                "total": row.total,
+                "completed": row.completed,
+                "failed": row.failed,
+                "cursor": row.cursor,
+                "status": row.status,
+            }
         return output
 
 
-def archive_runtime_header(session_factory: Callable[[], AbstractContextManager[Session]], snapshot, *, max_bytes: int) -> None:
+def archive_runtime_header(session_factory: Callable[[], AbstractContextManager[Session]], snapshot: Snapshot, *, max_bytes: int) -> None:
     """Writer-only final header merge, before acknowledging Redis retirement.
 
     Definition/revision locks preserve canonical SQL controls. Only execution
@@ -116,13 +119,13 @@ def archive_runtime_header(session_factory: Callable[[], AbstractContextManager[
         runtime_config.get("metadata", {}), dict
     ):
         raise RuntimeError(f"Invalid runtime job header {snapshot.job_id}")
-    runtime_metadata = runtime_config.get("metadata", {})
+    runtime_metadata: dict[str, Any] = runtime_config.get("metadata", {})
 
     with session_factory() as session:
         mps_attempt.sql_assert_current(session, snapshot.job_id)
         retention.sql_assert_current(session, snapshot.job_id)
 
-        def read_config(table: str):
+        def read_config(table: str) -> dict[str, Any]:
             # Table names are internal literals. Strip any historical task-ID
             # arrays on the server before admitting a header to the process.
             row = session.execute(
@@ -170,7 +173,7 @@ def archive_runtime_header(session_factory: Callable[[], AbstractContextManager[
                 for key, value in runtime_config.items()
                 if key not in {"tasks", "task_ids"}
             }
-        metadata = config.setdefault("metadata", {})
+        metadata: dict[str, Any] = config.setdefault("metadata", {})
         for key in ("run_count", "last_ran_at", "last_error", "result_message"):
             if key in runtime_metadata:
                 metadata[key] = runtime_metadata[key]
@@ -353,7 +356,7 @@ def task_records(
         .order_by(sized.c.position)
     )
     with session_factory() as session:
-        result = []
+        result: list[TaskRecord] = []
         for task_id, size, fits, archive, definition_json in session.execute(query):
             if not fits:
                 if not result:

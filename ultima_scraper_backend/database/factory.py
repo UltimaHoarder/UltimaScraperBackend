@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Literal, cast
+from types import TracebackType
+from typing import Any, Literal, final
 
 from sqlalchemy import Engine
 from ultima_scraper_core import archive_database_url
@@ -126,6 +127,7 @@ class DatabaseManagerFactory:
             )
 
 
+@final
 class MultiSiteDatabaseManager:
     """Coordinator for managing databases across multiple sites.
 
@@ -158,7 +160,7 @@ class MultiSiteDatabaseManager:
 
     def __new__(cls, base_directory: Path | None = None) -> MultiSiteDatabaseManager:
         if cls._instance is None:
-            inst = cast(MultiSiteDatabaseManager, super().__new__(cls))
+            inst = super().__new__(cls)
             inst.base_directory = base_directory or get_default_data_directory()
             inst._managers = {}
             inst._manager_lock = threading.RLock()
@@ -274,7 +276,7 @@ class MultiSiteDatabaseManager:
             try:
                 manager.disconnect()
                 logger.info(f"Disconnected manager for '{site}'")
-            except Exception as e:
+            except Exception:
                 logger.exception(f"Failed to disconnect manager for '{site}'")
 
     def get_all_stats(self) -> dict[str, dict[str, Any]]:
@@ -286,10 +288,7 @@ class MultiSiteDatabaseManager:
         stats: dict[str, dict[str, Any]] = {}
         for site, manager in self._managers.items():
             try:
-                if hasattr(manager, "get_database_stats"):
-                    stats[site] = cast(Any, manager).get_database_stats()
-                else:
-                    stats[site] = {"site": site, "type": "postgresql"}
+                stats[site] = manager.get_database_stats()
             except Exception as e:
                 logger.exception(f"Failed to get stats for '{site}'")
                 stats[site] = {"site": site, "error": str(e)}
@@ -305,6 +304,11 @@ class MultiSiteDatabaseManager:
         """Context manager entry."""
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         """Context manager exit - disconnect all managers."""
         self.disconnect_all()

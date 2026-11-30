@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from collections import Counter, deque
 from collections.abc import Sequence
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -24,7 +24,10 @@ from ultima_scraper_db_archive.global_db import (
     MPSTaskDefinitionModel,
 )
 
+from ..helpers.validation import is_nonnegative_int, is_positive_int
+
 if TYPE_CHECKING:
+    from ..job_system.models import Task
     from .mps_manifest import MPSManifestStore
 
 
@@ -82,7 +85,7 @@ class MPSTaskDefinitions:
     def __init__(self, manifests: MPSManifestStore) -> None:
         self.manifests = manifests
 
-    def _session(self, db_session: Any | None):
+    def _session(self, db_session: Any | None) -> AbstractContextManager[Any]:
         return (
             nullcontext(db_session)
             if db_session is not None
@@ -159,7 +162,7 @@ class MPSTaskDefinitions:
             if stage.status != "staging" or stage.total != offset:
                 raise ValueError("Replacement upload does not match its durable checkpoint")
             job_id = json.loads(stage.selection_json)["source_job_id"]
-            rows = []
+            rows: list[dict[str, Any]] = []
             for ordinal, payload in enumerate(tasks, start=offset):
                 task = Task.from_dict(payload)
                 task.job_id = job_id
@@ -192,7 +195,7 @@ class MPSTaskDefinitions:
         from .mps_retry import reconcile_children
 
         reconcile_children(plan, rows, session)
-        children = []
+        children: list[Task] = []
         for row in rows:
             if row["status"] != "completed":
                 continue  # Failed handlers did not admit children previously.
@@ -243,7 +246,7 @@ class MPSTaskDefinitions:
         ).limit(1)).first()
         if existing or archived:
             raise ValueError("Spawned task ID already belongs to another task")
-        definitions = []
+        definitions: list[dict[str, Any]] = []
         for ordinal, task in enumerate(children, start=offset):
             task.job_id = plan.job_id
             task.mps_task_manifest = manifest_id or ""
@@ -498,10 +501,9 @@ class MPSTaskDefinitions:
         self, manifest_id: str, *, offset: int, limit: int,
         db_session: Any | None = None,
     ) -> list[dict[str, Any]]:
-        from .mps_manifest import _positive_int
-
-        _positive_int(limit, "limit")
-        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        if not is_positive_int(limit):
+            raise ValueError("limit must be a positive integer")
+        if not is_nonnegative_int(offset):
             raise ValueError("offset must be a non-negative integer")
         model = MPSTaskDefinitionModel
         with self._session(db_session) as session:
@@ -509,8 +511,8 @@ class MPSTaskDefinitions:
                 model.ordinal, model.task_id, model.task_json, model.status,
             ).where(model.manifest_id == manifest_id, model.ordinal >= offset)
                 .order_by(model.ordinal).limit(limit))
-            return [dict(ordinal=row.ordinal, task_id=row.task_id,
-                         task=json.loads(row.task_json), status=row.status) for row in rows]
+            return [{"ordinal": row.ordinal, "task_id": row.task_id,
+                         "task": json.loads(row.task_json), "status": row.status} for row in rows]
 
     def ready_page(
         self, manifest_id: str, *, limit: int, byte_limit: int | None = None,
@@ -524,11 +526,10 @@ class MPSTaskDefinitions:
         execute the payload subquery; rejected JSON never enters the client.
         Dependencies may cross windows or appear later in the submitted list.
         """
-        from .mps_manifest import _positive_int
-
-        _positive_int(limit, "limit")
-        if byte_limit is not None:
-            _positive_int(byte_limit, "byte_limit")
+        if not is_positive_int(limit):
+            raise ValueError("limit must be a positive integer")
+        if byte_limit is not None and not is_positive_int(byte_limit):
+            raise ValueError("byte_limit must be a positive integer")
         with self._session(db_session) as session:
             # Resolve the immutable history owner before planning the page.
             # A join-derived partition key makes PostgreSQL lock all history
@@ -584,7 +585,7 @@ class MPSTaskDefinitions:
                    "history_job_id": history_job_id,
                    "excluded": list(exclude_task_ids),
                    "selected": None if only_task_ids is None else list(only_task_ids)})
-            result = []
+            result: list[dict[str, Any]] = []
             for row in rows:
                 if row.task_json is None:
                     if not result:
@@ -593,9 +594,9 @@ class MPSTaskDefinitions:
                     break
                 task = json.loads(row.task_json)
                 retry_missing_child = "_mps_retry_waiting_for" in task
-                result.append(dict(
-                    ordinal=row.ordinal, task_id=row.task_id, task=task,
-                    dependency_failed=row.dependency_failed or retry_missing_child,
-                    retry_missing_child=retry_missing_child,
-                ))
+                result.append({
+                    "ordinal": row.ordinal, "task_id": row.task_id, "task": task,
+                    "dependency_failed": row.dependency_failed or retry_missing_child,
+                    "retry_missing_child": retry_missing_child,
+                })
             return result
