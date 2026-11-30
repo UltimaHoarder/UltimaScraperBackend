@@ -126,8 +126,8 @@ class MPSBoundaryDiscoveryResult(BaseModel):
     highest_id_confidence_interval: tuple[int, int]
     total_probes_used: int
     valid_probes_count: int
-    warnings: list[str] = Field(default_factory=list)
-    observations: list[ProbeObservation] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list[str])
+    observations: list[ProbeObservation] = Field(default_factory=list[ProbeObservation])
 
 
 def is_adaptive_boundary_discovery_enabled(

@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from packaging.specifiers import SpecifierSet
@@ -20,11 +21,15 @@ from .manifest import load_manifest_from_dict
 from .permissions import PluginCapability
 from .sdk import SDK_VERSION, validate_schema
 
+if TYPE_CHECKING:
+    from .manifest import PluginManifest
+    from .registry import PluginRecord
+
 logger = logging.getLogger(__name__)
 
 
-def pending_scopes(requested, granted):
-    pending = []
+def pending_scopes(requested: dict[str, Any], granted: dict[str, Any]) -> list[str]:
+    pending: list[str] = []
     for key, value in requested.items():
         if is_json_array(value):
             pending.extend(
@@ -37,14 +42,14 @@ def pending_scopes(requested, granted):
 
 class PluginServices(PluginExtensions, PluginInstallations):
     @staticmethod
-    def configuration_schema(manifest):
+    def configuration_schema(manifest: PluginManifest) -> dict[str, Any] | None:
         return (
             manifest.sdk.configuration_schema
             if manifest.sdk
             else manifest.configuration_schema
         )
 
-    def configuration(self, manifest):
+    def configuration(self, manifest: PluginManifest) -> dict[str, Any]:
         values = (
             self.repository.get_document("plugin_configuration", manifest.plugin_id)
             or {}
@@ -56,14 +61,22 @@ class PluginServices(PluginExtensions, PluginInstallations):
                     values.setdefault(key, field["default"])
         return values
 
-    def configured_url(self, manifest, url, setting=None, *, configuration=None):
+    def configured_url(
+        self,
+        manifest: PluginManifest,
+        url: str,
+        setting: str | None = None,
+        *,
+        configuration: dict[str, Any] | None = None,
+    ) -> str:
         values = (
             self.configuration(manifest) if configuration is None else configuration
         )
         if setting:
-            url = values.get(setting)
-            if not isinstance(url, str) or not url:
+            configured = values.get(setting)
+            if not isinstance(configured, str) or not configured:
                 raise ValueError(f"Setting {setting!r} must contain a URL")
+            url = configured
         for key, value in values.items():
             if isinstance(value, str):
                 url = url.replace("${config." + key + "}", value)
@@ -71,8 +84,14 @@ class PluginServices(PluginExtensions, PluginInstallations):
             raise ValueError("Plugin URL references an unset setting")
         return url
 
-    def connection_targets(self, manifest, configuration=None, *, resolve=True):
-        targets = []
+    def connection_targets(
+        self,
+        manifest: PluginManifest,
+        configuration: dict[str, Any] | None = None,
+        *,
+        resolve: bool = True,
+    ) -> list[dict[str, str]]:
+        targets: list[dict[str, str]] = []
         remote = manifest.remote_delegation
         if remote and remote.external_system_url:
             targets.append(
@@ -105,7 +124,8 @@ class PluginServices(PluginExtensions, PluginInstallations):
                 }
             )
         for task in manifest.task_types:
-            if task.handler and task.handler.kind == "http":
+            # The handler validator guarantees HTTP handlers a URL.
+            if task.handler and task.handler.kind == "http" and task.handler.url:
                 targets.append(
                     {
                         "name": task.task_type,
@@ -119,11 +139,10 @@ class PluginServices(PluginExtensions, PluginInstallations):
                 )
         return targets
 
-    def plugin_settings(self, plugin_id):
-        record = self._require_known(plugin_id)
-        if record.manifest is None:
+    def plugin_settings(self, plugin_id: str) -> dict[str, Any]:
+        manifest = self._require_known(plugin_id).manifest
+        if manifest is None:
             raise ValueError("Plugin manifest is unavailable")
-        manifest = record.manifest
         return {
             "schema": self.configuration_schema(manifest),
             "values": self.configuration(manifest),
@@ -133,7 +152,9 @@ class PluginServices(PluginExtensions, PluginInstallations):
             ],
         }
 
-    async def test_plugin_connection(self, plugin_id, target_name, configuration):
+    async def test_plugin_connection(
+        self, plugin_id: str, target_name: str, configuration: dict[str, Any]
+    ) -> dict[str, Any]:
         manifest = self._require_known(plugin_id).manifest
         if manifest is None:
             raise ValueError("Plugin manifest is unavailable")
@@ -166,7 +187,9 @@ class PluginServices(PluginExtensions, PluginInstallations):
             "message": f"Reached service (HTTP {response.status_code}); authentication and task execution were not tested.",
         }
 
-    def _load_active_manifest(self, plugin_id, source):
+    def _load_active_manifest(
+        self, plugin_id: str, source: PluginManifest
+    ) -> PluginManifest:
         active = self.repository.active_package(plugin_id)
         if active:
             payload = self.repository.get_package(plugin_id, active["digest"])
@@ -177,21 +200,23 @@ class PluginServices(PluginExtensions, PluginInstallations):
                 return manifest
         return source
 
-    def package_directory(self, plugin_id, digest):
+    def package_directory(self, plugin_id: str, digest: str) -> Path:
         from .packages import package_directory
 
         return package_directory(self, plugin_id, digest)
 
-    def package_digest(self, record):
+    def package_digest(self, record: PluginRecord) -> str:
         from .packages import snapshot_package
 
-        if record.manifest.manifest_schema_version == 2:
+        if record.loaded_manifest.manifest_schema_version == 2:
             active = self.repository.active_package(record.plugin_id)
             if active:
                 return active["digest"]
         return snapshot_package(self, record)
 
-    def sdk_checks(self, manifest):
+    def sdk_checks(
+        self, manifest: PluginManifest
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         if manifest.sdk is None:
             schema = self.configuration_schema(manifest)
             if schema is not None:
@@ -215,7 +240,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
         )
         pending = pending_scopes(access, granted)
         compatible = Version(SDK_VERSION) in SpecifierSet(manifest.sdk.compatibility)
-        checks = [
+        checks: list[dict[str, Any]] = [
             {
                 "name": "sdk",
                 "status": "passed" if compatible else "failed",
@@ -244,19 +269,19 @@ class PluginServices(PluginExtensions, PluginInstallations):
             )
         return checks, pending
 
-    def approve_scopes(self, record):
-        if record.manifest.sdk:
+    def approve_scopes(self, record: PluginRecord) -> None:
+        if record.loaded_manifest.sdk:
             self.repository.set_document(
                 "plugin_scope_grants",
                 record.plugin_id,
-                record.manifest.sdk.access.model_dump(mode="json"),
+                record.loaded_manifest.sdk.access.model_dump(mode="json"),
             )
 
-    def require_scope(self, plugin_id, name, value):
+    def require_scope(self, plugin_id: str, name: str, value: str) -> PluginRecord:
         record = self._require_enabled(plugin_id)
-        if record.manifest.sdk is None:
+        if record.loaded_manifest.sdk is None:
             raise PermissionError("Scoped operations require an SDK manifest")
-        requested = getattr(record.manifest.sdk.access, name)
+        requested = getattr(record.loaded_manifest.sdk.access, name)
         granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
         if value not in requested or value not in granted.get(name, []):
             raise PermissionError(
@@ -264,8 +289,11 @@ class PluginServices(PluginExtensions, PluginInstallations):
             )
         return record
 
-    def approved_access(self, record):
-        requested = record.manifest.sdk.access.model_dump(mode="json")
+    def approved_access(self, record: PluginRecord) -> dict[str, Any]:
+        sdk = record.loaded_manifest.sdk
+        if sdk is None:
+            raise PermissionError("Scoped operations require an SDK manifest")
+        requested = sdk.access.model_dump(mode="json")
         grants = (
             self.repository.get_document("plugin_scope_grants", record.plugin_id) or {}
         )
@@ -281,12 +309,14 @@ class PluginServices(PluginExtensions, PluginInstallations):
             result["propose_profile_changes"] = False
         return result
 
-    def require_outbound_scope(self, plugin_id, url, *, require_enabled=True):
+    def require_outbound_scope(
+        self, plugin_id: str, url: str, *, require_enabled: bool = True
+    ) -> None:
         record = self._require_enabled(plugin_id) if require_enabled else self._require_known(plugin_id)
-        if record.manifest.sdk is None:
+        if record.loaded_manifest.sdk is None:
             return
         granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
-        requested = record.manifest.sdk.access.outbound_domains
+        requested = record.loaded_manifest.sdk.access.outbound_domains
         host = (urlsplit(url).hostname or "").lower()
         if not any(
             host == domain or host.endswith("." + domain)
@@ -297,12 +327,15 @@ class PluginServices(PluginExtensions, PluginInstallations):
                 f"Outbound host {host!r} is outside the plugin's approved scope"
             )
 
-    def set_configuration(self, plugin_id, configuration):
+    def set_configuration(
+        self, plugin_id: str, configuration: dict[str, Any]
+    ) -> dict[str, Any]:
         record = self._require_known(plugin_id)
-        if not record.manifest or self.configuration_schema(record.manifest) is None:
+        schema = self.configuration_schema(record.manifest)
+        if schema is None:
             raise ValueError("Plugin has no configuration contract")
         validate_schema(
-            self.configuration_schema(record.manifest),
+            schema,
             configuration,
             name="configuration",
         )
@@ -313,12 +346,16 @@ class PluginServices(PluginExtensions, PluginInstallations):
         self._publish_catalog_change()
         return self._plugin_view(record)
 
-    def stage_upgrade(self, plugin_id, manifest_data):
+    def stage_upgrade(
+        self, plugin_id: str, manifest_data: dict[str, Any]
+    ) -> dict[str, Any]:
         from .packages import stage_upgrade
 
         return stage_upgrade(self, plugin_id, manifest_data)
 
-    def activate_upgrade(self, plugin_id, digest, *, approve_permissions=False):
+    def activate_upgrade(
+        self, plugin_id: str, digest: str, *, approve_permissions: bool = False
+    ) -> dict[str, Any]:
         record = self._require_known(plugin_id)
         payload = self.repository.get_package(plugin_id, digest)
         if payload is None or not self.package_directory(plugin_id, digest).is_dir():
@@ -370,22 +407,27 @@ class PluginServices(PluginExtensions, PluginInstallations):
                 exc_info=True,
             )
         self.registry.reload_plugin(plugin_id)
-        self._init_secrets_for_plugin(self.registry.get(plugin_id))
+        reloaded = self.registry.get(plugin_id)
+        if reloaded is None:
+            raise ValueError("Activated plugin disappeared from the registry")
+        self._init_secrets_for_plugin(reloaded)
         self._publish_catalog_change()
         self._schedule_runtime_reconcile()
-        return self._plugin_view(self.registry.get(plugin_id))
+        return self._plugin_view(reloaded)
 
-    def rollback_package(self, plugin_id):
+    def rollback_package(self, plugin_id: str) -> dict[str, Any]:
         active = self.repository.active_package(plugin_id)
         if not active or not active["previous_digest"]:
             raise ValueError("Plugin has no previous package to restore")
         return self.activate_upgrade(plugin_id, active["previous_digest"])
 
-    async def invoke_operation(self, plugin_id, task_type, payload):
+    async def invoke_operation(
+        self, plugin_id: str, task_type: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
         from .execution import invoke_task, validate_task
 
         _, definition = validate_task(self, plugin_id, task_type, payload)
-        if definition.handler.kind != "http":
+        if definition.handler is None or definition.handler.kind != "http":
             raise ValueError("Process operations must be submitted as ledger jobs")
         # The operator API can proxy short previews; background work belongs
         # to the ledger and supervisor.
@@ -393,7 +435,9 @@ class PluginServices(PluginExtensions, PluginInstallations):
             raise ValueError("Long operations must be submitted as ledger jobs")
         return await invoke_task(self, plugin_id, task_type, payload)
 
-    def scoped_state(self, plugin_id, key, *, value=None, write=False):
+    def scoped_state(
+        self, plugin_id: str, key: str, *, value: Any = None, write: bool = False
+    ) -> dict[str, Any]:
         record = self.require_scope(plugin_id, "state_keys", key)
         capability = (
             PluginCapability.STATE_WRITE if write else PluginCapability.STATE_READ
@@ -413,20 +457,20 @@ class PluginServices(PluginExtensions, PluginInstallations):
             "value": self.get_state(plugin_id, key) if not write else value,
         }
 
-    def scoped_profile(self, plugin_id, site, user_id):
+    def scoped_profile(self, plugin_id: str, site: str, user_id: int) -> dict[str, Any]:
         from sqlalchemy import select, text
         from ultima_scraper_api import get_enabled_sites
         from ultima_scraper_db_archive import UserInfoModel, UserModel
 
         record = self._require_enabled(plugin_id)
-        if not record.manifest.sdk or not self._has_capability(
+        if not record.loaded_manifest.sdk or not self._has_capability(
             record, PluginCapability.PROFILES_READ
         ):
             raise PermissionError("Plugin requires approved profile access")
         if site not in {name.lower() for name in get_enabled_sites()} or user_id < 1:
             raise ValueError("Unknown profile site or identity")
         granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
-        fields = set(record.manifest.sdk.access.profile_fields) & set(
+        fields = set(record.loaded_manifest.sdk.access.profile_fields) & set(
             granted.get("profile_fields", [])
         )
         if not fields:
@@ -438,7 +482,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
             "description": UserInfoModel.description,
         }
         selected = [columns[field].label(field) for field in sorted(fields - {"site"})]
-        with self.repository.session_factory() as session:
+        with self.postgres_repository().session_factory() as session:
             # The site is selected from the application's finite site registry.
             session.execute(text(f'SET LOCAL search_path="{site}",management,public'))
             row = (
@@ -452,12 +496,21 @@ class PluginServices(PluginExtensions, PluginInstallations):
             )
         if row is None:
             raise KeyError("Saved profile not found")
-        result = {key: value for key, value in row.items() if key != "identity"}
+        result: dict[str, Any] = {
+            key: value for key, value in row.items() if key != "identity"
+        }
         if "site" in fields:
             result["site"] = site
         return result
 
-    def submit_execution(self, plugin_id, task_type, payload, *, idempotency_key=None):
+    def submit_execution(
+        self,
+        plugin_id: str,
+        task_type: str,
+        payload: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         from .execution import submit_execution
 
         return submit_execution(

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
 from uuid import uuid4
 
 DURABLE_SCHEMA = """
@@ -52,14 +55,42 @@ class PluginBacklogFull(RuntimeError):
     pass
 
 
+class RepositoryConnection(Protocol):
+    """The sqlite3-style surface both stores provide (SQLite, and Postgres
+    through postgres_repository._Connection). Rows are driver rows: mappings
+    keyed by column name."""
+
+    def execute(self, sql: str, parameters: tuple[Any, ...] = ..., /) -> Any: ...
+
+    def executemany(
+        self, sql: str, parameters: Iterable[tuple[Any, ...]], /
+    ) -> Any: ...
+
+
 class DurablePluginRepository:
     storage_kind = "sqlite"
 
-    def now(self):
+    # Provided by the concrete store (repository.PluginRepository and its
+    # PostgreSQL subclass).
+    def _connect(self) -> AbstractContextManager[RepositoryConnection]:
+        raise NotImplementedError
+
+    def _transaction[T](self, callback: Callable[[RepositoryConnection], T]) -> T:
+        raise NotImplementedError
+
+    @staticmethod
+    def _encode(payload: dict[str, Any]) -> str:
+        raise NotImplementedError
+
+    @staticmethod
+    def _decode(raw: str) -> dict[str, Any]:
+        raise NotImplementedError
+
+    def now(self) -> datetime:
         return datetime.now(UTC)
 
-    def cursor(self, plugin_id, *, initial=0):
-        def get(connection):
+    def cursor(self, plugin_id: str, *, initial: int = 0) -> int:
+        def get(connection: RepositoryConnection) -> int:
             connection.execute(
                 "INSERT INTO plugin_event_cursors(plugin_id,sequence,updated_at) VALUES (?,?,?) ON CONFLICT DO NOTHING",
                 (plugin_id, initial, self.now().isoformat()),
@@ -74,13 +105,19 @@ class DurablePluginRepository:
         return self._transaction(get)
 
     def enqueue_deliveries(
-        self, plugin_id, deliveries, manifest, *, sequence=None, expected_cursor=None
-    ):
+        self,
+        plugin_id: str,
+        deliveries: Iterable[tuple[str, dict[str, Any]]],
+        manifest: dict[str, Any],
+        *,
+        sequence: int | None = None,
+        expected_cursor: int | None = None,
+    ) -> bool:
         """Commit subscription progress and its fanout in one transaction."""
         now = self.now().isoformat()
         max_pending = manifest["operational_policy"].get("max_pending_deliveries", 1000)
 
-        def enqueue(connection):
+        def enqueue(connection: RepositoryConnection) -> bool:
             enabled = connection.execute(
                 "SELECT enabled FROM plugin_installations WHERE plugin_id=?",
                 (plugin_id,),
@@ -139,11 +176,13 @@ class DurablePluginRepository:
 
         return self._transaction(enqueue)
 
-    def claim_delivery(self, plugin_id, *, max_concurrency=4, lease_seconds=60):
+    def claim_delivery(
+        self, plugin_id: str, *, max_concurrency: int = 4, lease_seconds: int = 60
+    ) -> dict[str, Any] | None:
         now = self.now()
         token = uuid4().hex
 
-        def claim(connection):
+        def claim(connection: RepositoryConnection) -> dict[str, Any] | None:
             enabled = connection.execute(
                 "SELECT enabled FROM plugin_installations WHERE plugin_id=?",
                 (plugin_id,),
@@ -179,7 +218,14 @@ class DurablePluginRepository:
 
         return self._transaction(claim)
 
-    def finish_delivery(self, identity, token, *, error=None, retry_at=None):
+    def finish_delivery(
+        self,
+        identity: str,
+        token: str,
+        *,
+        error: str | None = None,
+        retry_at: str | None = None,
+    ) -> bool:
         now = self.now().isoformat()
         with self._connect() as connection:
             result = connection.execute(
@@ -200,7 +246,7 @@ class DurablePluginRepository:
             )
             return result.rowcount == 1
 
-    def queue_health(self, plugin_id):
+    def queue_health(self, plugin_id: str) -> dict[str, Any]:
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT status,COUNT(*) AS total,MIN(created_at) AS oldest FROM plugin_delivery_queue WHERE plugin_id=? GROUP BY status",
@@ -223,7 +269,7 @@ class DurablePluginRepository:
             "oldest_pending_at": oldest,
         }
 
-    def get_document(self, table, plugin_id):
+    def get_document(self, table: str, plugin_id: str) -> dict[str, Any] | None:
         if table not in {"plugin_scope_grants", "plugin_configuration"}:
             raise ValueError("Unsupported plugin document")
         with self._connect() as connection:
@@ -232,7 +278,7 @@ class DurablePluginRepository:
             ).fetchone()
         return self._decode(row["payload_json"]) if row else None
 
-    def set_document(self, table, plugin_id, payload):
+    def set_document(self, table: str, plugin_id: str, payload: dict[str, Any]) -> None:
         if table not in {"plugin_scope_grants", "plugin_configuration"}:
             raise ValueError("Unsupported plugin document")
         with self._connect() as connection:
@@ -241,7 +287,9 @@ class DurablePluginRepository:
                 (plugin_id, self._encode(payload), self.now().isoformat()),
             )
 
-    def save_package(self, plugin_id, manifest, *, digest=None):
+    def save_package(
+        self, plugin_id: str, manifest: dict[str, Any], *, digest: str | None = None
+    ) -> str:
         raw = self._encode(manifest)
         digest = digest or hashlib.sha256(raw.encode()).hexdigest()
         with self._connect() as connection:
@@ -257,7 +305,7 @@ class DurablePluginRepository:
             )
         return digest
 
-    def get_package(self, plugin_id, digest):
+    def get_package(self, plugin_id: str, digest: str) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT payload_json FROM plugin_packages WHERE plugin_id=? AND digest=?",
@@ -265,7 +313,7 @@ class DurablePluginRepository:
             ).fetchone()
         return self._decode(row["payload_json"]) if row else None
 
-    def active_package(self, plugin_id):
+    def active_package(self, plugin_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT digest,previous_digest FROM plugin_package_activations WHERE plugin_id=?",
@@ -273,7 +321,7 @@ class DurablePluginRepository:
             ).fetchone()
         return dict(row) if row else None
 
-    def activate_package(self, plugin_id, digest):
+    def activate_package(self, plugin_id: str, digest: str) -> None:
         with self._connect() as connection:
             connection.execute(
                 "INSERT INTO plugin_package_activations(plugin_id,digest,updated_at) VALUES (?,?,?) ON CONFLICT(plugin_id) DO UPDATE SET previous_digest=plugin_package_activations.digest,digest=excluded.digest,updated_at=excluded.updated_at WHERE plugin_package_activations.digest!=excluded.digest",
@@ -282,21 +330,21 @@ class DurablePluginRepository:
 
     def activate_reviewed_package(
         self,
-        plugin_id,
-        digest,
-        capabilities,
-        scopes,
+        plugin_id: str,
+        digest: str,
+        capabilities: Iterable[str],
+        scopes: dict[str, Any],
         *,
-        approve_permissions,
-        expected_digest,
-        state_quota_bytes,
-    ):
+        approve_permissions: bool,
+        expected_digest: str | None,
+        state_quota_bytes: int,
+    ) -> None:
         """Fence the reviewed version and atomically replace grants and tokens."""
         from .services import pending_scopes
 
         now = self.now().isoformat()
 
-        def activate(connection):
+        def activate(connection: RepositoryConnection) -> None:
             active = connection.execute(
                 "SELECT digest FROM plugin_package_activations WHERE plugin_id=?",
                 (plugin_id,),
@@ -352,7 +400,9 @@ class DurablePluginRepository:
 
         self._transaction(activate)
 
-    def acquire_lease(self, resource, owner, *, seconds=15, token=None):
+    def acquire_lease(
+        self, resource: str, owner: str, *, seconds: float = 15, token: str | None = None
+    ) -> str | None:
         now = self.now()
         new_token = token or uuid4().hex
         with self._connect() as connection:
@@ -371,14 +421,14 @@ class DurablePluginRepository:
             )
         return new_token if result.rowcount == 1 else None
 
-    def release_lease(self, resource, token):
+    def release_lease(self, resource: str, token: str) -> None:
         with self._connect() as connection:
             connection.execute(
                 "DELETE FROM plugin_runtime_leases WHERE resource_key=? AND lease_token=?",
                 (resource, token),
             )
 
-    def issue_api_token(self, plugin_id, *, seconds=300):
+    def issue_api_token(self, plugin_id: str, *, seconds: float = 300) -> str:
         token = uuid4().hex + uuid4().hex
         now = self.now()
         with self._connect() as connection:
@@ -396,7 +446,7 @@ class DurablePluginRepository:
             )
         return token
 
-    def authenticate_api_token(self, token):
+    def authenticate_api_token(self, token: str) -> str | None:
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT t.plugin_id FROM plugin_api_tokens t JOIN plugin_installations i ON i.plugin_id=t.plugin_id WHERE t.token_hash=? AND t.expires_at>? AND i.enabled=1",
@@ -404,20 +454,20 @@ class DurablePluginRepository:
             ).fetchone()
         return str(row["plugin_id"]) if row else None
 
-    def revoke_api_tokens(self, plugin_id):
+    def revoke_api_tokens(self, plugin_id: str) -> None:
         with self._connect() as connection:
             connection.execute(
                 "DELETE FROM plugin_api_tokens WHERE plugin_id=?", (plugin_id,)
             )
 
-    def revoke_api_token(self, token):
+    def revoke_api_token(self, token: str) -> None:
         with self._connect() as connection:
             connection.execute(
                 "DELETE FROM plugin_api_tokens WHERE token_hash=?",
                 (hashlib.sha256(token.encode()).hexdigest(),),
             )
 
-    def prune_deliveries(self, *, days=30):
+    def prune_deliveries(self, *, days: float = 30) -> None:
         """Keep pending/retry work; expire only terminal delivery history."""
         cutoff = (self.now() - timedelta(days=days)).isoformat()
         with self._connect() as connection:

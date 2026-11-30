@@ -18,7 +18,7 @@ MAX_PLUGIN_HTTP_RESPONSE_BYTES = 2 * 1024 * 1024
 class HTTPResponse:
     status_code: int
     body: bytes = b""
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict[str, str])
 
 
 async def default_http_request(
@@ -44,7 +44,7 @@ async def default_http_request(
         ) as client,
         client.stream(method.upper(), url, content=payload, headers=headers) as response,
     ):
-        chunks = []
+        chunks: list[bytes] = []
         size = 0
         async for chunk in response.aiter_bytes():
             size += len(chunk)

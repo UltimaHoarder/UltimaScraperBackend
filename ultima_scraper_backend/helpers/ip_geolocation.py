@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict, cast
 
 import aiohttp
+from sqlalchemy.orm import Session
 from sqlmodel import select
 
 _logger = logging.getLogger(__name__)
@@ -160,7 +161,7 @@ class IPGeolocationService:
                 self._store_cache_entry(ip, api_data)
         return api_data
 
-    def get_all_cached_geolocations(self, *, db_session=None) -> list[GeolocationData]:
+    def get_all_cached_geolocations(self, *, db_session: Session | None = None) -> list[GeolocationData]:
         """Return all geolocation records from the database."""
         try:
             from ultima_scraper_db_archive.global_db import (

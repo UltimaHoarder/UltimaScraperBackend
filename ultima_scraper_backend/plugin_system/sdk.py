@@ -37,11 +37,11 @@ class AccessScopes(Contract):
     profile_fields: list[
         Literal["name", "username", "description", "site", "user_id"]
     ] = Field(default_factory=list)
-    task_types: list[str] = Field(default_factory=list)
-    outbound_domains: list[str] = Field(default_factory=list)
-    state_keys: list[str] = Field(default_factory=list, max_length=128)
-    http_services: list[str] = Field(default_factory=list)
-    proxy_sources: list[str] = Field(default_factory=list)
+    task_types: list[str] = Field(default_factory=list[str])
+    outbound_domains: list[str] = Field(default_factory=list[str])
+    state_keys: list[str] = Field(default_factory=list[str], max_length=128)
+    http_services: list[str] = Field(default_factory=list[str])
+    proxy_sources: list[str] = Field(default_factory=list[str])
     propose_profile_changes: bool = False
 
     @field_validator("outbound_domains")
@@ -68,7 +68,7 @@ class TaskHandler(Contract):
     kind: Literal["http", "process"] = "http"
     url: str | None = Field(default=None, max_length=2048)
     auth_scope: str | None = None
-    command: list[str] = Field(default_factory=list, max_length=32)
+    command: list[str] = Field(default_factory=list[str], max_length=32)
     timeout_seconds: int = Field(default=60, ge=1, le=3600)
     response_limit_bytes: int = Field(default=1_048_576, ge=1024, le=16_777_216)
 
@@ -150,9 +150,9 @@ class SetupCredential(Contract):
 
 
 class PluginSetup(Contract):
-    credentials: list[SetupCredential] = Field(default_factory=list)
+    credentials: list[SetupCredential] = Field(default_factory=list[SetupCredential])
     validation_service: str | None = None
-    validation_query: dict[str, Any] = Field(default_factory=dict)
+    validation_query: dict[str, Any] = Field(default_factory=dict[str, Any])
 
 
 class ScheduledTask(Contract):
@@ -167,10 +167,10 @@ class SDKContract(Contract):
         default_factory=lambda: {"type": "object", "additionalProperties": False}
     )
     access: AccessScopes = Field(default_factory=AccessScopes)
-    ui: list[UIContribution] = Field(default_factory=list)
+    ui: list[UIContribution] = Field(default_factory=list[UIContribution])
     setup: PluginSetup | None = None
-    http_services: list[HTTPService] = Field(default_factory=list)
-    schedules: list[ScheduledTask] = Field(default_factory=list)
+    http_services: list[HTTPService] = Field(default_factory=list[HTTPService])
+    schedules: list[ScheduledTask] = Field(default_factory=list[ScheduledTask])
 
     @field_validator("compatibility")
     @classmethod

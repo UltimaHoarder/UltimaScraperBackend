@@ -416,7 +416,7 @@ class EventDeliveryEngine:
 
         pending: list[Any] = []
         for record in reg.list_enabled():
-            manifest = record.manifest
+            manifest = record.loaded_manifest
             for sub in manifest.event_subscriptions:
                 if sub.event_family != event_family:
                     continue

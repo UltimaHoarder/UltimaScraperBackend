@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
+from sqlalchemy.orm import Session
 from ultima_scraper_api import ContentType
 
 from ..database.mps_manifest import mps_task_id
@@ -31,7 +32,7 @@ _CACHED_GEO_MAP_AT: float = 0.0
 _GEO_MAP_CACHE_TTL: float = 60.0
 
 
-def get_cached_proxy_geo_map(*, db_session=None) -> dict[str, str]:
+def get_cached_proxy_geo_map(*, db_session: Session | None = None) -> dict[str, str]:
     """Return an in-memory cached mapping of proxy_url -> uppercase country_code."""
     global _CACHED_GEO_MAP, _CACHED_GEO_MAP_AT
     now = time.monotonic()

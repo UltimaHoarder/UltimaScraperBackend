@@ -1,5 +1,5 @@
 """Shared creator and availability filters for favourite pages and counts."""
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import HTTPException, Query
 
@@ -19,7 +19,7 @@ def favourite_filters(
     min_post_count: Count = None, max_post_count: Count = None,
     min_image_count: Count = None, max_image_count: Count = None,
     min_video_count: Count = None, max_video_count: Count = None,
-) -> dict:
+) -> dict[str, Any]:
     values = locals().copy()
     for name, maximum in (("sex", 2), ("gender", 2), ("profile_type", 3), ("sexual_content", 6)):
         if values[name] and any(value < -1 or value > maximum for value in values[name]):

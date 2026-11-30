@@ -4,6 +4,7 @@ import hashlib
 import re
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 HISTORY_TABLES = {
     "execution_mutations": "run_id",
@@ -26,7 +27,7 @@ PARENT = "management.execution_mutations"
 RETIRED_TABLES = ("execution_outbox", "execution_mutations")
 
 
-def partition_name(run_id, table="execution_mutations"):
+def partition_name(run_id: str, table="execution_mutations"):
     if table not in HISTORY_TABLES:
         raise ValueError("Unknown history table")
     return table + "_job_" + hashlib.sha256(run_id.encode()).hexdigest()[:32]
@@ -36,7 +37,7 @@ def _literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
-def _owner_ddl(session):
+def _owner_ddl(session: Session):
     """Whether migration b7c41e9a2d58's SECURITY DEFINER partition functions exist.
 
     With them, a DML-only runtime role (transaction-pooled PgBouncer) can
@@ -54,7 +55,7 @@ def _owner_ddl(session):
     return available
 
 
-def _drop_partition(session, run_id, table):
+def _drop_partition(session: Session, run_id: str, table):
     """Drop a run's own leaf; the caller holds the DDL fence and checked ownership."""
     if _owner_ddl(session):
         return bool(session.scalar(
@@ -65,11 +66,11 @@ def _drop_partition(session, run_id, table):
     return True
 
 
-def ensure_history_partition(session, run_id, table):
+def ensure_history_partition(session: Session, run_id: str, table):
     return _ensure_partitions(session, run_id, (table,))[table]
 
 
-def _ensure_partitions(session, run_id, tables):
+def _ensure_partitions(session: Session, run_id: str, tables):
     """Provision leaves under one DDL fence after one catalog read.
 
     Returns, per table, whether the run owns a dedicated leaf.
@@ -149,7 +150,7 @@ def _ensure_partitions(session, run_id, tables):
     return owned
 
 
-def _owned_partition(session, run_id, table="execution_mutations"):
+def _owned_partition(session: Session, run_id: str, table="execution_mutations"):
     return (
         session.scalar(
             text("""SELECT pg_get_expr(c.relpartbound,c.oid)
@@ -164,7 +165,7 @@ def _owned_partition(session, run_id, table="execution_mutations"):
     )
 
 
-def drop_history_partition(session, run_id, table, *, allow_orphan=False):
+def drop_history_partition(session: Session, run_id: str, table, *, allow_orphan=False):
     if table not in HISTORY_TABLES:
         raise ValueError("Unknown history table")
     # Call with the run locked before DDL; preserve fencing until the leaf is gone.
@@ -208,11 +209,11 @@ def drop_history_partition(session, run_id, table, *, allow_orphan=False):
     return dropped
 
 
-def ensure_history_partitions(session, run_id):
+def ensure_history_partitions(session: Session, run_id: str):
     _ensure_partitions(session, run_id, tuple(HISTORY_TABLES))
 
 
-def restore_retired_history(session, run_id):
+def restore_retired_history(session: Session, run_id: str):
     """Recreate a finished run's retired leaves before it records events again.
 
     Call with the run row locked and before this transaction writes
@@ -221,15 +222,15 @@ def restore_retired_history(session, run_id):
     _ensure_partitions(session, run_id, RETIRED_TABLES)
 
 
-def ensure_mutation_partition(session, run_id):
+def ensure_mutation_partition(session: Session, run_id: str):
     return ensure_history_partition(session, run_id, "execution_mutations")
 
 
-def drop_mutation_partition(session, run_id):
+def drop_mutation_partition(session: Session, run_id: str):
     return drop_history_partition(session, run_id, "execution_mutations")
 
 
-def task_conflict_columns(session):
+def task_conflict_columns(session: Session):
     from ultima_scraper_db_archive.global_db import CentralTaskModel
 
     if "task_history_partitioned" not in session.info:
@@ -245,7 +246,7 @@ def task_conflict_columns(session):
     )
 
 
-def task_identity_model(session):
+def task_identity_model(session: Session):
     """Use the migrated global directory only with all identity guards active."""
     from ultima_scraper_db_archive.execution_models import JobTaskIdentityModel
     from ultima_scraper_db_archive.global_db import CentralTaskModel
@@ -289,12 +290,12 @@ def task_identity_model(session):
     )
 
 
-def purge_identity_batch(session, table, run_id, limit):
+def purge_identity_batch(session: Session, table, run_id: str, limit: int):
     count, remaining, _ = purge_identity_page(session, table, run_id, limit)
     return count, remaining
 
 
-def identity_cleanup_uses_sweep(session, table, run_id):
+def identity_cleanup_uses_sweep(session: Session, table, run_id: str):
     """Prefer sequential heap reads for large owners of a global directory.
 
     Token/task keys are random relative to heap order. On a small shared-buffer
@@ -315,7 +316,7 @@ def identity_cleanup_uses_sweep(session, table, run_id):
     return estimated >= IDENTITY_SWEEP_MIN_ROWS and estimated >= total * IDENTITY_SWEEP_MIN_SHARE
 
 
-def purge_identity_sweep_page(session, table, run_id, limit, *, after="(0,0)"):
+def purge_identity_sweep_page(session: Session, table, run_id: str, limit: int, *, after="(0,0)"):
     """Delete at most one bounded heap range of a fenced owner's identities.
 
     Checkpoint the returned physical cursor with the commit. Empty and foreign
@@ -358,7 +359,7 @@ def purge_identity_sweep_page(session, table, run_id, limit, *, after="(0,0)"):
     return count, bool(remaining), "(0,0)" if remaining else None
 
 
-def purge_identity_page(session, table, run_id, limit, *, after=None):
+def purge_identity_page(session: Session, table, run_id: str, limit: int, *, after=None):
     """Seek through an owner's directory, returning a commit-safe next cursor.
 
     Repeatedly starting at the owner's first key revisits every deleted index

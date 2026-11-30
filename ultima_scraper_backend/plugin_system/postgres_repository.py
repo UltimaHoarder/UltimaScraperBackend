@@ -51,7 +51,7 @@ def _statement(sql: str, parameters: tuple[Any, ...]) -> tuple[Any, dict[str, An
 
 
 class _Connection:
-    def __init__(self, factory: Callable, *, serializable: bool = False):
+    def __init__(self, factory: Callable[..., Any], *, serializable: bool = False):
         self.factory = factory
         self.context = factory()
         self.session = self.context.__enter__()
@@ -112,7 +112,7 @@ class PostgresPluginRepository(PluginRepository):
     storage_kind = "postgresql"
 
     def __init__(
-        self, session_factory: Callable, *, legacy_runtime_dir: Path | None = None
+        self, session_factory: Callable[..., Any], *, legacy_runtime_dir: Path | None = None
     ):
         self.session_factory = session_factory
         self.database_path = None
@@ -145,7 +145,7 @@ class PostgresPluginRepository(PluginRepository):
         with self.session_factory() as session:
             return session.scalar(text("SELECT clock_timestamp()")).astimezone(UTC)
 
-    def _transaction(self, callback: Callable):
+    def _transaction(self, callback: Callable[..., Any]):
         # Legacy quota/import operations need serializable read-modify-write
         # semantics. Queue claims use their own short row-lock transactions.
         for attempt in range(4):

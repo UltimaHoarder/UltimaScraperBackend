@@ -772,7 +772,7 @@ class PluginPlatform(PluginServices):
 
         pubsub = None
         try:
-            pubsub = cast(Any, redis.client).pubsub()
+            pubsub = redis.client.pubsub()
             await pubsub.subscribe(JOB_EVENTS_CHANNEL)
             async for raw_message in pubsub.listen():
                 message = self._normalize_pubsub_message(raw_message)
@@ -980,7 +980,7 @@ class PluginPlatform(PluginServices):
         record = self.registry.enable_plugin(plugin_id)
         record.last_error = None
         self.repository.set_plugin_enabled(plugin_id, True)
-        if record.manifest.manifest_schema_version == 2 and not self.repository.active_package(plugin_id):
+        if record.loaded_manifest.manifest_schema_version == 2 and not self.repository.active_package(plugin_id):
             self.repository.activate_package(plugin_id, self.package_digest(record))
         self._schedule_runtime_reconcile()
         return self._plugin_view(record)
@@ -1155,11 +1155,11 @@ class PluginPlatform(PluginServices):
         """Resolve and validate a static asset path inside a plugin directory."""
         self._sync_persisted_configuration()
         record = self.registry.get(plugin_id)
-        if record is None or record.manifest_path is None:
+        if record is None:
             raise KeyError(f"Plugin {plugin_id!r} not found")
         if not record.is_active or not self._has_capability(record, PluginCapability.WEBUI_EXTEND):
             raise PermissionError("Plugin WebUI access is disabled or revoked")
-        if record.manifest.manifest_schema_version == 2 and record.manifest.webui and record.manifest.webui.mode == "native" and not self._has_capability(record, PluginCapability.WEBUI_NATIVE):
+        if record.loaded_manifest.manifest_schema_version == 2 and record.loaded_manifest.webui and record.loaded_manifest.webui.mode == "native" and not self._has_capability(record, PluginCapability.WEBUI_NATIVE):
             raise PermissionError("Trusted native UI permission was revoked")
         digest = self.package_digest(record)
         if package is not None and package != digest:
@@ -1172,7 +1172,7 @@ class PluginPlatform(PluginServices):
             raise PermissionError("Access denied: path traversal detected") from exc
         if not target.is_file():
             raise FileNotFoundError(f"Asset {asset_path!r} not found")
-        declared = {record.manifest.webui.entry, *record.manifest.webui.styles} if record.manifest.webui else set()
+        declared = {record.loaded_manifest.webui.entry, *record.loaded_manifest.webui.styles} if record.loaded_manifest.webui else set()
         # Only declared browser assets are public; backend code and package
         # manifests can contain configuration and are never served here.
         if asset_path not in declared:
@@ -1419,7 +1419,7 @@ class PluginPlatform(PluginServices):
         and the payload matches the declared schema.
         """
         record = self._require_enabled(plugin_id)
-        manifest = record.manifest
+        manifest = record.loaded_manifest
         if not self._has_capability(record, PluginCapability.JOBS_SUBMIT):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have {PluginCapability.JOBS_SUBMIT.value}"
@@ -1477,7 +1477,7 @@ class PluginPlatform(PluginServices):
         ``execute_remote_submission()`` with the returned descriptor.
         """
         record = self._require_enabled(plugin_id)
-        manifest = record.manifest
+        manifest = record.loaded_manifest
         if not self._has_capability(record, PluginCapability.REMOTE_JOBS_SUBMIT):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
@@ -1559,7 +1559,8 @@ class PluginPlatform(PluginServices):
             raise ValueError(
                 f"Plugin {plugin_id!r} has no operations.submission configuration"
             )
-        manifest = cast(PluginManifest, manifest_record.manifest)
+        assert manifest_record is not None  # rd comes from a loaded record
+        manifest = manifest_record.loaded_manifest
         operation = rd.operations.submission
 
         payload_hash = hashlib.sha256(
@@ -1715,7 +1716,7 @@ class PluginPlatform(PluginServices):
         The executor plugin must have ``remote.jobs.execute`` capability.
         """
         record = self._require_enabled(plugin_id)
-        manifest = record.manifest
+        manifest = record.loaded_manifest
         if not self._has_capability(record, PluginCapability.REMOTE_JOBS_EXECUTE):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
@@ -1836,7 +1837,7 @@ class PluginPlatform(PluginServices):
         """
         self._refresh_runtime_state()
         record = self._require_enabled(plugin_id)
-        manifest = record.manifest
+        manifest = record.loaded_manifest
         if not self._has_capability(record, PluginCapability.REMOTE_JOBS_SUBMIT):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
@@ -1949,7 +1950,7 @@ class PluginPlatform(PluginServices):
         """
         self._refresh_runtime_state()
         record = self._require_enabled(plugin_id)
-        manifest = record.manifest
+        manifest = record.loaded_manifest
         if not self._has_capability(record, PluginCapability.REMOTE_CALLBACKS_RECEIVE):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
@@ -2325,7 +2326,7 @@ class PluginPlatform(PluginServices):
             supervised_plugins = [
                 record.plugin_id
                 for record in self.registry.list_enabled()
-                if record.manifest.remote_delegation is not None
+                if record.loaded_manifest.remote_delegation is not None
             ]
         else:
             supervised_plugins = []
@@ -2703,7 +2704,7 @@ class PluginPlatform(PluginServices):
                     continue
                 headers[str(header_name)] = self._stringify_mapping_value(header_value)
         url = self._resolve_remote_endpoint(
-            self.configured_url(self.registry.get(plugin_id).manifest, rd.external_system_url, rd.external_system_url_setting).rstrip("/") if rd.external_system_url else "",
+            self.configured_url((self.registry.get(plugin_id) or self._require_known(plugin_id)).loaded_manifest, rd.external_system_url, rd.external_system_url_setting).rstrip("/") if rd.external_system_url else "",
             operation.endpoint,
             path_params,
         )
@@ -3222,7 +3223,7 @@ class PluginPlatform(PluginServices):
         response_mapping: Any | None = None,
     ) -> dict[str, Any]:
         record = self._require_enabled(plugin_id)
-        manifest = record.manifest
+        manifest = record.loaded_manifest
         rd = manifest.remote_delegation
         if rd is None or rd.executor_mapping is None:
             raise ValueError(
@@ -3403,7 +3404,7 @@ class PluginPlatform(PluginServices):
         headers: dict[str, str],
     ) -> None:
         record = self._require_enabled(plugin_id)
-        manifest = record.manifest
+        manifest = record.loaded_manifest
         handler = next(
             (cb for cb in manifest.callbacks if cb.handler_id == handler_id), None
         )

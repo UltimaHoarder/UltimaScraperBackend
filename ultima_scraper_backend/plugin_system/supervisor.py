@@ -74,7 +74,7 @@ async def serve(stop: asyncio.Event):
         if runner is not None:
             runner.cancel()
             await asyncio.gather(runner, return_exceptions=True)
-        cleanup = []
+        cleanup: list[BaseException | None] = []
         if coordinator is not None:
             cleanup.extend(
                 await asyncio.gather(coordinator.stop(), return_exceptions=True)

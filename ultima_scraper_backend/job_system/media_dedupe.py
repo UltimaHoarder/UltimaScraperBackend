@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +98,7 @@ class GroupFile:
 @dataclass
 class GroupResult:
     media_id: int
-    files: list[GroupFile] = field(default_factory=list)
+    files: list[GroupFile] = field(default_factory=list[GroupFile])
 
     def bytes_in(self, *states: FileState) -> int:
         return sum(item.size for item in self.files if item.state in states)
@@ -314,17 +314,17 @@ class DedupeReport:
 
     groups_checked: int = 0
     groups_with_duplicates: int = 0
-    files: dict[str, int] = field(default_factory=dict)
-    bytes: dict[str, int] = field(default_factory=dict)
+    files: dict[str, int] = field(default_factory=dict[str, int])
+    bytes: dict[str, int] = field(default_factory=dict[str, int])
     bytes_hashed: int = 0
     linked: int = 0
     freed_bytes: int = 0
-    failed: list[dict[str, str]] = field(default_factory=list)
+    failed: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     failed_count: int = 0
     # Per mount point: copies seen there and the space hardlinking frees there.
-    mounts: dict[str, dict[str, int]] = field(default_factory=dict)
+    mounts: dict[str, dict[str, int]] = field(default_factory=dict[str, dict[str, int]])
     mount_points: tuple[str, ...] = field(default=(), repr=False)
-    _top: list[tuple[int, int, dict]] = field(default_factory=list, repr=False)
+    _top: list[tuple[int, int, dict[str, Any]]] = field(default_factory=list[tuple[int, int, dict[str, Any]]], repr=False)
 
     def add(self, group: GroupResult, top_limit: int = TOP_GROUPS) -> None:
         self.groups_checked += 1
@@ -353,7 +353,7 @@ class DedupeReport:
         if len(self.failed) < FAILURE_LIMIT:
             self.failed.append({"path": path, "reason": reason})
 
-    def as_dict(self) -> dict:
+    def as_dict(self) -> dict[str, Any]:
         return {
             "groups_checked": self.groups_checked,
             "groups_with_duplicates": self.groups_with_duplicates,
@@ -369,7 +369,7 @@ class DedupeReport:
         }
 
 
-def _group_dict(group: GroupResult) -> dict:
+def _group_dict(group: GroupResult) -> dict[str, Any]:
     return {
         "media_id": group.media_id,
         "reclaimable_bytes": group.bytes_in("linkable", "linked"),

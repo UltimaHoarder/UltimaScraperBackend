@@ -43,7 +43,7 @@ class WebhookInfo(BaseModel):
 
     active: bool
     url: str | None = None
-    hide_info: list[str] = Field(default_factory=list)
+    hide_info: list[str] = Field(default_factory=list[str])
 
 
 class WebhooksInfo(BaseModel):

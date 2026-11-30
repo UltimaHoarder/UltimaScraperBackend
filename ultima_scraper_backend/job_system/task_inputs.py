@@ -30,7 +30,7 @@ class StagedTaskInputs:
     max_bytes: int
     count: int = 0
     max_record_bytes: int = 0
-    sites: list[str] = field(default_factory=list)
+    sites: list[str] = field(default_factory=list[str])
 
     def tasks_by_site(self) -> Iterator[Task]:
         """Replay supported sites in first-appearance order without a task index in RAM."""

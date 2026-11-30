@@ -7,15 +7,32 @@ import hashlib
 import json
 import shutil
 import tempfile
+from collections.abc import Collection
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from .manifest import PluginManifest
+    from .platform_core import PlatformCore
+    from .services import PluginServices
 
 
-def package_content(root, manifest, *, immutable=False, include_paths=None):
+# (path inside the package, bytes, executable bit)
+PackageFile = tuple[Path, bytes, bool]
+
+
+def package_content(
+    root: Path,
+    manifest: dict[str, Any],
+    *,
+    immutable: bool = False,
+    include_paths: Collection[str] | None = None,
+) -> tuple[list[PackageFile], str]:
     """Read a bounded package and fingerprint exactly the bytes being published."""
     if root.is_symlink():
         raise ValueError("Plugin packages cannot contain symbolic links")
-    files = []
+    files: list[PackageFile] = []
     total = 0
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
@@ -55,7 +72,34 @@ def package_content(root, manifest, *, immutable=False, include_paths=None):
     return files, digest
 
 
-def snapshot_package(platform, record, *, manifest=None, include_paths=None):
+class PackageSource(Protocol):
+    """What a package snapshot reads: an installed PluginRecord, or a
+    StagedPackage for a source being prepared for installation."""
+
+    @property
+    def plugin_id(self) -> str: ...
+
+    @property
+    def manifest(self) -> PluginManifest: ...
+
+    @property
+    def manifest_path(self) -> Path: ...
+
+
+@dataclass(frozen=True)
+class StagedPackage:
+    plugin_id: str
+    manifest: PluginManifest
+    manifest_path: Path
+
+
+def snapshot_package(
+    platform: PlatformCore,
+    record: PackageSource,
+    *,
+    manifest: dict[str, Any] | None = None,
+    include_paths: Collection[str] | None = None,
+) -> str:
     manifest = manifest or record.manifest.model_dump(mode="json")
     root = record.manifest_path.parent
     files, digest = package_content(root, manifest, include_paths=include_paths)
@@ -85,7 +129,7 @@ def snapshot_package(platform, record, *, manifest=None, include_paths=None):
     return digest
 
 
-def package_directory(platform, plugin_id, digest):
+def package_directory(platform: PlatformCore, plugin_id: str, digest: str) -> Path:
     if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
         raise ValueError("Invalid plugin package digest")
     if not plugin_id or Path(plugin_id).name != plugin_id:
@@ -93,7 +137,9 @@ def package_directory(platform, plugin_id, digest):
     return platform._plugins_dir / ".runtime" / "packages" / plugin_id / digest
 
 
-def stage_upgrade(platform, plugin_id, manifest_data):
+def stage_upgrade(
+    platform: PluginServices, plugin_id: str, manifest_data: dict[str, Any]
+) -> dict[str, Any]:
     from .manifest import load_manifest_from_dict
 
     candidate = load_manifest_from_dict(manifest_data)

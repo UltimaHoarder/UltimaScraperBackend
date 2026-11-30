@@ -7,7 +7,11 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_json_array,
+    is_json_object,
+    json_object,
+)
 
 if TYPE_CHECKING:
     from .repository import PluginRepository
@@ -36,13 +40,13 @@ class PluginCapabilityGrantStore:
             payload = json.loads(self._storage_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
-        raw_grants = payload.get("grants", {}) if is_json_object(payload) else {}
-        if not isinstance(raw_grants, dict):
+        raw_grants = json_object(payload).get("grants", {})
+        if not is_json_object(raw_grants):
             return
         self._grants = {
             str(plugin_id): {str(value) for value in values}
             for plugin_id, values in raw_grants.items()
-            if isinstance(values, list)
+            if is_json_array(values)
         }
 
     def _save(self) -> None:

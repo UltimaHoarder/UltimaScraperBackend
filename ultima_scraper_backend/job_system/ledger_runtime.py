@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy.exc import OperationalError
 
@@ -16,6 +17,11 @@ from ..cluster import get_cluster_id
 from ..database.threads import run_database_call
 from ..offload.client import find_owners
 from .host_capacity import DOWNLOAD_CAPABILITY, DownloadAdmission
+
+if TYPE_CHECKING:
+    from ultima_scraper_backend.job_system.ledger import Claim, ExecutionLedger
+    from ultima_scraper_backend.models.backend import BackendInstance
+
 
 # How long a check for a backend to keep downloads holds.
 OWNER_PROBE_SECONDS = 30.0
@@ -112,7 +118,7 @@ async def wait_for_worker_capacity(active_tasks, stage_changed):
         await asyncio.gather(wake, return_exceptions=True)
 
 
-async def start_service(backend):
+async def start_service(backend: BackendInstance):
     """Start the control process's SQL planner, recovery and event relay."""
     global _service_task
     if _service_task is None or _service_task.done():
@@ -243,7 +249,7 @@ class LedgerTaskStorage:
         self.metrics = metrics
         self.batcher = batcher
 
-    async def persist_task(self, *, job_id, task, **kwargs):
+    async def persist_task(self, *, job_id: str, task, **kwargs):
         if job_id != self.claim.run_id:
             raise ValueError("Task progress belongs to another run")
         # Nested subtasks live inside the parent's bounded task payload.
@@ -296,12 +302,12 @@ class LedgerTaskStorage:
             self._persisting |= persisting
             self._last_checkpoint = time.monotonic()
 
-    async def get_task_output(self, job_id, task_id):
+    async def get_task_output(self, job_id: str, task_id):
         return await run_database_call(self.ledger.output, job_id, task_id)
 
 
 class FencedWriter:
-    def __init__(self, writer, ledger, claim, storage):
+    def __init__(self, writer, ledger: ExecutionLedger, claim: Claim, storage):
         self.writer, self.ledger, self.claim, self.storage = (
             writer,
             ledger,
@@ -896,7 +902,7 @@ JOB_PROGRESS_INTERVAL_SECONDS = 30.0
 QUEUE_INDEX_MAINTENANCE_SECONDS = 60.0
 
 
-async def maintain_queue_indexes(ledger, coordination, *, interval=None, passes=None):
+async def maintain_queue_indexes(ledger: ExecutionLedger, coordination, *, interval=None, passes=None):
     """Leader loop: rebuild bloated queue indexes online, one per pass.
 
     ``passes`` bounds the loop for tests; the service runs it forever.
@@ -948,7 +954,7 @@ def _queue_diagnostics(diagnostic_queue, observations):
     diagnostic_queue.put_nowait(observations)
 
 
-async def archive_loop(ledger, coordination, wake, diagnostic_queue):
+async def archive_loop(ledger: ExecutionLedger, coordination, wake, diagnostic_queue):
     """One archive pass after another while this process holds its lease."""
     from .idle import IdleDelay
 
@@ -976,7 +982,7 @@ async def archive_loop(ledger, coordination, wake, diagnostic_queue):
             await retry.failed(error)
 
 
-async def service(backend):
+async def service(backend: BackendInstance):
     """Keep SQL refill independent of event transport and diagnostic publication."""
     from anyio import from_thread
 

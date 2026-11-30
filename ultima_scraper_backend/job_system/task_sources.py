@@ -19,7 +19,7 @@ class SourcePage:
 
 
 async def ready_tasks(
-    store, plan, *, offset, limit, byte_limit,
+    store, plan, *, offset, limit: int, byte_limit,
     exclude_task_ids: Sequence[str] = (),
     active_candidate_ordinals: Sequence[int] = (),
     candidate_cursor: int | None = None,

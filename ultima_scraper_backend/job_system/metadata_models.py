@@ -205,7 +205,7 @@ class MediaMetadata:
     content_metadata: ContentMetadata | None = field(default=None, repr=False)
 
     # Raw API data for debugging
-    __raw__: dict[str, Any] = field(default_factory=dict, repr=False)
+    __raw__: dict[str, Any] = field(default_factory=dict[str, Any], repr=False)
 
     @classmethod
     def from_api_media(

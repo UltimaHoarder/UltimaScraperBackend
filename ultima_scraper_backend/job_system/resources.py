@@ -1,5 +1,7 @@
 from typing import Any
 
+from sqlalchemy.orm import Session
+
 """Resolve shared execution windows and producer-specific input settings.
 
 Stored MPS keys and ordinary settings remain compatible. New submissions name
@@ -15,7 +17,7 @@ from ..database.write_queue import DatabaseWriteClient, _positive_int_env
 from . import mps_state
 
 
-def _persisted_job_execution_setting(name: str, *, db_session=None) -> int | None:
+def _persisted_job_execution_setting(name: str, *, db_session: Session | None = None) -> int | None:
     """Read a live persisted setting, falling back safely to environment config."""
     if db_session is not None:
         from ..config_settings_sync import load_job_execution_settings
@@ -65,7 +67,7 @@ class WindowPolicy:
     input_snapshot: bool
 
 
-def window_policy(metadata, storage, *, db_session=None) -> WindowPolicy:
+def window_policy(metadata, storage, *, db_session: Session | None = None) -> WindowPolicy:
     scope = metadata.get("job_resource_scope") or (
         "ordinary" if metadata.get("durable_job_kind") == "ordinary" else "mps"
     )

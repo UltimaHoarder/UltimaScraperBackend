@@ -65,7 +65,7 @@ class WebhookRule(BaseModel):
     hooks: list[HookName] = Field(min_length=1, max_length=11)
     destination_ids: list[str] = Field(min_length=1, max_length=50)
     active: bool = True
-    hide_info: list[str] = Field(default_factory=list, max_length=50)
+    hide_info: list[str] = Field(default_factory=list[str], max_length=50)
 
     @model_validator(mode="after")
     def unique_selections(self) -> WebhookRule:
@@ -76,8 +76,8 @@ class WebhookRule(BaseModel):
 
 class SiteWebhookRouting(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    destinations: list[WebhookDestination] = Field(default_factory=list, max_length=50)
-    rules: list[WebhookRule] = Field(default_factory=list, max_length=50)
+    destinations: list[WebhookDestination] = Field(default_factory=list[WebhookDestination], max_length=50)
+    rules: list[WebhookRule] = Field(default_factory=list[WebhookRule], max_length=50)
 
     @model_validator(mode="after")
     def validate_references(self) -> SiteWebhookRouting:

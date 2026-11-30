@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any, Self
 from urllib.parse import quote
 
 import httpx
@@ -19,24 +20,24 @@ class PluginClient:
         )
 
     @classmethod
-    def from_task(cls, task: dict):
+    def from_task(cls, task: dict[str, Any]) -> Self:
         return cls(**task["broker"])
 
-    def close(self):
+    def close(self) -> None:
         self._client.close()
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *args):
+    def __exit__(self, *args: object) -> None:
         self.close()
 
-    def _request(self, method, path, **kwargs):
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         with self._client.stream(
             method, "plugins/runtime/" + path, **kwargs
         ) as response:
             response.raise_for_status()
-            chunks = []
+            chunks: list[bytes] = []
             size = 0
             for chunk in response.iter_bytes():
                 size += len(chunk)
@@ -48,24 +49,24 @@ class PluginClient:
     def profile(self, site: str, user_id: int):
         return self._request("GET", f"profiles/{quote(site, safe='')}/{int(user_id)}")
 
-    def http_get(self, service_id: str, query: dict):
+    def http_get(self, service_id: str, query: dict[str, Any]):
         return self._request("POST", "http/" + quote(service_id, safe=""), json={"query": query})
 
-    def sync_proxies(self, source: str, proxies: list[dict], *, idempotency_key: str, default_group: str = "Webshare"):
+    def sync_proxies(self, source: str, proxies: list[dict[str, Any]], *, idempotency_key: str, default_group: str = "Webshare"):
         return self._request("POST", "proxies/sync", json={"source": source, "proxies": proxies, "idempotency_key": idempotency_key, "default_group": default_group})
 
     def get_state(self, key: str):
         return self._request("GET", "state/" + quote(key, safe=""))["value"]
 
-    def set_state(self, key: str, value):
+    def set_state(self, key: str, value: Any) -> Any:
         return self._request("PUT", "state", json={"key": key, "value": value})
 
-    def invoke(self, task_type: str, payload: dict):
+    def invoke(self, task_type: str, payload: dict[str, Any]):
         return self._request(
             "POST", "invoke", json={"task_type": task_type, "payload": payload}
         )
 
-    def submit(self, task_type: str, payload: dict, *, idempotency_key: str):
+    def submit(self, task_type: str, payload: dict[str, Any], *, idempotency_key: str):
         return self._request(
             "POST",
             "jobs",

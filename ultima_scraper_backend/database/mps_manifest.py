@@ -23,6 +23,7 @@ from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
 from ultima_scraper_db_archive.global_db import (
     CentralJobModel,
@@ -1216,7 +1217,7 @@ class MPSManifestStore:
             return self._committed_task_ids(session, plan, task_ids, candidate_ordinals)
 
     @staticmethod
-    def _committed_task_ids(session, plan, task_ids, candidate_ordinals):
+    def _committed_task_ids(session: Session, plan, task_ids, candidate_ordinals):
         selection = json.loads(plan.selection_json)
         checkpoint = selection.get("candidate_checkpoint", {
             "next": min(plan.cursor, selection.get("candidate_total", plan.total)),
@@ -1247,7 +1248,7 @@ class MPSManifestStore:
                 raise ValueError("Durable checkpoint is missing terminal task evidence")
         return committed
 
-    def _rolling_archive_evidence(self, session, plan, rows, candidate_ordinals):
+    def _rolling_archive_evidence(self, session: Session, plan, rows, candidate_ordinals):
         """Validate arbitrary completed tasks and retain only unfinished positions."""
         rows, identities, source_manifest, positions = self._rolling_archive_checks(
             session, plan, rows, candidate_ordinals
@@ -1255,7 +1256,7 @@ class MPSManifestStore:
         self._merge_candidate_checkpoint(plan, positions)
         return rows, identities, source_manifest
 
-    def _rolling_archive_checks(self, session, plan, rows, candidate_ordinals):
+    def _rolling_archive_checks(self, session: Session, plan, rows, candidate_ordinals):
         """Read-only part of ``_rolling_archive_evidence``; ``plan`` is not changed.
 
         Returns the not-yet-archived rows, their proven identities, the source
@@ -1572,7 +1573,7 @@ class MPSManifestStore:
             if user_id is not None:
                 row["user_id"] = user_id
 
-    def _insert_archive_history(self, session, job_id, rows, trusted_ids, *, prefetch, lap):
+    def _insert_archive_history(self, session: Session, job_id: str, rows, trusted_ids, *, prefetch, lap):
         """Insert history rows; only ``trusted_ids`` may skip the task directory."""
         if prefetch and len(rows) >= 1024:
             from .archive_prefetch import prefetch_archive_keys
@@ -1642,7 +1643,7 @@ class MPSManifestStore:
         lap("history_insert")
 
     def _advance_archive_progress(
-        self, session, plan, job_id, rows, source_manifest, end, runtime, lap
+        self, session: Session, plan, job_id: str, rows, source_manifest, end, runtime, lap
     ):
         """Record archived ``rows`` on the locked ``plan``: definition statuses,
         spawned children, counters, cursor ``end`` and completion."""

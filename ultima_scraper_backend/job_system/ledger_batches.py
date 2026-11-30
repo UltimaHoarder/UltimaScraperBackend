@@ -1,6 +1,7 @@
 """Bounded lifecycle transactions; one stale attempt cannot poison its peers."""
 
 from sqlalchemy import select, text, tuple_
+from sqlalchemy.orm import Session
 
 from . import run_turnstile
 from .ledger import Attempt, StaleAttempt, _attempt_timings, _dump, _task_event
@@ -217,7 +218,7 @@ def checkpoint_batch(ledger, requests):
     ]
 
 
-def _replayed(session, requests):
+def _replayed(session: Session, requests):
     keys = [(r["run_id"], r["task_id"], r["number"]) for r in requests]
     if not keys:
         return set()

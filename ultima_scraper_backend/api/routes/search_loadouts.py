@@ -38,7 +38,7 @@ class SearchLoadoutItem(BaseModel):
     identifier: str = ""
     description: str = ""
     site: str = ""
-    filters: dict[str, Any] = Field(default_factory=dict)
+    filters: dict[str, Any] = Field(default_factory=dict[str, Any])
     is_default: bool = False
     updated_at: str | None = None
 
@@ -47,7 +47,7 @@ class SearchLoadoutsResponse(BaseModel):
     success: bool = True
     type: LoadoutType
     default_name: str | None = None
-    loadouts: list[SearchLoadoutItem] = Field(default_factory=list)
+    loadouts: list[SearchLoadoutItem] = Field(default_factory=list[SearchLoadoutItem])
     error: str | None = None
 
 
@@ -63,7 +63,7 @@ class SearchLoadoutUpsertRequest(BaseModel):
     identifier: str = ""
     description: str = ""
     site: str = ""
-    filters: dict[str, Any] = Field(default_factory=dict)
+    filters: dict[str, Any] = Field(default_factory=dict[str, Any])
     set_as_default: bool = False
 
 

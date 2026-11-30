@@ -7,10 +7,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, Literal, overload
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -21,16 +22,29 @@ from packaging.version import Version
 from ultima_scraper_backend.helpers.json_values import is_json_object
 
 from .manifest import load_manifest_from_dict
-from .packages import package_content, package_directory, snapshot_package
+from .packages import (
+    StagedPackage,
+    package_content,
+    package_directory,
+    snapshot_package,
+)
+from .platform_core import PlatformCore
 from .runtime_owner import PluginRuntimeOwnership
 from .sdk import SDK_VERSION
+
+if TYPE_CHECKING:
+    from .manifest import PluginManifest
 
 
 class InstallationConflict(ValueError):
     pass
 
 
-def _git(directory, *arguments, binary=False):
+@overload
+def _git(directory: Path, *arguments: str, binary: Literal[False] = False) -> str: ...
+@overload
+def _git(directory: Path, *arguments: str, binary: Literal[True]) -> bytes: ...
+def _git(directory: Path, *arguments: str, binary: bool = False) -> str | bytes:
     environment = os.environ.copy()
     # Do not inherit arbitrary command/config overrides or run repository hooks.
     for key in tuple(environment):
@@ -98,7 +112,8 @@ def _git(directory, *arguments, binary=False):
             timeout=120,
             check=True,
         )
-        return result.stdout if binary else result.stdout.strip()
+        output: str | bytes = result.stdout
+        return output if isinstance(output, bytes) else output.strip()
     except (OSError, subprocess.SubprocessError) as error:
         # Git diagnostics may contain credentials from server credential helpers.
         raise ValueError(
@@ -106,7 +121,7 @@ def _git(directory, *arguments, binary=False):
         ) from error
 
 
-def _validate_git_url(url):
+def _validate_git_url(url: str) -> None:
     if any(ord(character) <= 32 for character in url):
         raise ValueError("Git URL cannot contain whitespace or control characters")
     parsed = urlsplit(url)
@@ -139,8 +154,8 @@ def _validate_git_url(url):
     raise ValueError("Use an HTTPS or SSH Git URL without embedded credentials.")
 
 
-class PluginInstallations:
-    def sources_directory(self):
+class PluginInstallations(PlatformCore):
+    def sources_directory(self) -> Path:
         configured = os.environ.get("USR_PLUGIN_SOURCES_DIR")
         return (
             Path(configured).expanduser().resolve()
@@ -148,7 +163,7 @@ class PluginInstallations:
             else self._plugins_dir.resolve().parent.parent / "USRPlugins"
         )
 
-    def is_uninstalled(self, plugin_id):
+    def is_uninstalled(self, plugin_id: str) -> bool:
         return bool(
             self.repository.get_host_document(plugin_id, "installation").get(
                 "uninstalled"
@@ -156,7 +171,7 @@ class PluginInstallations:
         )
 
     @contextmanager
-    def installation_lock(self, plugin_id):
+    def installation_lock(self, plugin_id: str) -> Generator[Callable[[], None]]:
         if not re.fullmatch(r"[a-z][a-z0-9_-]{1,62}[a-z0-9]", plugin_id):
             raise ValueError("Invalid plugin identity")
         resource = "plugin-install:" + plugin_id
@@ -166,7 +181,7 @@ class PluginInstallations:
         ownership = PluginRuntimeOwnership(directory / plugin_id)
         if not ownership.try_acquire():
             raise InstallationConflict("Another installation operation is in progress.")
-        token = None
+        token: str | None = None
         try:
             token = self.repository.acquire_lease(resource, owner, seconds=300)
             if not token:
@@ -174,7 +189,7 @@ class PluginInstallations:
                     "Another installation operation is in progress."
                 )
 
-            def fence():
+            def fence() -> None:
                 if not self.repository.acquire_lease(
                     resource, owner, seconds=300, token=token
                 ):
@@ -188,7 +203,7 @@ class PluginInstallations:
                 self.repository.release_lease(resource, token)
             ownership.release()
 
-    def _assert_installable(self, plugin_id):
+    def _assert_installable(self, plugin_id: str) -> None:
         self._sync_catalog_from_repository()
         if not self.is_uninstalled(plugin_id) and (
             self.registry.get(plugin_id) is not None
@@ -199,7 +214,7 @@ class PluginInstallations:
                 f"Plugin {plugin_id!r} is already installed. Select its existing installation."
             )
 
-    def _source_manifest(self, directory):
+    def _source_manifest(self, directory: Path) -> tuple[PluginManifest, Path, str]:
         if directory.is_symlink():
             raise ValueError("Plugin sources cannot be symbolic links")
         declaration = directory / "manifest.yaml"
@@ -220,8 +235,13 @@ class PluginInstallations:
         return load_manifest_from_dict(data), declaration, raw.decode("utf-8")
 
     def _validate_install_package(
-        self, root, manifest, *, immutable=False, include_paths=None
-    ):
+        self,
+        root: Path,
+        manifest: PluginManifest,
+        *,
+        immutable: bool = False,
+        include_paths: Collection[str] | None = None,
+    ) -> None:
         if Version(self._usr_version) not in SpecifierSet(manifest.usr_compatibility):
             raise ValueError("Plugin is incompatible with this USR version")
         if manifest.sdk and Version(SDK_VERSION) not in SpecifierSet(
@@ -235,7 +255,7 @@ class PluginInstallations:
             include_paths=include_paths,
         )
         available = {str(path) for path, _, _ in files}
-        references = []
+        references: list[str] = []
         if manifest.webui:
             references.extend([manifest.webui.entry, *manifest.webui.styles])
         for task in manifest.task_types:
@@ -253,11 +273,11 @@ class PluginInstallations:
                     f"Referenced plugin asset is missing or unsafe: {reference}"
                 )
 
-    def list_plugin_sources(self):
+    def list_plugin_sources(self) -> list[dict[str, Any]]:
         root = self.sources_directory()
         if not root.is_dir():
             return []
-        result = []
+        result: list[dict[str, Any]] = []
         installed = {item["plugin_id"] for item in self.list_plugins()}
         for directory in sorted(root.iterdir()):
             if directory.name.startswith(".") or not directory.is_dir():
@@ -289,10 +309,10 @@ class PluginInstallations:
                 continue
         return result
 
-    def prepare_plugin_install(self, source):
+    def prepare_plugin_install(self, source: dict[str, Any]) -> dict[str, Any]:
         root = self.sources_directory()
         root.mkdir(parents=True, exist_ok=True)
-        checkout = None
+        checkout: Path | None = None
         try:
             if source["kind"] == "local":
                 name = source.get("source_id", "")
@@ -385,7 +405,7 @@ class PluginInstallations:
                 fence()
                 digest = snapshot_package(
                     self,
-                    SimpleNamespace(
+                    StagedPackage(
                         plugin_id=manifest.plugin_id,
                         manifest=manifest,
                         manifest_path=declaration,
@@ -398,7 +418,7 @@ class PluginInstallations:
                     immutable=True,
                 )
                 token = uuid4().hex
-                receipt = {
+                receipt: dict[str, Any] = {
                     "manifest_yaml": manifest_yaml,
                     "manifest_name": declaration.name,
                     "preview_token": token,
@@ -439,7 +459,7 @@ class PluginInstallations:
             if checkout is not None:
                 shutil.rmtree(checkout)
 
-    def cancel_plugin_install(self, plugin_id, token):
+    def cancel_plugin_install(self, plugin_id: str, token: str) -> None:
         with self.installation_lock(plugin_id):
             receipt = self.repository.get_host_document(
                 plugin_id, "install-preview:" + token
@@ -454,7 +474,7 @@ class PluginInstallations:
                 plugin_id, "install-preview:" + token, lambda _: {}
             )
 
-    def confirm_plugin_install(self, plugin_id, token):
+    def confirm_plugin_install(self, plugin_id: str, token: str) -> dict[str, Any]:
         with self.installation_lock(plugin_id) as fence:
             receipt = self.repository.get_host_document(
                 plugin_id, "install-preview:" + token
@@ -470,6 +490,8 @@ class PluginInstallations:
             self._assert_installable(plugin_id)
             root = package_directory(self, plugin_id, receipt["package_digest"])
             manifest = self.repository.get_package(plugin_id, receipt["package_digest"])
+            if manifest is None:
+                raise ValueError("Prepared package is missing. Prepare it again.")
             files, actual = package_content(root, manifest, immutable=True)
             if actual != receipt["package_digest"]:
                 raise ValueError("Prepared package changed. Prepare it again.")
@@ -533,6 +555,8 @@ class PluginInstallations:
                 )
                 self.registry.reload_plugin(plugin_id)
                 record = self.registry.get(plugin_id)
+                if record is None:
+                    raise ValueError("Installed plugin did not load")
                 self._init_secrets_for_plugin(record)
                 self.state.set_quota(
                     plugin_id, candidate.operational_policy.state_quota_bytes
@@ -566,7 +590,9 @@ class PluginInstallations:
                 if temporary.exists():
                     shutil.rmtree(temporary)
 
-    def uninstall_plugin(self, plugin_id, *, delete_data=False, confirmation=""):
+    def uninstall_plugin(
+        self, plugin_id: str, *, delete_data: bool = False, confirmation: str = ""
+    ) -> dict[str, Any]:
         with self.installation_lock(plugin_id) as fence:
             if delete_data and confirmation != plugin_id:
                 raise ValueError("Type the exact plugin ID to delete retained data")

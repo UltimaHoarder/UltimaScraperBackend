@@ -2,8 +2,10 @@
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from .receipt_retention import RECEIPT_BATCH_SIZE, ReceiptQueueSnapshot
 from .write_receipts import _lock
@@ -20,7 +22,7 @@ class JobReceiptPage:
     finished: bool
     # Physical sweeps only: the next checkpointed sweep state, and whether the
     # page moved it (an empty heap window still advances the sweep).
-    sweep: dict | None = None
+    sweep: dict[str, Any] | None = None
     advanced: bool = False
 
 
@@ -48,7 +50,7 @@ _SET_PLANNER = text("""SELECT
     set_config('enable_bitmapscan',:bitmapscan,true)""")
 
 
-def _receipts_remaining(session, eligible, params):
+def _receipts_remaining(session: Session, eligible, params):
     # A completion check starts at the owner's first key, which can mean
     # millions of dead index entries pointing to randomly ordered heap pages.
     # EXISTS underestimates this startup cost after a large purge. A bitmap
@@ -67,7 +69,7 @@ def _receipts_remaining(session, eligible, params):
     return remaining
 
 
-def _eligibility(session, run_id, limit, queue):
+def _eligibility(session: Session, run_id: str, limit: int, queue):
     """Check every precondition and return the shared eligibility predicate."""
     if not 1 <= limit <= RECEIPT_BATCH_SIZE:
         raise ValueError("Receipt deletion batch must be between 1 and 512")
@@ -98,7 +100,7 @@ def _eligibility(session, run_id, limit, queue):
     return eligible, params
 
 
-def purge_job_receipts(session, run_id, *, limit=RECEIPT_BATCH_SIZE, after=None,
+def purge_job_receipts(session: Session, run_id: str, *, limit=RECEIPT_BATCH_SIZE, after=None,
                        queue: ReceiptQueueSnapshot | None = None):
     """Caller holds the run FOR UPDATE; commit this page with its checkpoint.
 
@@ -126,7 +128,7 @@ def purge_job_receipts(session, run_id, *, limit=RECEIPT_BATCH_SIZE, after=None,
     return JobReceiptPage(deleted, None, not remaining)
 
 
-def plan_receipt_sweep(session, run_id, *, after=None):
+def plan_receipt_sweep(session: Session, run_id: str, *, after=None):
     """Return a physical sweep state for a large owner, or None for key pages.
 
     Rows after a command cursor are a uniform sample of the remaining receipts
@@ -150,7 +152,7 @@ def plan_receipt_sweep(session, run_id, *, after=None):
     return {"cursor": f"({max(low - margin, 0)},0)", "end": high + margin + 1}
 
 
-def _delete_located(session, eligible, params, locations):
+def _delete_located(session: Session, eligible, params, locations):
     """Lock eligible candidates by location, then delete them under writer locks."""
     if not locations:
         return 0
@@ -172,7 +174,7 @@ def _delete_located(session, eligible, params, locations):
         {**params, "locations": [location for _, location in rows]}).rowcount
 
 
-def purge_job_receipts_sweep(session, run_id, *, sweep, limit=RECEIPT_BATCH_SIZE,
+def purge_job_receipts_sweep(session: Session, run_id: str, *, sweep, limit=RECEIPT_BATCH_SIZE,
                              queue: ReceiptQueueSnapshot | None = None):
     """Delete one physically ordered page; checkpoint the returned sweep state.
 

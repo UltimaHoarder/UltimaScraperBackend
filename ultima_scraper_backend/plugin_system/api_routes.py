@@ -81,7 +81,7 @@ class PluginJobSubmitRequest(BaseModel):
         validation_alias=AliasChoices("task_type", "job_type"),
         serialization_alias="task_type",
     )
-    payload: dict[str, Any] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict[str, Any])
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 
 
@@ -102,8 +102,8 @@ def _get_runtime_identity(request: Request, platform: Any = Depends(_get_platfor
 
 
 class PluginSetupRequest(BaseModel):
-    configuration: dict[str, Any] = Field(default_factory=dict)
-    credentials: dict[str, str] = Field(default_factory=dict, repr=False)
+    configuration: dict[str, Any] = Field(default_factory=dict[str, Any])
+    credentials: dict[str, str] = Field(default_factory=dict[str, str], repr=False)
     enable: bool = False
 
 
@@ -169,7 +169,7 @@ async def uninstall_plugin(plugin_id: str, request: PluginUninstallRequest, plat
 
 
 class PluginHTTPQuery(BaseModel):
-    query: dict[str, Any] = Field(default_factory=dict)
+    query: dict[str, Any] = Field(default_factory=dict[str, Any])
 
 
 @router.post("/runtime/http/{service_id}")
@@ -321,16 +321,16 @@ class PluginCreateRequest(BaseModel):
     display_name: str = Field(..., min_length=1, max_length=128)
     description: str = ""
     usr_compatibility: str = Field(default=">=0.1.0")
-    capabilities: list[str] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list[str])
     task_types: list[dict[str, Any]] = Field(
         default_factory=list,
         validation_alias=AliasChoices("task_types", "job_types"),
         serialization_alias="task_types",
     )
-    event_subscriptions: list[dict[str, Any]] = Field(default_factory=list)
-    callbacks: list[dict[str, Any]] = Field(default_factory=list)
-    outbound_deliveries: list[dict[str, Any]] = Field(default_factory=list)
-    operational_policy: dict[str, Any] = Field(default_factory=dict)
+    event_subscriptions: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
+    callbacks: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
+    outbound_deliveries: list[dict[str, Any]] = Field(default_factory=list[dict[str, Any]])
+    operational_policy: dict[str, Any] = Field(default_factory=dict[str, Any])
     remote_delegation: dict[str, Any] | None = Field(default=None)
     webui: dict[str, Any] | None = Field(default=None)
 
@@ -347,7 +347,7 @@ class DelegatedJobSubmitRequest(BaseModel):
     """Request body for submitting a delegated job to a remote system."""
 
     plugin_id: str
-    payload: dict[str, Any] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict[str, Any])
     idempotency_key: str | None = None
 
 
@@ -359,7 +359,7 @@ class RemoteExecutorActionRequest(BaseModel):
         description="One of: claim, heartbeat, progress, complete, fail, cancel",
     )
     remote_job_id: str = Field(default="")
-    payload: dict[str, Any] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict[str, Any])
 
 
 class SetExternalJobIdRequest(BaseModel):
@@ -604,7 +604,7 @@ async def read_plugin_settings(plugin_id: str, platform: Any = Depends(_get_plat
 
 class PluginConnectionTestRequest(BaseModel):
     target: str
-    configuration: dict[str, Any] = Field(default_factory=dict)
+    configuration: dict[str, Any] = Field(default_factory=dict[str, Any])
 
 
 @router.post("/{plugin_id}/settings/test")

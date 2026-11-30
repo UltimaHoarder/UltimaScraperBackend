@@ -1,11 +1,12 @@
 """Resolve ordinary job-wide builder rules inside the admission transaction."""
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from ..job_system.storage import TaskPayloadBudgetExceeded
 
 
-def normalize_built_tasks(session, manifest_id: str, *, input_max_bytes: int, max_bytes: int):
+def normalize_built_tasks(session: Session, manifest_id: str, *, input_max_bytes: int, max_bytes: int):
     """Match the list builder using indexed, transaction-local task projections.
 
     Python never loads the graph. PostgreSQL uses its configured temp storage,

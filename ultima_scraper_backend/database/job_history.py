@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC
 from typing import Any
@@ -21,7 +23,7 @@ from sqlalchemy import (
     text,
     values,
 )
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import Session, aliased
 from ultima_scraper_db_archive.global_db import CentralTaskModel, MPSTaskDefinitionModel
 
 from ultima_scraper_backend.helpers.json_values import is_json_object
@@ -36,7 +38,7 @@ def history_byte_limit() -> int:
     )
 
 
-def headers(session_factory, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+def headers(session_factory: Callable[[], AbstractContextManager[Session]], job_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Requested plans and retired ordinary headers; strip arrays before transfer."""
     if not job_ids:
         return {}
@@ -89,7 +91,7 @@ def headers(session_factory, job_ids: list[str]) -> dict[str, dict[str, Any]]:
         return output
 
 
-def archive_runtime_header(session_factory, snapshot, *, max_bytes: int) -> None:
+def archive_runtime_header(session_factory: Callable[[], AbstractContextManager[Session]], snapshot, *, max_bytes: int) -> None:
     """Writer-only final header merge, before acknowledging Redis retirement.
 
     Definition/revision locks preserve canonical SQL controls. Only execution
@@ -250,7 +252,7 @@ class TaskRecord:
 
 
 def task_records(
-    session_factory,
+    session_factory: Callable[[], AbstractContextManager[Session]],
     job_id: str,
     task_ids: list[str],
     *,
@@ -364,7 +366,7 @@ def task_records(
 
 
 def definition_ids(
-    session_factory, manifest_id: str, *, offset: int, limit: int, reverse: bool = False
+    session_factory: Callable[[], AbstractContextManager[Session]], manifest_id: str, *, offset: int, limit: int, reverse: bool = False
 ) -> list[str]:
     model = MPSTaskDefinitionModel
     with session_factory() as session:

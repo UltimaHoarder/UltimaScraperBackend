@@ -13,12 +13,21 @@ import os
 import shutil
 import stat
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
+# Restoration progress: a status line, or a structured event with a "phase".
+Progress = Callable[[str | dict[str, Any]], None]
 
-def file_snapshot(path: Path) -> dict:
+
+def _print_progress(message: str | dict[str, Any]) -> None:
+    print(message, flush=True)
+
+
+def file_snapshot(path: Path) -> dict[str, Any]:
     s = path.lstat()
     if not stat.S_ISREG(s.st_mode):
         raise ValueError(f"Not a regular file: {path}")
@@ -31,7 +40,7 @@ def file_snapshot(path: Path) -> dict:
     }
 
 
-def verify_snapshot(path: Path, expected: dict, cached_stat: os.stat_result | None = None) -> bool:
+def verify_snapshot(path: Path, expected: dict[str, Any], cached_stat: os.stat_result | None = None) -> bool:
     if "sha256" in expected:
         try:
             actual = fingerprint(path)
@@ -56,7 +65,7 @@ def verify_snapshot(path: Path, expected: dict, cached_stat: os.stat_result | No
     return True
 
 
-def copy_matches(actual: dict, expected: dict) -> bool:
+def copy_matches(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
     return (
         all(key in actual and key in expected for key in ("size", "sha256", "mtime_ns"))
         and actual["size"] == expected["size"]
@@ -65,7 +74,7 @@ def copy_matches(actual: dict, expected: dict) -> bool:
     )
 
 
-def content_matches(actual: dict, expected: dict) -> bool:
+def content_matches(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
     return (
         all(key in actual and key in expected for key in ("size", "sha256"))
         and actual["size"] == expected["size"]
@@ -82,7 +91,7 @@ def sync_directory(path: Path) -> None:
         os.close(handle)
 
 
-def fingerprint(path: Path, *, progress=None) -> dict:
+def fingerprint(path: Path, *, progress: Progress | None = None) -> dict[str, Any]:
     s = path.lstat()
     if not stat.S_ISREG(s.st_mode):
         raise ValueError(f"Not a regular file: {path}")
@@ -114,7 +123,7 @@ def fingerprint(path: Path, *, progress=None) -> dict:
 def folders(site: Path, names: set[str] | None = None) -> list[Path]:
     if not site.is_dir() or site.is_symlink():
         return []
-    result = []
+    result: list[Path] = []
     with os.scandir(site) as letters:
         for letter in letters:
             if len(letter.name) != 1 or not letter.is_dir(follow_symlinks=False):
@@ -129,18 +138,18 @@ def folders(site: Path, names: set[str] | None = None) -> list[Path]:
     return sorted(result)
 
 
-def scan(server: Path, roots: list[Path], aliases: list[str], *, progress=None) -> dict:
-    emit = progress or (lambda message: print(message, flush=True))
+def scan(server: Path, roots: list[Path], aliases: list[str], *, progress: Progress | None = None) -> dict[str, Any]:
+    emit = progress or _print_progress
     server = server.resolve(strict=True)
     emit(f"Indexing server roster: {server}")
     targets: dict[str, list[Path]] = {}
     for folder in folders(server):
         targets.setdefault(folder.name.casefold(), []).append(folder)
     emit(f"Server roster: {len(targets)} performers")
-    matches = []
-    unavailable = []
-    root_results = []
-    seen = set()
+    matches: list[dict[str, Any]] = []
+    unavailable: list[str] = []
+    root_results: list[dict[str, Any]] = []
+    seen: set[Path] = set()
     for root in roots:
         if root.resolve() == server.parent:
             root_results.append({"path": str(root), "status": "destination", "matched_folders": 0})
@@ -180,7 +189,7 @@ def scan(server: Path, roots: list[Path], aliases: list[str], *, progress=None) 
 
 
 def make_plan(
-    inventory: dict,
+    inventory: dict[str, Any],
     performers: list[str],
     *,
     hash_new_files: bool = False,
@@ -193,14 +202,14 @@ def make_plan(
     preferred_sources: dict[str, str] | None = None,
     retained_sources: list[str] | None = None,
     isolate_performers: bool = False,
-    progress=None,
-) -> dict:
-    emit = progress or (lambda message: print(message, flush=True))
+    progress: Progress | None = None,
+) -> dict[str, Any]:
+    emit = progress or _print_progress
     selected = {name.casefold() for name in performers}
     choices = {name.casefold(): path for name, path in (destination_choices or {}).items()}
     preferred = preferred_sources or {}
     retained = set(retained_sources or [])
-    options = {"hash_collisions": hash_collisions, "remove_duplicates": remove_duplicates,
+    options: dict[str, Any] = {"hash_collisions": hash_collisions, "remove_duplicates": remove_duplicates,
                "repair_zero_bytes": repair_zero_bytes, "cleanup_empty": cleanup_empty,
                "ignore_db_json": ignore_db_json,
                "destination_choices": choices, "preferred_sources": preferred,
@@ -209,31 +218,51 @@ def make_plan(
         selected_roots = [Path(m["source"]) for m in inventory["matches"] if m["performer"].casefold() in selected]
         if any(not any(Path(src).is_relative_to(root) for root in selected_roots) for src in [*preferred.values(), *retained]):
             raise ValueError("File decisions must belong to selected performer folders")
-        combined = {"version": 2, "server": inventory["server"], "entries": [],
-                    "root_snapshots": {}, "cleanup_directories": {}, "blocked_performers": [],
-                    "performers": performers, "options": options}
+        entries_by_performer: list[dict[str, Any]] = []
+        all_root_snapshots: dict[str, dict[str, int]] = {}
+        all_cleanup_directories: dict[str, dict[str, Any]] = {}
+        blocked_performers: list[dict[str, Any]] = []
         found = {m["performer"].casefold() for m in inventory["matches"]}
         if selected - found:
             raise ValueError(f"Performers absent from inventory: {sorted(selected - found)}")
         for name in sorted(selected):
             subset = {**inventory, "matches": [m for m in inventory["matches"] if m["performer"].casefold() == name]}
+            sources = [Path(m["source"]) for m in subset["matches"]]
             try:
-                result = make_plan(subset, [name], hash_new_files=hash_new_files,
-                                   progress=progress, **{**options,
-                                   "preferred_sources": {dst: src for dst, src in preferred.items() if any(Path(src).is_relative_to(Path(m["source"])) for m in subset["matches"])},
-                                   "retained_sources": [src for src in retained if any(Path(src).is_relative_to(Path(m["source"])) for m in subset["matches"])]})
+                result = make_plan(
+                    subset,
+                    [name],
+                    hash_new_files=hash_new_files,
+                    hash_collisions=hash_collisions,
+                    remove_duplicates=remove_duplicates,
+                    repair_zero_bytes=repair_zero_bytes,
+                    cleanup_empty=cleanup_empty,
+                    ignore_db_json=ignore_db_json,
+                    destination_choices=choices,
+                    preferred_sources={
+                        dst: src for dst, src in preferred.items()
+                        if any(Path(src).is_relative_to(root) for root in sources)
+                    },
+                    retained_sources=[
+                        src for src in sorted(retained)
+                        if any(Path(src).is_relative_to(root) for root in sources)
+                    ],
+                    progress=progress,
+                )
             except (ValueError, OSError) as exc:
-                combined["blocked_performers"].append({"performer": name, "error": str(exc),
+                blocked_performers.append({"performer": name, "error": str(exc),
                     "destinations": sorted({d for m in subset["matches"] for d in m["destinations"]})})
                 continue
-            combined["entries"].extend(result["entries"])
-            combined["root_snapshots"].update(result["root_snapshots"])
-            combined["cleanup_directories"].update(result["cleanup_directories"])
-        return combined
-    entries = []
-    root_snapshots = {}
-    cleanup_directories = {}
-    reserved: dict[str, dict] = {}
+            entries_by_performer.extend(result["entries"])
+            all_root_snapshots.update(result["root_snapshots"])
+            all_cleanup_directories.update(result["cleanup_directories"])
+        return {"version": 2, "server": inventory["server"], "entries": entries_by_performer,
+                "root_snapshots": all_root_snapshots, "cleanup_directories": all_cleanup_directories,
+                "blocked_performers": blocked_performers, "performers": performers, "options": options}
+    entries: list[dict[str, Any]] = []
+    root_snapshots: dict[str, dict[str, int]] = {}
+    cleanup_directories: dict[str, dict[str, Any]] = {}
+    reserved: dict[str, dict[str, Any]] = {}
     for match in inventory["matches"]:
         if match["performer"].casefold() not in selected:
             continue
@@ -253,7 +282,7 @@ def make_plan(
         if source.is_symlink() or destination.is_symlink():
             raise ValueError("Symlink performer roots are unsupported")
 
-        def walk_error(error):
+        def walk_error(error: OSError) -> None:
             raise error
 
         for parent, dirs, files in os.walk(
@@ -383,7 +412,7 @@ def check_path(
     path.relative_to(root)
     if checked_dirs is not None:
         curr = path.parent
-        to_add = []
+        to_add: list[Path] = []
         while curr != root and root in curr.parents:
             if curr in checked_dirs:
                 break
@@ -403,9 +432,9 @@ def check_path(
         raise ValueError(f"Symlink path is unsupported: {path}")
 
 
-def apply_plan(plan: dict, journal: Path, *, validate_only: bool = False, progress=None) -> None:
+def apply_plan(plan: dict[str, Any], journal: Path, *, validate_only: bool = False, progress: Progress | None = None) -> None:
     server = Path(plan["server"])
-    directory_times = {}
+    directory_times: dict[Path, tuple[int, int]] = {}
     for root_name, expected in plan.get("root_snapshots", {}).items():
         root = Path(root_name)
         if not root.is_dir() or root.is_symlink():
@@ -628,7 +657,7 @@ def apply_plan(plan: dict, journal: Path, *, validate_only: bool = False, progre
                 if not verify_snapshot(src, entry["source_snapshot"]):
                     raise ValueError(f"Source changed during verification: {src}")
                 source_stat = src.stat()
-                missing = []
+                missing: list[Path] = []
                 parent = dst.parent
                 while not parent.exists():
                     missing.append(parent)
@@ -650,11 +679,11 @@ def apply_plan(plan: dict, journal: Path, *, validate_only: bool = False, progre
                         with src.open("rb") as input_stream:
                             if progress:
                                 class ProgressReader:
-                                    def __init__(self):
+                                    def __init__(self) -> None:
                                         self.copied = 0
                                         self.last_update = 0.0
 
-                                    def read(self, size):
+                                    def read(self, size: int = -1) -> bytes:
                                         block = input_stream.read(size)
                                         self.copied += len(block)
                                         now = time.monotonic()
@@ -796,7 +825,7 @@ def apply_plan(plan: dict, journal: Path, *, validate_only: bool = False, progre
                     os.utime(path, ns=times)
 
 
-def write_report(path: Path, payload: dict) -> None:
+def write_report(path: Path, payload: dict[str, Any]) -> None:
     with path.open("x", encoding="utf-8") as stream:
         json.dump(payload, stream, indent=2)
     lines = [

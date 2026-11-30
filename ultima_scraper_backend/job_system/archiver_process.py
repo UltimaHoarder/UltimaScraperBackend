@@ -13,8 +13,13 @@ import asyncio
 import logging
 import os
 import signal
+from typing import TYPE_CHECKING, Any
 
 import uvloop
+
+if TYPE_CHECKING:
+    from ultima_scraper_backend.job_system.ledger import ExecutionLedger
+
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +30,7 @@ class _Stop(Exception):
     """Raised inside the task group when the process is asked to stop."""
 
 
-async def run_archiver(redis_manager, *, ledger=None, stop: asyncio.Event | None = None) -> None:
+async def run_archiver(redis_manager, *, ledger: ExecutionLedger | None=None, stop: asyncio.Event | None = None) -> None:
     """Run archive loops until ``stop`` is set (or the task is cancelled)."""
     from .idle import SchedulingLease, listen_for_wakeups
     from .ledger import ExecutionLedger, archive_parallel_passes
@@ -34,7 +39,7 @@ async def run_archiver(redis_manager, *, ledger=None, stop: asyncio.Event | None
     ledger = ledger or ExecutionLedger()
     coordination = SchedulingLease(redis_manager, role=LEASE_ROLE)
     wake = asyncio.Event()
-    diagnostic_queue: asyncio.Queue = asyncio.Queue(maxsize=16)
+    diagnostic_queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=16)
     stop = stop or asyncio.Event()
 
     async def diagnostics():

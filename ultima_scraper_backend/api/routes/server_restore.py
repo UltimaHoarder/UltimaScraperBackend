@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from platformdirs import user_data_dir
@@ -33,7 +33,7 @@ def directory(identifier: str) -> Path:
         raise HTTPException(400, "Invalid review ID") from exc
 
 
-def state(identifier: str) -> dict:
+def state(identifier: str) -> dict[str, Any]:
     directory(identifier)
     try:
         return Store(ROOT).state(identifier)
@@ -41,14 +41,14 @@ def state(identifier: str) -> dict:
         raise HTTPException(404, "Review not found") from exc
 
 
-def load_result(identifier: str, kind: str) -> dict:
+def load_result(identifier: str, kind: str) -> dict[str, Any]:
     job = state(identifier)
     if job["kind"] != kind or job["status"] != "completed":
         raise HTTPException(409, f"A completed {kind} review is required")
     return json.loads((directory(identifier) / "result.json").read_text())
 
 
-def start(kind: str, request: dict, **extra) -> dict:
+def start(kind: str, request: dict[str, Any], **extra) -> dict[str, Any]:
     try:
         return Store(ROOT).start(kind, request, launch=_launcher, **extra)
     except ValueError as exc:
@@ -70,7 +70,7 @@ async def archives(config: Annotated[UltimaScraperCollectionConfig, Depends(get_
 
 class ScanRequest(BaseModel):
     server: str
-    excluded_roots: list[str] = Field(default_factory=list)
+    excluded_roots: list[str] = Field(default_factory=list[str])
 
 
 @router.post("/scan")
@@ -96,9 +96,9 @@ class PlanRequest(BaseModel):
     repair_zero_bytes: bool = False
     cleanup_empty: bool = False
     ignore_db_json: bool = True
-    destination_choices: dict[str, str] = Field(default_factory=dict)
-    preferred_sources: dict[str, str] = Field(default_factory=dict)
-    retained_sources: list[str] = Field(default_factory=list)
+    destination_choices: dict[str, str] = Field(default_factory=dict[str, str])
+    preferred_sources: dict[str, str] = Field(default_factory=dict[str, str])
+    retained_sources: list[str] = Field(default_factory=list[str])
 
 
 @router.post("/plan")

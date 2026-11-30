@@ -12,6 +12,7 @@ import asyncio
 import fcntl
 import hashlib
 import time
+from collections.abc import AsyncGenerator, Callable
 from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
@@ -20,7 +21,13 @@ from platformdirs import user_data_dir
 LOCK_ROOT = Path(user_data_dir("ultimascraper")) / "archive_writer_locks"
 
 
-def acquire(roots: list[str], *, exclusive: bool, wait: bool = False, progress=None) -> ExitStack:
+def acquire(
+    roots: list[str],
+    *,
+    exclusive: bool,
+    wait: bool = False,
+    progress: Callable[[str], None] | None = None,
+) -> ExitStack:
     stack = ExitStack()
     try:
         LOCK_ROOT.mkdir(parents=True, exist_ok=True)
@@ -64,7 +71,8 @@ def acquire(roots: list[str], *, exclusive: bool, wait: bool = False, progress=N
 
 
 @asynccontextmanager
-async def writer_guard(config):
+async def writer_guard(config: object) -> AsyncGenerator[None]:
+    """Hold shared leases on the configured download roots (a backend Config)."""
     setup = getattr(getattr(config, "settings", None), "download_setup", None)
     roots = [str(root) for drive in setup.drives for root in drive.directories] if setup else []
     while True:

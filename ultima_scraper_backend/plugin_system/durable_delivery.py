@@ -6,6 +6,7 @@ import asyncio
 import logging
 import random
 from datetime import timedelta
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ..database.threads import run_database_call
@@ -15,21 +16,29 @@ from .durable_repository import PluginBacklogFull
 from .manifest import load_manifest_from_dict
 from .permissions import PluginCapability
 
+if TYPE_CHECKING:
+    from .manifest import PluginManifest
+    from .platform import PluginPlatform
+
 logger = logging.getLogger(__name__)
 # Events read per pass; the ledger's maximum page.
 FEED_PAGE = 500
 
 
 class DurableDeliveryRuntime:
-    def __init__(self, platform, *, ledger=None):
+    def __init__(
+        self, platform: PluginPlatform, *, ledger: ExecutionLedger | None = None
+    ) -> None:
         self.platform = platform
         self.repository = platform.repository
         self.ledger = ledger or ExecutionLedger()
         self.owner = uuid4().hex
         self._delivery_offset = 0
 
-    def deliveries(self, manifest, event):
-        output = []
+    def deliveries(
+        self, manifest: PluginManifest, event: dict[str, Any]
+    ) -> list[tuple[str, dict[str, Any]]]:
+        output: list[tuple[str, dict[str, Any]]] = []
         for subscription in manifest.event_subscriptions:
             if subscription.event_family != event["event_family"]:
                 continue
@@ -50,7 +59,7 @@ class DurableDeliveryRuntime:
             output.append((subscription.delivery_target, envelope.to_dict()))
         return output
 
-    async def enqueue(self, event):
+    async def enqueue(self, event: dict[str, Any]) -> None:
         event = {**event, "event_id": str(event.get("event_id") or uuid4().hex)}
         for record in self.platform.registry.list_enabled():
             if not self.platform._has_capability(record, PluginCapability.EVENTS_READ):
@@ -59,7 +68,7 @@ class DurableDeliveryRuntime:
                 self.repository.enqueue_deliveries,
                 record.plugin_id,
                 self.deliveries(record.manifest, event),
-                record.manifest.model_dump(mode="json"),
+                record.loaded_manifest.model_dump(mode="json"),
             )
 
     async def consume_once(self) -> bool:
@@ -69,7 +78,7 @@ class DurableDeliveryRuntime:
         """
         behind = False
         for record in self.platform.registry.list_enabled():
-            manifest = record.manifest
+            manifest = record.loaded_manifest
             if not self.platform._has_capability(record, PluginCapability.EVENTS_READ):
                 continue
             lease = await run_database_call(
@@ -87,7 +96,7 @@ class DurableDeliveryRuntime:
                     record.plugin_id,
                     initial=0 if manifest.operational_policy.replay_on_enable else head,
                 )
-                events = await run_database_call(
+                events: list[dict[str, Any]] = await run_database_call(
                     self.ledger.events,
                     after=cursor,
                     limit=FEED_PAGE,
@@ -98,9 +107,11 @@ class DurableDeliveryRuntime:
                 # Most events produce no delivery for a plugin. Advance the
                 # cursor past a run of them in one transaction; an event with
                 # deliveries still commits alone, with its cursor, in order.
-                skipped_to = None
+                skipped_to: int | None = None
 
-                async def commit(deliveries, sequence):
+                async def commit(
+                    deliveries: list[tuple[str, dict[str, Any]]], sequence: int
+                ) -> bool:
                     nonlocal cursor
                     committed = await run_database_call(
                         self.repository.enqueue_deliveries,
@@ -116,9 +127,9 @@ class DurableDeliveryRuntime:
 
                 for raw in events:
                     normalized = self.platform._normalize_local_job_event(raw)
-                    deliveries = []
+                    deliveries: list[tuple[str, dict[str, Any]]] = []
                     if normalized is not None:
-                        event = {
+                        event: dict[str, Any] = {
                             "event_id": str(raw["event_id"]),
                             "event_family": "job.lifecycle",
                             "event_type": f"job.{normalized['lifecycle_event']}",
@@ -127,10 +138,15 @@ class DurableDeliveryRuntime:
                             "worker_id": normalized.get("worker_id"),
                         }
                         deliveries = self.deliveries(manifest, event)
-                        correlation_id = self.platform._local_job_index.get(
-                            normalized.get("job_id")
+                        job_id = normalized.get("job_id")
+                        correlation_id = (
+                            self.platform._local_job_index.get(job_id) if job_id else None
                         )
-                        correlation = self.platform._submissions.get(correlation_id)
+                        correlation = (
+                            self.platform._submissions.get(correlation_id)
+                            if correlation_id is not None
+                            else None
+                        )
                         if (
                             correlation is not None
                             and correlation.plugin_id == record.plugin_id
@@ -167,8 +183,8 @@ class DurableDeliveryRuntime:
                 )
         return behind
 
-    async def consume_loop(self):
-        maintenance_at = 0
+    async def consume_loop(self) -> None:
+        maintenance_at = 0.0
         while self.platform._runtime_started:
             behind = False
             try:
@@ -182,7 +198,7 @@ class DurableDeliveryRuntime:
             # A plugin that is behind keeps reading; otherwise poll twice a second.
             await asyncio.sleep(0 if behind else 0.5)
 
-    async def deliver_once(self):
+    async def deliver_once(self) -> bool:
         records = self.platform.registry.list_enabled()
         if records:
             offset = self._delivery_offset % len(records)
@@ -194,7 +210,7 @@ class DurableDeliveryRuntime:
             item = await run_database_call(
                 self.repository.claim_delivery,
                 record.plugin_id,
-                max_concurrency=record.manifest.operational_policy.delivery_concurrency,
+                max_concurrency=record.loaded_manifest.operational_policy.delivery_concurrency,
             )
             if item is None:
                 continue
@@ -209,8 +225,8 @@ class DurableDeliveryRuntime:
                 ),
                 None,
             )
-            error = None
-            retry_at = None
+            error: str | None = None
+            retry_at: str | None = None
             try:
                 if target is None:
                     raise ValueError("Pinned delivery target is missing")
@@ -261,7 +277,7 @@ class DurableDeliveryRuntime:
             return True
         return False
 
-    async def delivery_loop(self):
+    async def delivery_loop(self) -> None:
         while self.platform._runtime_started:
             try:
                 worked = await self.deliver_once()

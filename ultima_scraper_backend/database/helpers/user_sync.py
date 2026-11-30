@@ -46,10 +46,10 @@ class SessionProvider(Protocol):
 class _UserSyncProfileCache:
     """Profile rows preloaded for one homogeneous writer transaction."""
 
-    users: dict[int, UserModel] = field(default_factory=dict)
-    infos: dict[int, UserInfoModel] = field(default_factory=dict)
-    latest_media: dict[int, UserProfileMediaModel] = field(default_factory=dict)
-    websites: set[tuple[int, str]] = field(default_factory=set)
+    users: dict[int, UserModel] = field(default_factory=dict[int, UserModel])
+    infos: dict[int, UserInfoModel] = field(default_factory=dict[int, UserInfoModel])
+    latest_media: dict[int, UserProfileMediaModel] = field(default_factory=dict[int, UserProfileMediaModel])
+    websites: set[tuple[int, str]] = field(default_factory=set[tuple[int, str]])
 
 
 def _prefetch_user_sync_profile_cache(

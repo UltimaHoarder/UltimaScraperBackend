@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from itertools import islice
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
 
 logger = logging.getLogger(__name__)
@@ -30,7 +31,7 @@ _READS = (
 )
 
 
-def _read(dbapi, arguments, parameters, query, job_id, task_ids):
+def _read(dbapi, arguments, parameters, query, job_id: str, task_ids):
     """Each reader owns and closes one connection; it returns no task data."""
     try:
         with dbapi.connect(*arguments, **parameters) as connection:
@@ -57,7 +58,7 @@ def prefetch_enabled():
     return value is None or value.strip().lower() not in _DISABLED
 
 
-def _index_is_cold(session):
+def _index_is_cold(session: Session):
     # Restrict extra reads to a directory whose primary index alone exceeds
     # PostgreSQL's shared cache. Small/hot installations keep the normal path.
     return bool(session.scalar(text(
@@ -67,7 +68,7 @@ def _index_is_cold(session):
     )))
 
 
-def prefetch_archive_keys(session, job_id, task_ids, *, directory=True):
+def prefetch_archive_keys(session: Session, job_id: str, task_ids, *, directory=True):
     """Overlap cold index reads without changing archive data or transaction.
 
     The caller has already verified the history guards. Its transaction owns

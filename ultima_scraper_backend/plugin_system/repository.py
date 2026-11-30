@@ -17,14 +17,22 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_json_array,
+    is_json_object,
+    json_object,
+)
 
-from .durable_repository import DURABLE_SCHEMA, DurablePluginRepository
+from .durable_repository import (
+    DURABLE_SCHEMA,
+    DurablePluginRepository,
+    RepositoryConnection,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -245,8 +253,13 @@ class PluginRepository(DurablePluginRepository):
             ).fetchone()
         return self._decode(row["value"]) if row else {}
 
-    def update_host_document(self, plugin_id: str, name: str, update) -> dict[str, Any]:
-        def apply(connection):
+    def update_host_document(
+        self,
+        plugin_id: str,
+        name: str,
+        update: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> dict[str, Any]:
+        def apply(connection: RepositoryConnection) -> dict[str, Any]:
             key = f"plugin:{plugin_id}:host:{name}"
             connection.execute("INSERT INTO plugin_repository_meta(key,value) VALUES (?,?) ON CONFLICT DO NOTHING", (key, "{}"))
             row = connection.execute("SELECT value FROM plugin_repository_meta WHERE key=?", (key,)).fetchone()
@@ -255,8 +268,13 @@ class PluginRepository(DurablePluginRepository):
             return payload
         return self._transaction(apply)
 
-    def save_setup(self, plugin_id, configuration, secrets):
-        def save(connection):
+    def save_setup(
+        self,
+        plugin_id: str,
+        configuration: dict[str, Any],
+        secrets: Iterable[dict[str, Any]],
+    ) -> None:
+        def save(connection: RepositoryConnection) -> None:
             connection.execute(
                 "INSERT INTO plugin_configuration(plugin_id,payload_json,updated_at) VALUES (?,?,?) ON CONFLICT(plugin_id) DO UPDATE SET payload_json=excluded.payload_json,updated_at=excluded.updated_at",
                 (plugin_id, self._encode(configuration), _utcnow_iso()),
@@ -1004,7 +1022,7 @@ class PluginRepository(DurablePluginRepository):
         runtime = _read("runtime.json")
         now = _utcnow_iso()
 
-        if enabled is not None and not isinstance(enabled, list):
+        if enabled is not None and not is_json_array(enabled):
             raise ValueError("Legacy enabled_plugins.json must contain a JSON list")
         for name, payload in (
             ("capability_grants.json", grants),
@@ -1012,7 +1030,7 @@ class PluginRepository(DurablePluginRepository):
             ("state.json", state),
             ("runtime.json", runtime),
         ):
-            if payload is not None and not isinstance(payload, dict):
+            if payload is not None and not is_json_object(payload):
                 raise ValueError(f"Legacy {name} must contain a JSON object")
 
         def _import(connection: sqlite3.Connection) -> bool:
@@ -1040,11 +1058,11 @@ class PluginRepository(DurablePluginRepository):
                     [(str(plugin_id), now) for plugin_id in enabled],
                 )
 
-            raw_grants = grants.get("grants", {}) if is_json_object(grants) else {}
-            if not isinstance(raw_grants, dict):
+            raw_grants = json_object(grants).get("grants", {})
+            if not is_json_object(raw_grants):
                 raise ValueError("Legacy capability grants must be an object")
             for plugin_id, capabilities in raw_grants.items():
-                if not isinstance(capabilities, list) or not all(
+                if not is_json_array(capabilities) or not all(
                     isinstance(capability, str) for capability in capabilities
                 ):
                     raise ValueError(
@@ -1079,8 +1097,8 @@ class PluginRepository(DurablePluginRepository):
                     (str(plugin_id), now),
                 )
 
-            raw_secrets = secrets.get("secrets", []) if is_json_object(secrets) else []
-            if not isinstance(raw_secrets, list):
+            raw_secrets = json_object(secrets).get("secrets", [])
+            if not is_json_array(raw_secrets):
                 raise ValueError("Legacy secrets must be a list")
             for payload in raw_secrets:
                 if not is_json_object(payload):
@@ -1117,10 +1135,10 @@ class PluginRepository(DurablePluginRepository):
                     [(str(pid), int(quota), now) for pid, quota in quotas.items()],
                 )
                 stores = state.get("stores", {})
-                if not isinstance(stores, dict):
+                if not is_json_object(stores):
                     raise ValueError("Legacy plugin state stores must be an object")
                 for plugin_id, entries in stores.items():
-                    if not isinstance(entries, dict):
+                    if not is_json_object(entries):
                         raise ValueError(
                             f"Legacy state store for {plugin_id!r} must be an object"
                         )
@@ -1151,11 +1169,11 @@ class PluginRepository(DurablePluginRepository):
                             ),
                         )
                 audits = state.get("audit_log", {})
-                if not isinstance(audits, dict):
+                if not is_json_object(audits):
                     raise ValueError("Legacy plugin audit log must be an object")
                 for plugin_id, entries in audits.items():
-                    if not isinstance(entries, list) or not all(
-                        isinstance(payload, dict) for payload in entries
+                    if not is_json_array(entries) or not all(
+                        is_json_object(payload) for payload in entries
                     ):
                         raise ValueError(
                             f"Legacy audit log for {plugin_id!r} "
@@ -1174,7 +1192,7 @@ class PluginRepository(DurablePluginRepository):
 
             if is_json_object(runtime):
                 correlations = runtime.get("correlations", [])
-                if not isinstance(correlations, list):
+                if not is_json_array(correlations):
                     raise ValueError("Legacy runtime correlations must be a list")
                 for payload in correlations:
                     if not is_json_object(payload) or "correlation_id" not in payload:
@@ -1200,7 +1218,7 @@ class PluginRepository(DurablePluginRepository):
                     ("plugin_callback_registrations", "registrations"),
                 ):
                     entries = runtime.get(key, [])
-                    if not isinstance(entries, list):
+                    if not is_json_array(entries):
                         raise ValueError(f"Legacy runtime {key} must be a list")
                     for payload in entries:
                         if not is_json_object(payload) or "plugin_id" not in payload:

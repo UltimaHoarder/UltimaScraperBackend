@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -17,17 +17,22 @@ from ultima_scraper_db_archive.global_db import CentralJobModel
 
 from ..database.threads import run_database_call
 from .permissions import PluginCapability
+from .platform_core import PlatformCore
 from .sdk import validate_schema
 from .secrets import PluginSecret
+
+if TYPE_CHECKING:
+    from .registry import PluginRecord
+    from .sdk import HTTPService
 
 logger = logging.getLogger(__name__)
 
 
-class PluginExtensions:
-    def setup_description(self, plugin_id):
+class PluginExtensions(PlatformCore):
+    def setup_description(self, plugin_id: str) -> dict[str, Any]:
         manifest = self._require_known(plugin_id).manifest
         setup = manifest.sdk.setup if manifest and manifest.sdk else None
-        credentials = []
+        credentials: list[dict[str, Any]] = []
         if setup:
             credentials = [
                 {
@@ -67,17 +72,20 @@ class PluginExtensions:
             "credentials": credentials,
         }
 
-    def _require_http_service(self, plugin_id, service_id, *, setup=False):
+    def _require_http_service(
+        self, plugin_id: str, service_id: str, *, setup: bool = False
+    ) -> tuple[PluginRecord, HTTPService]:
         record = (
             self._require_known(plugin_id)
             if setup
             else self._require_enabled(plugin_id)
         )
-        if not record.manifest or not record.manifest.sdk:
+        sdk = record.loaded_manifest.sdk
+        if not sdk:
             raise PermissionError("HTTP services require an SDK installation")
         if not self._has_capability(record, PluginCapability.HTTP_REQUEST):
             raise PermissionError("HTTP request permission is required")
-        requested = record.manifest.sdk.access.http_services
+        requested = sdk.access.http_services
         granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
         if service_id not in requested or service_id not in granted.get(
             "http_services", []
@@ -86,7 +94,7 @@ class PluginExtensions:
         service = next(
             (
                 item
-                for item in record.manifest.sdk.http_services
+                for item in sdk.http_services
                 if item.service_id == service_id
             ),
             None,
@@ -96,8 +104,14 @@ class PluginExtensions:
         return record, service
 
     async def scoped_http_get(
-        self, plugin_id, service_id, query, *, setup=False, credentials=None
-    ):
+        self,
+        plugin_id: str,
+        service_id: str,
+        query: dict[str, Any],
+        *,
+        setup: bool = False,
+        credentials: dict[str, str] | None = None,
+    ) -> Any:
         record, service = self._require_http_service(plugin_id, service_id, setup=setup)
         validate_schema(service.query_schema, query, name="HTTP query")
         url = service.url + ("?" + urlencode(query) if query else "")
@@ -135,8 +149,13 @@ class PluginExtensions:
         return result
 
     async def save_plugin_setup(
-        self, plugin_id, configuration, credentials, *, enable=False
-    ):
+        self,
+        plugin_id: str,
+        configuration: dict[str, Any],
+        credentials: dict[str, str],
+        *,
+        enable: bool = False,
+    ) -> dict[str, Any]:
         record = self._require_known(plugin_id)
         setup = (
             record.manifest.sdk.setup
@@ -153,7 +172,9 @@ class PluginExtensions:
         elif configuration:
             raise ValueError('Plugin does not declare configuration')
         description = self.setup_description(plugin_id)
-        declared = {field['name']: field for field in description['credentials']}
+        declared: dict[str, dict[str, Any]] = {
+            field["name"]: field for field in description["credentials"]
+        }
         if not set(credentials) <= set(declared):
             raise ValueError("Unknown setup credential")
         candidates = {
@@ -183,16 +204,21 @@ class PluginExtensions:
             for name, value in candidates.items()
         ]
         await run_database_call(self.repository.save_setup, plugin_id, values, payloads)
-        await run_database_call(self.repository.update_host_document, plugin_id, 'installation', lambda old: {**old, 'setup_completed': True})
+        def completed(old: dict[str, Any]) -> dict[str, Any]:
+            return {**old, "setup_completed": True}
+
+        await run_database_call(
+            self.repository.update_host_document, plugin_id, "installation", completed
+        )
         if enable:
             return await run_database_call(self.enable_plugin, plugin_id)
         return self._plugin_view(record)
 
-    def schedule_status(self, plugin_id):
+    def schedule_status(self, plugin_id: str) -> list[dict[str, Any]]:
         manifest = self._require_known(plugin_id).manifest
         if not manifest or not manifest.sdk:
             return []
-        result = []
+        result: list[dict[str, Any]] = []
         for schedule in manifest.sdk.schedules:
             state = self.repository.get_host_document(
                 plugin_id, "schedule:" + schedule.schedule_id
@@ -206,9 +232,11 @@ class PluginExtensions:
             )
         return result
 
-    def _scheduled_job(self, plugin_id, job_id=None):
+    def _scheduled_job(
+        self, plugin_id: str, job_id: str | None = None
+    ) -> dict[str, Any] | None:
         """A manual or recurring task already queued for this installation."""
-        with self.repository.session_factory() as session:
+        with self.postgres_repository().session_factory() as session:
             if job_id:
                 job = session.get(CentralJobModel, job_id)
             else:
@@ -231,14 +259,19 @@ class PluginExtensions:
                 return None
             return {"job_id": job.job_id, "status": job.status}
 
-    def submit_schedule(self, plugin_id, schedule_id, *, force=False):
+    def submit_schedule(
+        self, plugin_id: str, schedule_id: str, *, force: bool = False
+    ) -> dict[str, Any] | None:
         record = self._require_enabled(plugin_id)
         if not self._has_capability(record, PluginCapability.JOBS_SCHEDULE):
             raise PermissionError("Scheduling permission is required")
+        sdk = record.loaded_manifest.sdk
+        if sdk is None:
+            raise ValueError("Unknown plugin schedule")
         schedule = next(
             (
                 item
-                for item in record.manifest.sdk.schedules
+                for item in sdk.schedules
                 if item.schedule_id == schedule_id
             ),
             None,
@@ -246,13 +279,11 @@ class PluginExtensions:
         if schedule is None:
             raise ValueError("Unknown plugin schedule")
         values = self.configuration(record.manifest)
-        validate_schema(
-            record.manifest.sdk.configuration_schema, values, name="configuration"
-        )
+        validate_schema(sdk.configuration_schema, values, name="configuration")
         interval = values[schedule.interval_setting]
         now = self.repository.now()
 
-        def reserve(state):
+        def reserve(state: dict[str, Any]) -> dict[str, Any]:
             # The pending key is saved before job admission. A crash between
             # admission and saving job_id reuses the same deterministic job.
             if state.get("pending_key"):
@@ -310,7 +341,7 @@ class PluginExtensions:
             plugin_id, schedule.task_type, {}, idempotency_key=state["pending_key"]
         )
 
-        def admitted(current):
+        def admitted(current: dict[str, Any]) -> dict[str, Any]:
             if current.get("pending_key") == state["pending_key"]:
                 current["job_id"] = result["job_id"]
             return current
@@ -320,15 +351,15 @@ class PluginExtensions:
         )
         return result
 
-    async def schedule_loop(self):
+    async def schedule_loop(self) -> None:
         while self._runtime_started:
             if self.repository.storage_kind == "postgresql":
                 for record in self.registry.list_enabled():
-                    if not record.manifest.sdk or not self._has_capability(
+                    if not record.loaded_manifest.sdk or not self._has_capability(
                         record, PluginCapability.JOBS_SCHEDULE
                     ):
                         continue
-                    for schedule in record.manifest.sdk.schedules:
+                    for schedule in record.loaded_manifest.sdk.schedules:
                         try:
                             await run_database_call(
                                 self.submit_schedule,

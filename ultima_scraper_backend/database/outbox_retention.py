@@ -3,10 +3,13 @@
 import logging
 import re
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 from .receipt_retention import ReceiptPurgeResult, pending_command_ids, retention_mode
 
@@ -20,7 +23,7 @@ STATUS_KEY = "ultimascraper:database:outbox-retention:status"
 
 
 def purge_outbox(
-    *, cursor="(0,0)", mode="idle", protected_ids=frozenset(), session_factory=None
+    *, cursor="(0,0)", mode="idle", protected_ids=frozenset(), session_factory: Callable[[], AbstractContextManager[Session]] | None = None
 ):
     from ultima_scraper_db_archive.global_db import global_session
 
@@ -136,7 +139,7 @@ def purge_outbox(
         )
 
 
-def _retention_hours(session) -> int:
+def _retention_hours(session: Session) -> int:
     """job_execution.event_retention_hours, read live from shared settings."""
     from ..job_system.resources import _persisted_job_execution_setting
 
@@ -149,7 +152,7 @@ def _retention_hours(session) -> int:
     return hours if hours and hours > 0 else DEFAULT_RETENTION_HOURS
 
 
-def _plugin_event_floor(session) -> int | None:
+def _plugin_event_floor(session: Session) -> int | None:
     """Highest event sequence every enabled event-reading plugin has consumed.
 
     None when no such plugin exists. Events after it are kept regardless of age:
@@ -162,7 +165,7 @@ def _plugin_event_floor(session) -> int | None:
         JOIN management.plugin_capability_grants g ON g.plugin_id=c.plugin_id AND g.capability='events.read'"""))
 
 
-def _purge_partitioned_outbox(session, after, cutoff, *, floor=None, batch=IDLE_BATCH):
+def _purge_partitioned_outbox(session: Session, after, cutoff, *, floor=None, batch=IDLE_BATCH):
     # Sweep the compact global event index. A partitioned parent's physical
     # size is zero, and ctid alone is not unique across its leaves.
     candidates = session.execute(
@@ -205,7 +208,7 @@ def _purge_partitioned_outbox(session, after, cutoff, *, floor=None, batch=IDLE_
     )
 
 
-def reclaim_empty_outbox_partitions(*, mode="idle", session_factory=None, limit=16):
+def reclaim_empty_outbox_partitions(*, mode="idle", session_factory: Callable[[], AbstractContextManager[Session]] | None = None, limit: int=16):
     """Return disk held by event partitions of finished runs that are now empty.
 
     Deleting a run's delivered events leaves its partition's pages allocated,

@@ -159,15 +159,15 @@ class MPSAnalyzeResponse(BaseModel):
     missing_ranges: list[MissingRange]
     missing_ids_preview: list[int]
     frontier_range: MissingRange | None = None
-    candidate_ranges_preview: list[MissingRange] = Field(default_factory=list)
-    candidate_ids_preview: list[int] = Field(default_factory=list)
+    candidate_ranges_preview: list[MissingRange] = Field(default_factory=list[MissingRange])
+    candidate_ids_preview: list[int] = Field(default_factory=list[int])
     candidate_preview_truncated: bool = False
     candidate_range_count: int | None = None
     candidate_ranges_truncated: bool = False
     density_resolution: int = 512
-    density_buckets: list[MPSDensityBucket] = Field(default_factory=list)
+    density_buckets: list[MPSDensityBucket] = Field(default_factory=list[MPSDensityBucket])
     density_is_exact: bool = True
-    dense_pockets: list[MPSDensePocket] = Field(default_factory=list)
+    dense_pockets: list[MPSDensePocket] = Field(default_factory=list[MPSDensePocket])
     candidate_offset: int
     planned_batch_size: int | None
     planned_candidate_count: int
@@ -177,7 +177,7 @@ class MPSAnalyzeResponse(BaseModel):
     recommended_batch_size: int | None
     adaptive_batch_size: int | None = None
     batch_recommendations: MPSBatchRecommendationList
-    warnings: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list[str])
     requires_confirmation: bool = False
     population_estimate: int | None = None
     population_confidence_interval: list[int] | None = None
@@ -218,8 +218,8 @@ class MPSBoundaryDiscoveryResponse(BaseModel):
     highest_id_confidence_interval: list[int]
     total_probes_used: int
     valid_probes_count: int
-    warnings: list[str] = Field(default_factory=list)
-    observations: list[ProbeObservation] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list[str])
+    observations: list[ProbeObservation] = Field(default_factory=list[ProbeObservation])
 
 
 class MPSCreateJobRequest(BaseModel):
@@ -270,12 +270,12 @@ class MPSCreateJobResponse(BaseModel):
     adaptive_batch_size: int | None = None
     next_batch_size: int | None
     batch_recommendations: MPSBatchRecommendationList
-    warnings: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list[str])
     proxies_configured: int
     proxies_used: int
     direct_connection_included: bool
     proxy_mode: MPSProxyMode
-    proxy_urls_preview: list[str] = Field(default_factory=list)
+    proxy_urls_preview: list[str] = Field(default_factory=list[str])
 
 
 class MPSProxyPreviewResponse(BaseModel):
@@ -285,7 +285,7 @@ class MPSProxyPreviewResponse(BaseModel):
     proxies_configured: int
     proxies_used: int
     direct_connection_included: bool
-    proxy_urls: list[str] = Field(default_factory=list)
+    proxy_urls: list[str] = Field(default_factory=list[str])
     proxy_capacity: int = 0
 
 

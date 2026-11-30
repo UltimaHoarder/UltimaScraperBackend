@@ -99,7 +99,7 @@ class JobEvent:
         default_factory=lambda: datetime.now(UTC).isoformat()
     )
     worker_id: str | None = None
-    data: dict[str, Any] = field(default_factory=dict)
+    data: dict[str, Any] = field(default_factory=dict[str, Any])
     event_id: str | None = None  # Assigned by Redis Stream
 
     def to_dict(self) -> dict[str, Any]:

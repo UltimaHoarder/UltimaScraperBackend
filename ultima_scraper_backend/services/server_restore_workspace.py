@@ -11,14 +11,23 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any, TextIO
 from uuid import UUID, uuid4
 
 from ultima_scraper_backend.helpers.json_values import is_json_object
 
 from . import archive_write_guard
-from .server_restore_files import apply_plan, copy_matches, fingerprint, make_plan, scan
+from .server_restore_files import (
+    Progress,
+    apply_plan,
+    copy_matches,
+    fingerprint,
+    make_plan,
+    scan,
+)
 
 EXECUTABLE = {"move", "repair_zero_byte", "remove_duplicate", "finish_move"}
 
@@ -27,7 +36,7 @@ class RestorationStopped(Exception):
     """Stop at a checkpoint while retaining a reviewable filesystem state."""
 
 
-def save(path: Path, value: dict) -> None:
+def save(path: Path, value: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
     with temporary.open("x") as output:
@@ -43,7 +52,7 @@ def save(path: Path, value: dict) -> None:
         os.close(handle)
 
 
-def digest(value: dict) -> str:
+def digest(value: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
@@ -58,6 +67,10 @@ def locked(path: Path) -> bool:
         return False
 
 
+# Starts the worker for a new review: (store, review id, global lock, review lock).
+Launcher = Callable[["Store", str, TextIO, TextIO], None]
+
+
 class Store:
     def __init__(self, root: Path):
         self.root = root
@@ -65,7 +78,7 @@ class Store:
     def directory(self, identifier: str) -> Path:
         return self.root / str(UUID(identifier))
 
-    def state(self, identifier: str) -> dict:
+    def state(self, identifier: str) -> dict[str, Any]:
         directory = self.directory(identifier)
         job = json.loads((directory / "state.json").read_text())
         if (directory / "performers.json").exists():
@@ -83,19 +96,26 @@ class Store:
             job["error"] = "The filesystem worker stopped. Reconcile its checkpoints and review a fresh plan before continuing."
         return job
 
-    def load(self, identifier: str, kind: str) -> dict:
+    def load(self, identifier: str, kind: str) -> dict[str, Any]:
         job = self.state(identifier)
         if job["kind"] != kind or job["status"] != "completed":
             raise ValueError(f"A completed {kind} review is required")
         return json.loads((self.directory(identifier) / "result.json").read_text())
 
-    def reviews(self) -> list[dict]:
+    def reviews(self) -> list[dict[str, Any]]:
         paths = sorted(self.root.glob("*/state.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         return [self.state(path.parent.name) for path in paths]
 
-    def start(self, kind: str, request: dict, *, launch=None, **extra) -> dict:
+    def start(
+        self,
+        kind: str,
+        request: dict[str, Any],
+        *,
+        launch: Launcher | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
         self.root.mkdir(parents=True, exist_ok=True)
-        global_lock = (self.root / "operation.lock").open("a")
+        global_lock: TextIO | None = (self.root / "operation.lock").open("a")
         try:
             fcntl.flock(global_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -104,9 +124,9 @@ class Store:
         identifier = str(uuid4())
         folder = self.directory(identifier)
         folder.mkdir()
-        review_lock = (folder / "operation.lock").open("a")
+        review_lock: TextIO | None = (folder / "operation.lock").open("a")
         fcntl.flock(review_lock, fcntl.LOCK_EX)
-        job = {"id": identifier, "kind": kind, "status": "running", "progress": "Starting",
+        job: dict[str, Any] = {"id": identifier, "kind": kind, "status": "running", "progress": "Starting",
                "created_at": datetime.now(UTC).isoformat(), **extra}
         job["session_id"] = job.get("scan_id") or identifier
         try:
@@ -122,6 +142,7 @@ class Store:
                 launch(self, identifier, global_lock, review_lock)
                 global_lock = review_lock = None
             else:
+                assert global_lock is not None and review_lock is not None
                 with (folder / "worker.log").open("ab") as output:
                     process = subprocess.Popen(
                         [sys.executable, "-m", "ultima_scraper_backend.services.server_restore_worker",
@@ -144,7 +165,7 @@ class Store:
         return job
 
 
-def category(entry: dict) -> str:
+def category(entry: dict[str, Any]) -> str:
     action = entry["action"]
     if action in {"move", "finish_move"}:
         return "restore"
@@ -159,8 +180,8 @@ def category(entry: dict) -> str:
     return "conflict"
 
 
-def performer_rows(result: dict, kind: str) -> list[dict]:
-    grouped = {}
+def performer_rows(result: dict[str, Any], kind: str) -> list[dict[str, Any]]:
+    grouped: dict[str, dict[str, Any]] = {}
     for entry in result.get("matches" if kind == "scan" else "entries", []):
         key = entry["performer"].casefold()
         item = grouped.setdefault(key, {"performer": entry["performer"], "sources": set(),
@@ -181,7 +202,7 @@ def performer_rows(result: dict, kind: str) -> list[dict]:
              "counts": dict(item["counts"])} for _, item in sorted(grouped.items())]
 
 
-def summary(result: dict, kind: str) -> dict:
+def summary(result: dict[str, Any], kind: str) -> dict[str, Any]:
     if kind == "scan":
         return {"server_performers": result["server_performers"],
                 "matched_performers": len({m["performer"].casefold() for m in result["matches"]}),
@@ -197,16 +218,22 @@ def summary(result: dict, kind: str) -> dict:
     return result
 
 
-def writer_roots(inventory: dict, plan: dict) -> list[str]:
+def writer_roots(inventory: dict[str, Any], plan: dict[str, Any]) -> list[str]:
     candidates = [Path(item["path"]) for item in inventory.get("roots", [])]
     roots = {Path(name) for name in plan.get("root_snapshots", {})}
     roots.update(Path(e[key]) for e in plan["entries"] for key in ("source_root", "destination_root"))
     return sorted({str(next((p for p in candidates if root.is_relative_to(p)), root.parent.parent.parent)) for root in roots})
 
 
-def preflight(plan: dict, inventory: dict, *, writers_reserved: bool = False, progress=None) -> dict:
-    checks = []
-    devices = {}
+def preflight(
+    plan: dict[str, Any],
+    inventory: dict[str, Any],
+    *,
+    writers_reserved: bool = False,
+    progress: Progress | None = None,
+) -> dict[str, Any]:
+    checks: list[dict[str, Any]] = []
+    devices: dict[int, dict[str, Any]] = {}
     required = sum(e["source_snapshot"]["size"] for e in plan["entries"] if e["action"] in {"move", "repair_zero_byte"})
     try:
         if progress:
@@ -285,13 +312,13 @@ def preflight(plan: dict, inventory: dict, *, writers_reserved: bool = False, pr
     return {"ready": all(check["ok"] for check in checks), "checks": checks, "plan_sha256": digest(plan)}
 
 
-def recovery_plan(store: Store, application_id: str, progress) -> dict:
+def recovery_plan(store: Store, application_id: str, progress: Progress) -> dict[str, Any]:
     application = store.state(application_id)
     if application["kind"] != "apply" or application["status"] == "running":
         raise ValueError("A stopped restoration is required for reconciliation")
     original = store.load(application["plan_id"], "plan")
     inventory = store.load(store.state(application["plan_id"])["scan_id"], "scan")
-    checkpoints = {}
+    checkpoints: dict[str, dict[str, Any]] = {}
     for journal in sorted(store.directory(application_id).glob("performer-*.jsonl")):
         for line in journal.read_text().splitlines():
             try:
@@ -300,7 +327,10 @@ def recovery_plan(store: Store, application_id: str, progress) -> dict:
                 continue  # A killed worker may leave one incomplete final record.
             if event.get("event") in {"copy_started", "copied", "verified_copy", "verified_duplicate"}:
                 checkpoints[event["source"]] = event
-    completed, finish, blocked, temporary = [], {}, [], []
+    completed: list[str] = []
+    finish: dict[str, dict[str, Any]] = {}
+    blocked: list[dict[str, Any]] = []
+    temporary: list[str] = []
     for entry in original["entries"]:
         if entry["action"] not in EXECUTABLE:
             continue
@@ -331,7 +361,10 @@ def recovery_plan(store: Store, application_id: str, progress) -> dict:
     options["retained_sources"] = [src for src in options.get("retained_sources", []) if Path(src).is_file()]
     result = make_plan(fresh, [name for name in selected if name.casefold() in available],
                        isolate_performers=True, progress=progress, **options)
-    result["entries"] = [finish.get(entry["source"], entry) for entry in result["entries"]]
+    result["entries"] = [
+        finish[entry["source"]] if entry["source"] in finish else entry
+        for entry in result["entries"]
+    ]
     bad = {item["performer"].casefold() for item in blocked}
     result["entries"] = [entry for entry in result["entries"] if entry["performer"].casefold() not in bad]
     result["cleanup_directories"] = {name: info for name, info in result["cleanup_directories"].items() if Path(info["source_root"]).name.casefold() not in bad}
@@ -349,7 +382,7 @@ def run(store: Store, identifier: str) -> None:
     last_saved = 0.0
     counters = {"completed_files": 0, "completed_bytes": 0}
 
-    def progress(value):
+    def progress(value: str | dict[str, Any]) -> None:
         nonlocal last_saved
         if is_json_object(value):
             if value.get("phase") == "source_removed":
@@ -373,6 +406,7 @@ def run(store: Store, identifier: str) -> None:
         save(folder / "state.json", job)
         last_saved = time.monotonic()
 
+    result: dict[str, Any]
     try:
         kind = job["kind"]
         if kind == "scan":
@@ -400,14 +434,14 @@ def run(store: Store, identifier: str) -> None:
                     readiness = preflight(plan, inventory, writers_reserved=True, progress=progress)
                     if not all(c["ok"] for c in readiness["checks"]):
                         raise ValueError(next(c["detail"] for c in readiness["checks"] if not c["ok"]))
-                    groups = {}
+                    groups: dict[str, list[dict[str, Any]]] = {}
                     for entry in plan["entries"]:
                         groups.setdefault(entry["performer"].casefold(), []).append(entry)
                     for info in plan.get("cleanup_directories", {}).values():
                         groups.setdefault(Path(info["source_root"]).name.casefold(), [])
                     job["telemetry"] = {"total_files": sum(e["action"] in EXECUTABLE for e in plan["entries"]),
                         "total_bytes": sum(e["source_snapshot"]["size"] for e in plan["entries"] if e["action"] in {"move", "repair_zero_byte"})}
-                    outcomes = []
+                    outcomes: list[dict[str, Any]] = []
                     for index, (performer, entries) in enumerate(groups.items(), 1):
                         progress(f"Restoring performer {index}/{len(groups)}: {performer}")
                         roots = {entry[key] for entry in entries for key in ("source_root", "destination_root")}

@@ -7,7 +7,7 @@ import logging
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from redis.exceptions import WatchError
@@ -35,6 +35,10 @@ from . import (
 from .payloads import ScrapeTaskPayload
 from .resources import terminal_job_state, window_policy
 from .task_sources import ready_tasks
+
+if TYPE_CHECKING:
+    from ultima_scraper_backend.models.backend import BackendInstance
+
 
 logger = logging.getLogger(__name__)
 
@@ -757,7 +761,7 @@ async def _yield_archived_header(storage: JobStorage, plan: dict[str, Any], *, l
 
 
 async def _dispatch_window(
-    backend, storage, job_id, window, *, activate, ready_task_ids=None,
+    backend: BackendInstance, storage, job_id: str, window, *, activate, ready_task_ids=None,
     archive_remaining: bool = False,
 ):
     await storage._client().hdel(mps_state.PLAN_KEY.format(job_id=job_id), "refill_pending")

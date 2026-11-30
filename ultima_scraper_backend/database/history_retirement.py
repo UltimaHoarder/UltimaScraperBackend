@@ -17,9 +17,12 @@ task and attempt leaves last as long as other jobs' full task history.
 
 import logging
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
 
 from .history_compaction import retention_days
@@ -137,7 +140,7 @@ def retire_after_seconds() -> int:
     return value
 
 
-def _terminal_run_locked(session, run_id, grace):
+def _terminal_run_locked(session: Session, run_id: str, grace):
     """Lock the run against reopening and check every retirement condition.
 
     The shared run lock conflicts with control and replacement paths, which
@@ -155,7 +158,7 @@ def _terminal_run_locked(session, run_id, grace):
     return run is not None and run.state in TERMINAL and run.aged and not run.deleting
 
 
-def _eligible(session, run_id, table, grace, floor):
+def _eligible(session: Session, run_id: str, table, grace, floor):
     if not _terminal_run_locked(session, run_id, grace):
         return False
     if not _owned_partition(session, run_id, table):
@@ -172,7 +175,7 @@ def _eligible(session, run_id, table, grace, floor):
     )
 
 
-def _purge_event_identities(factory, run_id, grace, deadline, cursors):
+def _purge_event_identities(factory, run_id: str, grace, deadline, cursors):
     """Resume bounded directory cleanup after the consumed leaf is gone.
 
     Stale directory entries reserve their identities and join to no event;
@@ -205,7 +208,7 @@ def _purge_event_identities(factory, run_id, grace, deadline, cursors):
     return False
 
 
-def _drop_leaf(factory, run_id, table, grace, floor):
+def _drop_leaf(factory, run_id: str, table, grace, floor):
     with factory() as session:
         if not _eligible(session, run_id, table, grace, floor):
             return False
@@ -230,7 +233,7 @@ def retire_finished_history(
     *,
     protected_run_ids=frozenset(),
     grace_seconds=None,
-    session_factory=None,
+    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
     limit=CYCLE_LIMIT,
     budget_seconds=CYCLE_BUDGET_SECONDS,
     identity_cursors=None,
@@ -311,7 +314,7 @@ def retire_finished_api_commands(
     protected_run_ids=frozenset(),
     grace_seconds=API_COMMAND_GRACE_SECONDS,
     failed_days=None,
-    session_factory=None,
+    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
     limit=API_COMMAND_CYCLE_LIMIT,
     budget_seconds=API_COMMAND_CYCLE_BUDGET_SECONDS,
 ):

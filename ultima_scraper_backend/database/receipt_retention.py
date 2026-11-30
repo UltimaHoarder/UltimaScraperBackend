@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
 
 REPLAYABLE_UPSERTS = frozenset({"upsert_user", "upsert_invalid_user"})
@@ -28,7 +31,7 @@ def retention_mode() -> str:
     return value
 
 
-def retention_minutes(session) -> int:
+def retention_minutes(session: Session) -> int:
     """job_execution.receipt_retention_minutes, read live from shared settings."""
     from ..job_system.resources import _persisted_job_execution_setting
 
@@ -141,7 +144,7 @@ def purge_receipts(
     batch_size: int = RECEIPT_BATCH_SIZE,
     cutoff: datetime | None = None,
     dry_run: bool = False,
-    session_factory=None,
+    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
     cursor: str | None = None,
     mode: str = "always",
 ) -> ReceiptPurgeResult:

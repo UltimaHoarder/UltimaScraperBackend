@@ -112,8 +112,8 @@ class PluginTaskType(ManifestModel):
         serialization_alias="task_type",
     )
     description: str = ""
-    payload_fields: list[TaskFieldDefinition] = Field(default_factory=list)
-    result_fields: list[TaskResultFieldDefinition] = Field(default_factory=list)
+    payload_fields: list[TaskFieldDefinition] = Field(default_factory=list[TaskFieldDefinition])
+    result_fields: list[TaskResultFieldDefinition] = Field(default_factory=list[TaskResultFieldDefinition])
     max_priority: int = Field(default=10, ge=0, le=100)
     handler: TaskHandler | None = None
     input_schema: dict[str, Any] | None = None
@@ -149,7 +149,7 @@ class EventSubscription(ManifestModel):
     """An event subscription declared by a plugin."""
 
     event_family: str
-    event_types: list[str] = Field(default_factory=list)
+    event_types: list[str] = Field(default_factory=list[str])
     delivery_target: str = Field(
         ...,
         description="Name of an outbound delivery target to send matched events to.",
@@ -187,7 +187,7 @@ class CallbackEndpoint(ManifestModel):
     handler_id: str = Field(..., min_length=3, max_length=64)
     description: str = ""
     auth_method: Literal["hmac", "bearer"] = "hmac"
-    payload_fields: list[TaskFieldDefinition] = Field(default_factory=list)
+    payload_fields: list[TaskFieldDefinition] = Field(default_factory=list[TaskFieldDefinition])
 
     @field_validator("handler_id")
     @classmethod
@@ -355,10 +355,10 @@ def _validate_mapping_tree(
 class RemoteRequestMapping(ManifestModel):
     """Declarative request mapping for one remote HTTP operation."""
 
-    path_params: dict[str, Any] = Field(default_factory=dict)
-    query: dict[str, Any] = Field(default_factory=dict)
-    headers: dict[str, Any] = Field(default_factory=dict)
-    body: dict[str, Any] = Field(default_factory=dict)
+    path_params: dict[str, Any] = Field(default_factory=dict[str, Any])
+    query: dict[str, Any] = Field(default_factory=dict[str, Any])
+    headers: dict[str, Any] = Field(default_factory=dict[str, Any])
+    body: dict[str, Any] = Field(default_factory=dict[str, Any])
 
     @field_validator("path_params", "query", "headers", "body")
     @classmethod
@@ -424,9 +424,9 @@ class ExecutorTaskBinding(ManifestModel):
 
     remote_match: RemoteTaskMatch
     local_task_type: str = Field(..., min_length=1, max_length=64)
-    payload_mapping: dict[str, Any] = Field(default_factory=dict)
-    defaults: dict[str, Any] = Field(default_factory=dict)
-    overrides: dict[str, Any] = Field(default_factory=dict)
+    payload_mapping: dict[str, Any] = Field(default_factory=dict[str, Any])
+    defaults: dict[str, Any] = Field(default_factory=dict[str, Any])
+    overrides: dict[str, Any] = Field(default_factory=dict[str, Any])
     task_alias: Any | None = None
     depends_on_aliases: Any | None = None
 
@@ -474,7 +474,7 @@ class ExecutorMapping(ManifestModel):
         min_length=1,
         max_length=256,
     )
-    task_bindings: list[ExecutorTaskBinding] = Field(default_factory=list)
+    task_bindings: list[ExecutorTaskBinding] = Field(default_factory=list[ExecutorTaskBinding])
 
 
 class AuthCredentialExportConfig(ManifestModel):
@@ -532,12 +532,12 @@ class CallbackRegistration(ManifestModel):
     endpoint: str = Field(default="", min_length=0)
     method: Literal["POST", "PUT"] = "POST"
     auth_scope: str | None = Field(default=None, min_length=1)
-    lifecycle_events: list[str] = Field(default_factory=list)
+    lifecycle_events: list[str] = Field(default_factory=list[str])
     generated_callback_url_source: Literal["platform_callback_url"] = (
         "platform_callback_url"
     )
     generated_secret_source: Literal["callback_secret"] = "callback_secret"
-    payload_mapping: dict[str, Any] = Field(default_factory=dict)
+    payload_mapping: dict[str, Any] = Field(default_factory=dict[str, Any])
 
     @field_validator("endpoint")
     @classmethod
@@ -623,7 +623,7 @@ class InboundCallbackMapping(ManifestModel):
 class RemoteCallbackConfig(ManifestModel):
     """Inbound callback mappings for remote delegation."""
 
-    inbound: list[InboundCallbackMapping] = Field(default_factory=list)
+    inbound: list[InboundCallbackMapping] = Field(default_factory=list[InboundCallbackMapping])
 
 
 class RemoteWebSocketReconnectPolicy(ManifestModel):
@@ -681,7 +681,7 @@ class RemoteDelegation(ManifestModel):
     external_system_url: str = Field(default="", min_length=0)
     external_system_url_setting: str | None = None
     auth: RemoteAuthConfig = Field(default_factory=RemoteAuthConfig)
-    auth_scopes: dict[str, RemoteAuthConfig] = Field(default_factory=dict)
+    auth_scopes: dict[str, RemoteAuthConfig] = Field(default_factory=dict[str, RemoteAuthConfig])
     correlation: RemoteCorrelationConfig = Field(
         default_factory=RemoteCorrelationConfig,
     )
@@ -899,7 +899,7 @@ class PluginManifest(ManifestModel):
     )
 
     # Capabilities
-    capabilities: list[PluginCapability] = Field(default_factory=list)
+    capabilities: list[PluginCapability] = Field(default_factory=list[PluginCapability])
 
     # Task types
     task_types: list[PluginTaskType] = Field(
@@ -909,13 +909,13 @@ class PluginManifest(ManifestModel):
     )
 
     # Event subscriptions
-    event_subscriptions: list[EventSubscription] = Field(default_factory=list)
+    event_subscriptions: list[EventSubscription] = Field(default_factory=list[EventSubscription])
 
     # Inbound callbacks
-    callbacks: list[CallbackEndpoint] = Field(default_factory=list)
+    callbacks: list[CallbackEndpoint] = Field(default_factory=list[CallbackEndpoint])
 
     # Outbound delivery targets
-    outbound_deliveries: list[OutboundDeliveryTarget] = Field(default_factory=list)
+    outbound_deliveries: list[OutboundDeliveryTarget] = Field(default_factory=list[OutboundDeliveryTarget])
 
     # Operational policy
     operational_policy: OperationalPolicy = Field(

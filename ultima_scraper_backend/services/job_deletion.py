@@ -1,4 +1,7 @@
+from collections.abc import Callable
 from typing import Any
+
+from sqlalchemy.orm import Session
 
 """SQL-checkpointed deletion, independent of the initiating HTTP connection."""
 
@@ -6,7 +9,7 @@ import asyncio
 import json
 import logging
 import threading
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -85,7 +88,7 @@ def _lease_heartbeat(lease):
         thread.join()
 
 
-def _cleanup_pass(session_factory=None, *, receipt_queue=None):
+def _cleanup_pass(session_factory: Callable[[], AbstractContextManager[Session]] | None = None, *, receipt_queue=None):
     from ultima_scraper_db_archive.global_db import global_session
 
     factory = session_factory or global_session
@@ -137,7 +140,7 @@ def _cleanup_pass(session_factory=None, *, receipt_queue=None):
         return _DeletionPass(tuple(finished), advanced)
 
 
-def cleanup_pending(session_factory=None, *, receipt_queue=None):
+def cleanup_pending(session_factory: Callable[[], AbstractContextManager[Session]] | None = None, *, receipt_queue=None):
     """Dispose one bounded pass and return completed job IDs."""
     return list(_cleanup_pass(session_factory, receipt_queue=receipt_queue).finished)
 

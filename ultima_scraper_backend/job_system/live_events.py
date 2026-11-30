@@ -21,6 +21,7 @@ from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import event as sa_event
+from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +50,7 @@ def install_redis(*, url: str | None = None, host: str | None = None, port: int 
     set_publisher(RedisPublisher(url=url, host=host, port=port, db=db, password=password))
 
 
-def defer(session, payload: dict[str, Any]) -> None:
+def defer(session: Session, payload: dict[str, Any]) -> None:
     """Publish ``payload`` only if ``session``'s current transaction commits."""
     if not session.info.get(_HOOKED):
         sa_event.listen(session, "after_commit", _after_commit)
@@ -58,7 +59,7 @@ def defer(session, payload: dict[str, Any]) -> None:
     session.info.setdefault(_PENDING, []).append(payload)
 
 
-def _after_commit(session) -> None:
+def _after_commit(session: Session) -> None:
     payloads = session.info.pop(_PENDING, None)
     publisher = _publisher
     if not payloads or publisher is None:
@@ -69,7 +70,7 @@ def _after_commit(session) -> None:
         logger.debug("Could not queue live task events", exc_info=True)
 
 
-def _after_rollback(session) -> None:
+def _after_rollback(session: Session) -> None:
     session.info.pop(_PENDING, None)
 
 

@@ -424,7 +424,7 @@ def _coerce_paid_content_performer(value: str | None) -> int | str | None:
         return trimmed
 
 
-async def _iter_paid_batches(authed, *, performer_id, max_items, job_id, batch_size):
+async def _iter_paid_batches(authed, *, performer_id, max_items, job_id: str, batch_size):
     iterator = getattr(authed, "iter_paid_content", None)
     if callable(iterator):
         batch = []
@@ -776,7 +776,7 @@ async def _write_scrape_evidence(writer, selection, offset, errors):
 
 
 async def _iter_content_batches(
-    user, content_type, max_items, job_id, worker_id, *, batch_size, on_progress=None
+    user, content_type, max_items, job_id: str, worker_id, *, batch_size, on_progress=None
 ) -> AsyncGenerator[list[Any]]:
     method = {
         ContentType.POSTS: "iter_posts",

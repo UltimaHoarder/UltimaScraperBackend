@@ -88,7 +88,7 @@ class RunRequest(BaseModel):
     site_name: str = "OnlyFans"
     relative_paths: list[str]
     # Chosen target drive per performer; the rest get the best drive.
-    targets: dict[str, str] = Field(default_factory=dict)
+    targets: dict[str, str] = Field(default_factory=dict[str, str])
 
 
 def _status_key(backend: BackendInstance) -> str:

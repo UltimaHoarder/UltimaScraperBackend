@@ -175,7 +175,7 @@ class StartupMigrationPreviewResponse(BaseModel):
     diff: str | None = None
     has_changes: bool = False
     can_apply: bool = False
-    output: list[str] = Field(default_factory=list)
+    output: list[str] = Field(default_factory=list[str])
     outcome: Literal["checked", "applied", "skipped"] | None = None
 
 
@@ -190,7 +190,7 @@ class StartupMigrationActionResponse(BaseModel):
 
     success: bool
     message: str
-    output: list[str] = Field(default_factory=list)
+    output: list[str] = Field(default_factory=list[str])
 
 
 def _resolve_async_database_url() -> str | None:
@@ -1201,7 +1201,7 @@ class NetworkConfig(BaseModel):
 
     max_connections: int = -1
     # Plain URLs are still accepted from older clients.
-    proxies: list[SetupProxy | str] = Field(default_factory=list)
+    proxies: list[SetupProxy | str] = Field(default_factory=list[SetupProxy | str])
     proxy_fallback: bool = False
     guest_lookup_timeout: float = 3.5
     guest_route_timeout: float = 3.0
@@ -1230,8 +1230,8 @@ class InitialSetupRequest(BaseModel):
         list[SetupAuthRequest],
         Field(default_factory=list),
     )
-    download_directories: list[str] = Field(default_factory=list)
-    staging_directories: list[StagingDirectory] = Field(default_factory=list)
+    download_directories: list[str] = Field(default_factory=list[str])
+    staging_directories: list[StagingDirectory] = Field(default_factory=list[StagingDirectory])
     hostname: str | None = None
 
 
@@ -1242,7 +1242,7 @@ class InitialSetupResponse(BaseModel):
     message: str
     is_configured: bool = False
     # Accounts that could not be added; setup itself still completed.
-    auth_errors: list[str] = Field(default_factory=list)
+    auth_errors: list[str] = Field(default_factory=list[str])
 
 
 def _deployment_backend_id() -> str | None:

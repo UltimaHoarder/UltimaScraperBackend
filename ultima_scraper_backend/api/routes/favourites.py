@@ -1,5 +1,5 @@
 """Local archive favourites; no upstream platform like/favourite actions."""
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -47,7 +47,7 @@ def status():
 @router.get("")
 def list_favourites(background_tasks: BackgroundTasks = None, site: str | None = None, entity_type: EntityType | None = None,
                     search: str = Query("", max_length=512), order: Literal["asc","desc"] = "desc",
-                    limit: int = Query(50,ge=1,le=100), cursor: str | None = Query(None,max_length=4096), advanced: dict = Depends(favourite_filters)):
+                    limit: int = Query(50,ge=1,le=100), cursor: str | None = Query(None,max_length=4096), advanced: dict[str, Any] = Depends(favourite_filters)):
     with global_session() as session:
         service.ensure_active(session, site)
         result = service.list_favourites(session,site,entity_type,search,order,limit,cursor,
@@ -58,7 +58,7 @@ def list_favourites(background_tasks: BackgroundTasks = None, site: str | None =
 
 
 @router.get("/counts")
-def counts(site: str | None = None, entity_type: EntityType | None = None, search: str = Query("",max_length=512), advanced: dict = Depends(favourite_filters)):
+def counts(site: str | None = None, entity_type: EntityType | None = None, search: str = Query("",max_length=512), advanced: dict[str, Any] = Depends(favourite_filters)):
     with global_session() as session:
         service.ensure_active(session,site)
         return service.counts(session,site,entity_type,search,advanced if is_json_object(advanced) else None)

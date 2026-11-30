@@ -23,10 +23,13 @@ migration c8a3e5f71d26's SECURITY DEFINER function instead, when it exists.
 import json
 import logging
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
 
 from .job_partitions import partition_name
 
@@ -79,7 +82,7 @@ _KEEP_TASK = """
 """
 
 
-def retention_days(session) -> int:
+def retention_days(session: Session) -> int:
     """job_execution.task_history_retention_days, read live; ``0`` disables."""
     from ..job_system.resources import _persisted_job_execution_setting
 
@@ -92,14 +95,14 @@ def retention_days(session) -> int:
     return DEFAULT_RETENTION_DAYS if days is None or days < 0 else days
 
 
-def _leaves(run_id):
+def _leaves(run_id: str):
     return (
         "management." + partition_name(run_id, "job_tasks"),
         "management." + partition_name(run_id, "execution_attempts"),
     )
 
 
-def _owns_leaves(session, run_id):
+def _owns_leaves(session: Session, run_id: str):
     """Both leaves exist and are this run's dedicated partitions."""
 
     tasks_leaf, attempts_leaf = _leaves(run_id)
@@ -116,7 +119,7 @@ def _owns_leaves(session, run_id):
     )
 
 
-def _truncate_function(session):
+def _truncate_function(session: Session):
     """Whether migration c8a3e5f71d26's owner truncate function exists."""
     info = getattr(session, "info", None)
     if info is not None and "history_truncate_function" in info:
@@ -129,7 +132,7 @@ def _truncate_function(session):
     return available
 
 
-def _set_metadata(session, run_id, value):
+def _set_metadata(session: Session, run_id: str, value):
     session.execute(
         text("""
         UPDATE management.execution_runs
@@ -143,7 +146,7 @@ def _set_metadata(session, run_id, value):
     )
 
 
-def compact_run(session, run_id, *, days, protected_run_ids=frozenset()):
+def compact_run(session: Session, run_id: str, *, days, protected_run_ids=frozenset()):
     """Rewrite one run's leaves to its kept rows. Returns counts, or ``None``.
 
     ``None`` means the run is no longer eligible. The caller commits; a lock
@@ -206,7 +209,7 @@ def compact_run(session, run_id, *, days, protected_run_ids=frozenset()):
     return counts
 
 
-def purge_identity_page(session, run_id, kind, after, limit=None):
+def purge_identity_page(session: Session, run_id: str, kind, after, limit: int | None=None):
     """Delete one keyset page of directory rows whose history row is gone.
 
     Returns ``(deleted, next_cursor)``; ``next_cursor`` is ``None`` when the
@@ -243,7 +246,7 @@ def purge_identity_page(session, run_id, kind, after, limit=None):
     return deleted, page.last
 
 
-def _purge_identities(factory, run_id, deadline):
+def _purge_identities(factory, run_id: str, deadline):
     """Clean both directories for one compacted run; True when finished."""
 
     for kind in ("task", "attempt"):
@@ -267,7 +270,7 @@ def _purge_identities(factory, run_id, deadline):
     return True
 
 
-def _metadata(session, run_id):
+def _metadata(session: Session, run_id: str):
     raw = session.scalar(
         text(
             "SELECT config_json::jsonb->'metadata'->:key FROM management.execution_runs "
@@ -282,7 +285,7 @@ def compact_finished_history(
     *,
     protected_run_ids=frozenset(),
     days=None,
-    session_factory=None,
+    session_factory: Callable[[], AbstractContextManager[Session]] | None = None,
     run_limit=RUN_LIMIT,
     budget_seconds=CYCLE_BUDGET_SECONDS,
 ):

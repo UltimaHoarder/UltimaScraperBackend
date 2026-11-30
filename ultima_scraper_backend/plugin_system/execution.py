@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sys
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -16,33 +17,50 @@ from ultima_scraper_backend.helpers.json_values import is_json_object
 
 from ..database.task_admission import create_task_plan
 from ..database.threads import run_database_call
-from ..job_system.ledger import ExecutionLedger, StaleAttempt
+from ..job_system.ledger import Claim, ExecutionLedger, StaleAttempt
 from ..job_system.models import Job, Task, TaskResult, TaskState, TaskType
 from .manifest import load_manifest_from_dict
 from .permissions import PluginCapability
+from .postgres_repository import PostgresPluginRepository
 from .sdk import SDK_VERSION, validate_schema
 
+if TYPE_CHECKING:
+    from .manifest import PluginTaskType
+    from .platform import PluginPlatform
+    from .registry import PluginRecord
+    from .services import PluginServices
 
-def validate_task(platform, plugin_id, task_type, payload):
+
+def validate_task(
+    platform: PluginServices, plugin_id: str, task_type: str, payload: dict[str, Any]
+) -> tuple[PluginRecord, PluginTaskType]:
     if len(json.dumps(payload).encode()) > 1024 * 1024:
         raise ValueError("Plugin task input exceeds 1 MiB")
     platform.submit_job(plugin_id, task_type, payload)
     record = platform._require_enabled(plugin_id)
     definition = next(
-        item for item in record.manifest.task_types if item.task_type == task_type
+        item for item in record.loaded_manifest.task_types if item.task_type == task_type
     )
     if definition.handler is None:
         raise ValueError(f"Task {task_type!r} has no execution adapter")
-    if record.manifest.sdk:
+    if record.loaded_manifest.sdk:
         platform.require_scope(plugin_id, "task_types", task_type)
     if definition.input_schema:
         validate_schema(definition.input_schema, payload)
     return record, definition
 
 
-def submit_execution(platform, plugin_id, task_type, payload, *, idempotency_key=None):
+def submit_execution(
+    platform: PluginServices,
+    plugin_id: str,
+    task_type: str,
+    payload: dict[str, Any],
+    *,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
     record, _definition = validate_task(platform, plugin_id, task_type, payload)
-    if platform.repository.storage_kind != "postgresql":
+    repository = platform.repository
+    if not isinstance(repository, PostgresPluginRepository):
         raise RuntimeError("Plugin task execution requires PostgreSQL")
     request_hash = hashlib.sha256(
         json.dumps(
@@ -69,18 +87,18 @@ def submit_execution(platform, plugin_id, task_type, payload, *, idempotency_key
         },
     )
     job = Job.create(
-        name=f"{record.manifest.display_name}: {task_type}",
+        name=f"{record.loaded_manifest.display_name}: {task_type}",
         created_by=f"plugin:{plugin_id}",
         tasks=[task],
     )
     job.job_id = job_id
     job.metadata.update(
         plugin_id=plugin_id,
-        plugin_version=record.manifest.plugin_version,
+        plugin_version=record.loaded_manifest.plugin_version,
         plugin_package_digest=digest,
         plugin_request_hash=request_hash,
     )
-    with platform.repository.session_factory() as session:
+    with repository.session_factory() as session:
         session.execute(
             text("SELECT pg_advisory_xact_lock(hashtext(:identity))"),
             {"identity": job_id},
@@ -114,13 +132,15 @@ def submit_execution(platform, plugin_id, task_type, payload, *, idempotency_key
         "job_id": job_id,
         "plugin_id": plugin_id,
         "task_type": task_type,
-        "plugin_version": record.manifest.plugin_version,
+        "plugin_version": record.loaded_manifest.plugin_version,
         "reused": False,
     }
 
 
-async def _bounded_read(stream, limit):
-    chunks = []
+async def _bounded_read(stream: asyncio.StreamReader | None, limit: int) -> bytes:
+    if stream is None:  # spawned with PIPE, so present
+        return b""
+    chunks: list[bytes] = []
     size = 0
     while chunk := await stream.read(min(65536, limit + 1 - size)):
         chunks.append(chunk)
@@ -131,8 +151,14 @@ async def _bounded_read(stream, limit):
 
 
 async def invoke_task(
-    platform, plugin_id, task_type, payload, *, digest=None, idempotency_key=None
-):
+    platform: PluginServices,
+    plugin_id: str,
+    task_type: str,
+    payload: dict[str, Any],
+    *,
+    digest: str | None = None,
+    idempotency_key: str | None = None,
+) -> Any:
     current = platform._require_enabled(plugin_id)
     if not platform._has_capability(current, PluginCapability.JOBS_SUBMIT):
         raise PermissionError("Plugin task permission was revoked")
@@ -148,12 +174,14 @@ async def invoke_task(
             raise ValueError("Pinned plugin task adapter is missing")
     else:
         current, definition = validate_task(platform, plugin_id, task_type, payload)
-        manifest = current.manifest
-    if current.manifest.sdk:
+        manifest = current.loaded_manifest
+    if current.loaded_manifest.sdk:
         platform.require_scope(plugin_id, "task_types", task_type)
     if definition.input_schema:
         validate_schema(definition.input_schema, payload)
     handler = definition.handler
+    if handler is None:
+        raise ValueError(f"Task {task_type!r} has no execution adapter")
     configuration = platform.configuration(manifest)
     if manifest.sdk:
         for name, field in manifest.sdk.configuration_schema.get(
@@ -165,6 +193,8 @@ async def invoke_task(
             manifest.sdk.configuration_schema, configuration, name="configuration"
         )
     if handler.kind == "http":
+        if handler.url is None:  # the handler validator requires one
+            raise ValueError(f"Task {task_type!r} has no HTTP endpoint")
         url = handler.url
         # Configuration placeholders are confined to explicit, validated
         # string values. The resolved URL still passes both network policies.
@@ -239,6 +269,7 @@ async def invoke_task(
             raise
         try:
             async with asyncio.timeout(handler.timeout_seconds):
+                assert process.stdin is not None  # spawned with stdin=PIPE
                 process.stdin.write(
                     json.dumps(
                         {
@@ -283,12 +314,19 @@ async def invoke_task(
 
 
 class PluginTaskRunner:
-    def __init__(self, platform, *, ledger=None):
+    def __init__(
+        self, platform: PluginPlatform, *, ledger: ExecutionLedger | None = None
+    ) -> None:
         self.platform = platform
-        self.ledger = ledger or ExecutionLedger(platform.repository.session_factory)
+        if ledger is None:
+            repository = platform.repository
+            if not isinstance(repository, PostgresPluginRepository):
+                raise RuntimeError("Plugin task execution requires PostgreSQL")
+            ledger = ExecutionLedger(repository.session_factory)
+        self.ledger = ledger
         self.owner = f"plugin-supervisor-{uuid4().hex}"
 
-    async def execute(self, claim):
+    async def execute(self, claim: Claim) -> None:
         task = Task.from_dict(claim.task)
         data = task.payload
         operation = asyncio.create_task(
@@ -322,10 +360,10 @@ class PluginTaskRunner:
         task.completed_at = task.result.completed_at
         await run_database_call(self.ledger.finish, claim, task)
 
-    async def loop(self):
+    async def loop(self) -> None:
         from ultima_scraper_api import get_enabled_sites
 
-        active = {}
+        active: dict[asyncio.Task[None], str] = {}
         try:
             while self.platform._runtime_started:
                 active = {
@@ -340,7 +378,7 @@ class PluginTaskRunner:
                         continue
                     capacity = min(
                         8 - len(active),
-                        record.manifest.operational_policy.task_concurrency
+                        record.loaded_manifest.operational_policy.task_concurrency
                         - sum(value == record.plugin_id for value in active.values()),
                     )
                     if capacity <= 0:
@@ -370,7 +408,7 @@ class PluginTaskRunner:
             await asyncio.gather(*active, return_exceptions=True)
 
 
-def _observe_execution(task):
+def _observe_execution(task: asyncio.Task[None]) -> None:
     import logging
 
     if (

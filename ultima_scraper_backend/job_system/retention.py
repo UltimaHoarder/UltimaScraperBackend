@@ -28,7 +28,7 @@ class Snapshot:
     task_manifest: str = ""
     backend_id: str = ""
     preserve_header: bool = False
-    runtime_state: dict[str, str | None] = field(default_factory=dict)
+    runtime_state: dict[str, str | None] = field(default_factory=dict[str, str | None])
 
 
 def terminal_runtime(state: dict[str, Any]) -> dict[str, str | None]:

@@ -42,9 +42,9 @@ class StorageConfigPropagation(BaseModel):
     config_version: int
     revision: str
     request_id: str
-    expected_workers: list[str] = Field(default_factory=list)
-    acknowledged_workers: list[str] = Field(default_factory=list)
-    failed_workers: list[str] = Field(default_factory=list)
+    expected_workers: list[str] = Field(default_factory=list[str])
+    acknowledged_workers: list[str] = Field(default_factory=list[str])
+    failed_workers: list[str] = Field(default_factory=list[str])
     message: str
 
 

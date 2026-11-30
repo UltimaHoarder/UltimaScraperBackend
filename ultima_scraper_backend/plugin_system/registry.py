@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import enum
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,11 +51,12 @@ class PluginRecord:
 
     def __init__(
         self,
-        manifest: PluginManifest,
+        manifest: PluginManifest | None,
         manifest_path: Path,
         *,
         status: PluginStatus = PluginStatus.DISABLED,
     ) -> None:
+        # None for a placeholder whose manifest is missing or invalid.
         self.manifest = manifest
         self.manifest_path = manifest_path
         self.status = status
@@ -65,6 +67,14 @@ class PluginRecord:
         self.revision: int = 1
 
     # ── Convenience helpers ───────────────────────────────────────────────
+
+    @property
+    def loaded_manifest(self) -> PluginManifest:
+        """The manifest of a loaded plugin; placeholders (missing or invalid
+        manifests) are never active, so enabled records always have one."""
+        if self.manifest is None:
+            raise ValueError(f"Plugin {self.plugin_id!r} has no valid manifest")
+        return self.manifest
 
     @property
     def plugin_id(self) -> str:
@@ -80,11 +90,12 @@ class PluginRecord:
     def to_dict(self) -> dict[str, Any]:
         return {
             "plugin_id": self.plugin_id,
-            "display_name": self.manifest.display_name,
-            "plugin_version": self.manifest.plugin_version,
+            # A placeholder (missing or invalid manifest) has none of these.
+            "display_name": self.manifest.display_name if self.manifest else self.plugin_id,
+            "plugin_version": self.manifest.plugin_version if self.manifest else None,
             "status": self.status.value,
-            "capabilities": [c.value for c in self.manifest.capabilities],
-            "webui": self.manifest.webui.model_dump() if self.manifest.webui else None,
+            "capabilities": [c.value for c in self.manifest.capabilities] if self.manifest else [],
+            "webui": self.manifest.webui.model_dump() if self.manifest and self.manifest.webui else None,
             "loaded_at": self.loaded_at.isoformat(),
             "enabled_at": self.enabled_at.isoformat() if self.enabled_at else None,
             "disabled_at": self.disabled_at.isoformat() if self.disabled_at else None,
@@ -93,14 +104,24 @@ class PluginRecord:
         }
 
 
+def _never_uninstalled(_plugin_id: str) -> bool:
+    return False
+
+
 class PluginRegistry:
     """In-memory registry of all known plugins."""
 
-    def __init__(self, plugins_dir: Path, *, manifest_loader=None, is_uninstalled=None) -> None:
+    def __init__(
+        self,
+        plugins_dir: Path,
+        *,
+        manifest_loader: Callable[[str, PluginManifest], PluginManifest] | None = None,
+        is_uninstalled: Callable[[str], bool] | None = None,
+    ) -> None:
         self._plugins_dir = plugins_dir
         self._plugins: dict[str, PluginRecord] = {}
         self._manifest_loader = manifest_loader
-        self._is_uninstalled = is_uninstalled or (lambda _plugin_id: False)
+        self._is_uninstalled = is_uninstalled or _never_uninstalled
 
     # ── Directory scanning ────────────────────────────────────────────────
 
@@ -182,7 +203,7 @@ class PluginRegistry:
         else:
             # Create a placeholder so operators can see the error
             placeholder = PluginRecord.__new__(PluginRecord)
-            placeholder.manifest = None  # type: ignore[assignment]
+            placeholder.manifest = None
             placeholder.manifest_path = self._plugins_dir / plugin_id / "manifest.yaml"
             placeholder.status = PluginStatus.INVALID
             placeholder.loaded_at = datetime.now(UTC)
@@ -197,7 +218,7 @@ class PluginRegistry:
         record = self._plugins.get(plugin_id)
         if record is None:
             record = PluginRecord.__new__(PluginRecord)
-            record.manifest = None  # type: ignore[assignment]
+            record.manifest = None
             record.manifest_path = self._plugins_dir / plugin_id / "manifest.yaml"
             record.loaded_at = datetime.now(UTC)
             record.enabled_at = None
@@ -291,7 +312,7 @@ class PluginRegistry:
         record = self._plugins.get(plugin_id)
         if record is None or not record.is_active:
             return False
-        return any(c.value == capability for c in record.manifest.capabilities)
+        return any(c.value == capability for c in record.loaded_manifest.capabilities)
 
     # ── Internal helpers ──────────────────────────────────────────────────
 

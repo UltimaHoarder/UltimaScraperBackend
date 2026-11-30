@@ -529,7 +529,7 @@ class UsernameDirectoryScan:
     matches: list[UsernameDirectoryResult]
     checked_patterns: list[str]
     rel_pattern: str
-    unavailable_roots: list[str] = field(default_factory=list)
+    unavailable_roots: list[str] = field(default_factory=list[str])
 
 
 def _scan_root_for_patterns(

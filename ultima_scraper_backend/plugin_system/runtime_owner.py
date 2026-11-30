@@ -12,13 +12,16 @@ import os
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, BinaryIO, Self
+from typing import TYPE_CHECKING, Any, BinaryIO, Self
 
 from ultima_scraper_core.processes import finish_owned
 
 from ..database.threads import run_database_call
 from .recovery import error_summary
 from .watcher import PluginFileWatcher
+
+if TYPE_CHECKING:
+    from .durable_repository import DurablePluginRepository
 
 logger = logging.getLogger(__name__)
 
@@ -222,22 +225,22 @@ class PluginRuntimeCoordinator:
 class DatabaseRuntimeOwnership:
     """A transaction-pooled, expiring lease shared across supervisor hosts."""
 
-    def __init__(self, repository, owner):
+    def __init__(self, repository: DurablePluginRepository, owner: str) -> None:
         self.repository = repository
         self.owner = owner
-        self.token = None
+        self.token: str | None = None
 
     @property
-    def is_owner(self):
+    def is_owner(self) -> bool:
         return self.token is not None
 
-    def try_acquire(self):
+    def try_acquire(self) -> bool:
         self.token = self.repository.acquire_lease(
             "plugin-supervisor", self.owner, token=self.token
         )
         return self.token is not None
 
-    def release(self):
+    def release(self) -> None:
         if self.token:
             self.repository.release_lease("plugin-supervisor", self.token)
         self.token = None

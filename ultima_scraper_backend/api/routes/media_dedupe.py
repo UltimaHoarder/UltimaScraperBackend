@@ -46,7 +46,7 @@ class ApplyRequest(BaseModel):
 
 class IgnoredMounts(BaseModel):
     # Mount points or folders whose files the scan and runs leave alone.
-    paths: list[str] = Field(default_factory=list)
+    paths: list[str] = Field(default_factory=list[str])
 
 
 def _redis(backend: BackendInstance) -> Any | None:

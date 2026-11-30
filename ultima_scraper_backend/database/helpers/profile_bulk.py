@@ -72,15 +72,15 @@ def bulk_profiles_enabled() -> bool:
 class BulkProfileWrite:
     """Rows for the profiles that skip the ORM, grouped by statement."""
 
-    indices: set[int] = field(default_factory=set)
-    users_new: list[dict[str, Any]] = field(default_factory=list)
-    users_update: list[dict[str, Any]] = field(default_factory=list)
-    histo: list[dict[str, Any]] = field(default_factory=list)
-    infos_new: list[dict[str, Any]] = field(default_factory=list)
-    infos_update: list[dict[str, Any]] = field(default_factory=list)
-    media: list[dict[str, Any]] = field(default_factory=list)
-    websites: list[dict[str, Any]] = field(default_factory=list)
-    socials: list[dict[str, Any]] = field(default_factory=list)
+    indices: set[int] = field(default_factory=set[int])
+    users_new: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    users_update: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    histo: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    infos_new: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    infos_update: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    media: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    websites: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    socials: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
 
 
 def _dialect() -> Any:

@@ -143,7 +143,7 @@ class WebhookDeliveryService:
         self.get_config = get_config
         self.config: Any = None
         self.queue: asyncio.Queue[Delivery] = asyncio.Queue(maxsize=1000)
-        self.tasks: list[asyncio.Task] = []
+        self.tasks: list[asyncio.Task[Any]] = []
         self.session: aiohttp.ClientSession | None = None
         self.resolver: PublicDestinationResolver | None = None
 

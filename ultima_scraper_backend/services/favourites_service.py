@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import exists, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 from ultima_scraper_db_archive import UserModel
 from ultima_scraper_db_archive.favourites_models import SITES, TARGETS, FavouriteModel
 
@@ -19,7 +20,7 @@ def validate_key(site: str, entity_type: str, entity_id: int | None = None) -> N
         raise HTTPException(422, "Unsupported favourite entity key")
 
 
-def ensure_active(session, site: str | None = None) -> None:
+def ensure_active(session: Session, site: str | None = None) -> None:
     if site is not None and site not in SITES:
         raise HTTPException(422, "Unsupported site")
     session.execute(text("SELECT pg_advisory_xact_lock_shared(hashtextextended('ultima:favourites:cutover',0))"))
@@ -36,7 +37,7 @@ def user_expression(site: str):
     return exists(select(1).where(FavouriteModel.site == site, FavouriteModel.entity_type == "user", FavouriteModel.entity_id == UserModel.id))
 
 
-def user_states(session, site: str, users) -> set[int]:
+def user_states(session: Session, site: str, users) -> set[int]:
     users = list(users)
     ensure_active(session, site)
     ids = [u.id for u in users]
@@ -45,11 +46,11 @@ def user_states(session, site: str, users) -> set[int]:
     return set(session.execute(select(FavouriteModel.entity_id).where(FavouriteModel.site == site, FavouriteModel.entity_type == "user", FavouriteModel.entity_id.in_(ids))).scalars())
 
 
-def user_state(session, site: str, user) -> bool:
+def user_state(session: Session, site: str, user) -> bool:
     return user.id in user_states(session, site, [user])
 
 
-def state(session, site: str, entity_type: str, entity_id: int) -> dict:
+def state(session: Session, site: str, entity_type: str, entity_id: int) -> dict[str, Any]:
     validate_key(site, entity_type, entity_id)
     row = session.execute(text("SELECT id,created_at,created_at_source FROM management.favourites WHERE site=:site AND entity_type=:kind AND entity_id=:entity_id"), {"site": site, "kind": entity_type, "entity_id": entity_id}).mappings().first()
     return {"site": site, "entity_type": entity_type, "entity_id": entity_id,
@@ -58,7 +59,7 @@ def state(session, site: str, entity_type: str, entity_id: int) -> dict:
             "created_at_source": row["created_at_source"] if row else None}
 
 
-def set_state(session, site: str, entity_type: str, entity_id: int, desired: bool, expected: bool | None = None) -> dict:
+def set_state(session: Session, site: str, entity_type: str, entity_id: int, desired: bool, expected: bool | None = None) -> dict[str, Any]:
     validate_key(site, entity_type, entity_id)
     # Lock lasts until the caller commits. Both absent and present records use
     # the same key; duplicate retries cannot reset their creation timestamp.
@@ -83,12 +84,12 @@ def set_state(session, site: str, entity_type: str, entity_id: int, desired: boo
     return state(session, site, entity_type, entity_id)
 
 
-def set_user_state(session, site: str, user, desired: bool) -> None:
+def set_user_state(session: Session, site: str, user, desired: bool) -> None:
     ensure_active(session, site)
     set_state(session, site, "user", user.id, desired)
 
 
-def batch_states(session, keys: list[dict]) -> list[dict]:
+def batch_states(session: Session, keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if len(keys) > 200:
         raise HTTPException(422, "At most 200 favourite keys")
     for key in keys:
@@ -108,7 +109,7 @@ def batch_states(session, keys: list[dict]) -> list[dict]:
     return result
 
 
-def filters(site: str | None, entity_type: str | None, search: str, advanced: dict | None = None) -> tuple[str, dict]:
+def filters(site: str | None, entity_type: str | None, search: str, advanced: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     if site is not None and site not in SITES:
         raise HTTPException(422, "Unsupported site")
     if entity_type is not None and entity_type not in TARGETS:
@@ -171,7 +172,7 @@ def filters(site: str | None, entity_type: str | None, search: str, advanced: di
     return " AND ".join(clauses), params
 
 
-def decode_cursor(cursor: str, signature: list) -> dict:
+def decode_cursor(cursor: str, signature: list[Any]) -> dict[str, Any]:
     try:
         payload = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
         if payload["filters"] != signature:
@@ -187,7 +188,7 @@ def decode_cursor(cursor: str, signature: list) -> dict:
         raise HTTPException(400, "Invalid favourites cursor") from exc
 
 
-def list_favourites(session, site=None, entity_type=None, search="", order="desc", limit=50, cursor=None, advanced=None) -> dict:
+def list_favourites(session: Session, site=None, entity_type=None, search="", order="desc", limit: int=50, cursor=None, advanced=None) -> dict[str, Any]:
     if order not in {"asc", "desc"} or not 1 <= limit <= 100:
         raise HTTPException(422, "Invalid pagination")
     search = search.strip()
@@ -222,7 +223,7 @@ def list_favourites(session, site=None, entity_type=None, search="", order="desc
     return {"items": items, "has_more": has_more, "next_cursor": next_cursor}
 
 
-def counts(session, site=None, entity_type=None, search="", advanced=None) -> dict:
+def counts(session: Session, site=None, entity_type=None, search="", advanced=None) -> dict[str, Any]:
     where, params = filters(site,entity_type,search.strip(),advanced)
     rows = session.execute(text(f"SELECT entity_type,count(*) AS count FROM management.favourites f WHERE {where} GROUP BY entity_type"), params).all()
     by_type = {kind:0 for kind in TARGETS}
@@ -230,7 +231,7 @@ def counts(session, site=None, entity_type=None, search="", advanced=None) -> di
     return {"total": sum(by_type.values()), "by_type": by_type}
 
 
-def resolve_metadata(session, rows, *, favourite_users: bool = True) -> dict:
+def resolve_metadata(session: Session, rows, *, favourite_users: bool = True) -> dict[tuple[str, str, int], dict[str, Any]]:
     """Three bounded SQL statements for any mix of sites/types/page size."""
     if not rows:
         return {}

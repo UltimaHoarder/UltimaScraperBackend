@@ -109,15 +109,15 @@ class FileMove:
 class ConsolidationPlan:
     performer: SplitPerformer
     target: PerformerFolder | None
-    folder_bytes: dict[Path, int] = field(default_factory=dict)
-    folder_files: dict[Path, int] = field(default_factory=dict)
-    moves: list[FileMove] = field(default_factory=list)
+    folder_bytes: dict[Path, int] = field(default_factory=dict[Path, int])
+    folder_files: dict[Path, int] = field(default_factory=dict[Path, int])
+    moves: list[FileMove] = field(default_factory=list[FileMove])
     reason: str = ""
     # Per drive: usable free bytes (None when unreadable) and its reserve.
-    folder_free: dict[Path, int | None] = field(default_factory=dict)
-    folder_reserve: dict[Path, int] = field(default_factory=dict)
+    folder_free: dict[Path, int | None] = field(default_factory=dict[Path, int | None])
+    folder_reserve: dict[Path, int] = field(default_factory=dict[Path, int])
     # Per drive: bytes that would move there if it were the target.
-    folder_needed: dict[Path, int] = field(default_factory=dict)
+    folder_needed: dict[Path, int] = field(default_factory=dict[Path, int])
     # Bytes the move adds to the target drive.
     needed: int = 0
     # The move fits only by using some of the target drive's reserve.
@@ -134,9 +134,9 @@ class ConsolidationResult:
     moved: int = 0
     moved_bytes: int = 0
     duplicates: int = 0
-    conflicts: list[str] = field(default_factory=list)
+    conflicts: list[str] = field(default_factory=list[str])
     skipped: int = 0
-    failed: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list[str])
 
 
 def _usable_site_names(setup: DownloadPathSetup, site_name: str) -> list[str]:

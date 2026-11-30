@@ -172,7 +172,7 @@ class WebSocketSessionRecord:
     last_heartbeat_at: str | None = None
     reconnect_attempts: int = 0
     last_error: str | None = None
-    backlog: list[WebSocketMessageRecord] = field(default_factory=list)
+    backlog: list[WebSocketMessageRecord] = field(default_factory=list[WebSocketMessageRecord])
     updated_at: str = field(default_factory=lambda: _utcnow().isoformat())
 
     def touch(self) -> None:
@@ -225,7 +225,7 @@ class WebSocketSessionRecord:
 class CallbackRegistrationRecord:
     plugin_id: str
     endpoint: str
-    lifecycle_events: list[str] = field(default_factory=list)
+    lifecycle_events: list[str] = field(default_factory=list[str])
     registered: bool = False
     last_attempt_at: str | None = None
     last_success_at: str | None = None

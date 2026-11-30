@@ -73,7 +73,7 @@ class RetryJobRequest(BaseModel):
 class DeleteJobsRequest(BaseModel):
     """Request to remove selected jobs or jobs older than a cutoff."""
 
-    job_ids: list[str] = Field(default_factory=list, max_length=200)
+    job_ids: list[str] = Field(default_factory=list[str], max_length=200)
     older_than_hours: int | None = Field(default=None, gt=0)
 
 
@@ -87,7 +87,7 @@ class DeleteJobsResponse(BaseModel):
     requested: int
     deleted: int
     failed: int
-    failures: list[DeleteJobFailure] = Field(default_factory=list)
+    failures: list[DeleteJobFailure] = Field(default_factory=list[DeleteJobFailure])
 
 
 class TaskSummary(BaseModel):
@@ -113,14 +113,14 @@ class TaskStats(BaseModel):
     deferred: int = 0
     completed: int = 0
     failed: int = 0
-    task_type_counts: dict[str, int] = Field(default_factory=dict)
+    task_type_counts: dict[str, int] = Field(default_factory=dict[str, int])
 
 
 class JobErrorStats(BaseModel):
     """Aggregated error counts grouped by normalized message."""
 
     total: int = 0
-    groups: dict[str, int] = Field(default_factory=dict)
+    groups: dict[str, int] = Field(default_factory=dict[str, int])
 
 
 class JobResponse(BaseModel):
@@ -232,12 +232,12 @@ class JobRuntimeTelemetry(BaseModel):
     mean_task_duration_ms: float | None = None
     mean_queue_wait_ms: float | None = None
     mean_setup_ms: float | None = None
-    setup_subphases: dict[str, dict[str, float | int]] = Field(default_factory=dict)
+    setup_subphases: dict[str, dict[str, float | int]] = Field(default_factory=dict[str, dict[str, float | int]])
     mean_handler_ms: float | None = None
     mean_handler_exclusive_ms: float | None = None
-    guest_auth_stats: dict[str, dict[str, float]] = Field(default_factory=dict)
-    terminal_stats: dict[str, dict[str, float]] = Field(default_factory=dict)
-    ledger_stats: dict[str, dict[str, float]] = Field(default_factory=dict)
+    guest_auth_stats: dict[str, dict[str, float]] = Field(default_factory=dict[str, dict[str, float]])
+    terminal_stats: dict[str, dict[str, float]] = Field(default_factory=dict[str, dict[str, float]])
+    ledger_stats: dict[str, dict[str, float]] = Field(default_factory=dict[str, dict[str, float]])
     mean_handler_guest_init_ms: float | None = None
     handler_guest_init_count: int = 0
     mean_handler_initial_lookup_ms: float | None = None
@@ -270,7 +270,7 @@ class JobRuntimeTelemetry(BaseModel):
     writer_result_cache_hits: int = 0
     writer_receipt_fallbacks: int = 0
     writer_result_cache_hit_ratio: float | None = None
-    writer_split_missing_reasons: dict[str, int] = Field(default_factory=dict)
+    writer_split_missing_reasons: dict[str, int] = Field(default_factory=dict[str, int])
     writer_operation_stats: dict[str, dict[str, float | int]] = Field(
         default_factory=dict
     )
@@ -406,7 +406,7 @@ class JobDetailResponse(BaseModel):
     tasks: list[TaskDetail] = []
     task_stats: TaskStats = Field(default_factory=TaskStats)
     task_stats_observed_at_ms: int | None = None
-    mps_refill_trace: list[MPSRefillTraceEvent] = Field(default_factory=list)
+    mps_refill_trace: list[MPSRefillTraceEvent] = Field(default_factory=list[MPSRefillTraceEvent])
     error_stats: JobErrorStats = Field(default_factory=JobErrorStats)
     run_count: int = 0
     last_ran_at: str | None = None

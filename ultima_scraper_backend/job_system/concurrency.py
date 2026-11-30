@@ -102,8 +102,8 @@ class DownloadLockManager:
     """
 
     # Lock storage: key -> (asyncio.Lock, LockInfo | None)
-    _locks: dict[str, asyncio.Lock] = field(default_factory=dict)
-    _lock_info: dict[str, LockInfo] = field(default_factory=dict)
+    _locks: dict[str, asyncio.Lock] = field(default_factory=dict[str, asyncio.Lock])
+    _lock_info: dict[str, LockInfo] = field(default_factory=dict[str, LockInfo])
     _meta_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @staticmethod

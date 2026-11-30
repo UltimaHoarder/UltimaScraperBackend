@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from ultima_scraper_backend.helpers.json_values import is_json_object
 
@@ -65,7 +66,7 @@ def profile_completion_intent(task, result, *, execution_key, operation, site):
     }
 
 
-def read_committed_profile_completion(session, run_id, task, intent):
+def read_committed_profile_completion(session: Session, run_id: str, task, intent):
     if intent is None or not is_final_profile(task):
         return None
     if not is_json_object(intent) or intent.get("version") != 1:
