@@ -15,8 +15,14 @@ from urllib.parse import urlparse
 
 from ultima_scraper_backend.config import UltimaScraperCollectionConfig
 
+from ....helpers.json_values import (
+    is_json_array,
+    is_json_object,
+    json_array,
+    json_object,
+)
 from ...models import TaskExecutionError, TaskRunContext
-from .types import FilesInput, MediaEntry
+from .types import MediaEntry
 
 logger = logging.getLogger(__name__)
 
@@ -52,67 +58,50 @@ def ensure_config(context: TaskRunContext) -> UltimaScraperCollectionConfig:
     return UltimaScraperCollectionConfig.load_or_create_default_config()
 
 
-def normalise_files(files: FilesInput) -> list[MediaEntry]:
-    """
-    Normalise various input formats into a flat list of MediaEntry dicts.
+def _entry(value: object) -> dict[str, Any]:
+    if not is_json_object(value) or ("filename" not in value and "url" not in value):
+        raise TaskExecutionError("Download file entry requires 'filename' or 'url'")
+    return value
 
-    Supports:
+
+def normalise_files(files: object) -> list[dict[str, Any]]:
+    """
+    Normalise decoded task output into a flat list of media entry dicts.
+
+    Supports (see ``FilesInput``):
     1. ScrapeTaskOutput format: {"content_by_auth": {"auth_name": {"media_urls": {...}}}}
-    2. List[MediaEntry]: Direct list of media entries
-    3. Dict[str, MediaEntry]: Mapping of IDs to media entries
+    2. A list of media entries
+    3. A mapping of IDs to media entries
 
     Args:
-        files: Input in one of the supported formats
+        files: Input in one of the supported formats, as decoded JSON
 
     Returns:
-        Flat list of MediaEntry dictionaries
+        Flat list of media entry dicts (``MediaEntry`` fields)
 
     Raises:
         TaskExecutionError: If input format is invalid or unsupported
     """
-    result: list[MediaEntry] = []
+    result: list[dict[str, Any]] = []
 
     # Handle ScrapeTaskOutput format (nested dict from scrape handler)
-    if isinstance(files, dict) and "content_by_auth" in files:
-        content_by_auth = files["content_by_auth"]
-        for auth_name, content_data in content_by_auth.items():
-            content_dict = cast(dict[str, Any], content_data)
-            media_urls_raw = content_dict.get("media_urls")
-            if media_urls_raw is None:
-                logger.warning(
-                    f"media_urls missing for {auth_name}"
-                )
+    if is_json_object(files) and "content_by_auth" in files:
+        for auth_name, content_data in json_object(files["content_by_auth"]).items():
+            media_urls_by_type = json_object(content_data).get("media_urls")
+            if media_urls_by_type is None:
+                logger.warning(f"media_urls missing for {auth_name}")
                 continue
-            media_urls_by_type = cast(dict[str, list[MediaEntry]], media_urls_raw)
-
             # Iterate through content types (posts, messages, etc.)
-            for urls in media_urls_by_type.values():
-                result.extend(urls)
-
+            for urls in json_object(media_urls_by_type).values():
+                result.extend(json_array(urls))
         return result
 
-    # Handle list input
-    if not hasattr(files, "__iter__") or isinstance(files, (str, bytes)):
-        raise TaskExecutionError(f"files must be iterable, got {type(files)}")
-
-    if isinstance(files, list):
-        for entry in files:
-            # Require either 'filename' or 'url' to identify the resource
-            if "filename" not in entry and "url" not in entry:
-                raise TaskExecutionError(
-                    "Download file entry requires 'filename' or 'url'"
-                )
-            result.append(entry)
-        return result
-
-    # Remaining supported input is a mapping of id -> entry.
-    for entry in files.values():
-        if "filename" not in entry and "url" not in entry:
-            raise TaskExecutionError(
-                "Download file entry requires 'filename' or 'url'"
-            )
-        result.append(entry)
-    return result
+    if is_json_array(files):
+        return [_entry(entry) for entry in files]
+    if is_json_object(files):
+        # A mapping of id -> entry.
+        return [_entry(entry) for entry in files.values()]
+    raise TaskExecutionError(f"files must be a list or mapping, got {type(files)}")
 
 
 def coerce_bytes(entry: MediaEntry) -> bytes:

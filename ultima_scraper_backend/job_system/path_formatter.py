@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import re
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,7 +46,8 @@ class FormatAttributes:
     content_type = "{content_type}"
     content_value = "{content_value}"
     content_text = "{content_text}"
-    content_date = "{content_date}"
+    # The placeholder until a path is rendered; then the content's date.
+    content_date: str | datetime = "{content_date}"
     media_id = "{media_id}"
     media_type = "{media_type}"
     media_filename = "{media_filename}"

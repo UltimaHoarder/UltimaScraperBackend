@@ -7,12 +7,16 @@ both rows and text bytes before retrieving payloads from PostgreSQL.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
+    ColumnElement,
+    FromClause,
+    Table,
     and_,
     bindparam,
     case,
@@ -24,7 +28,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import DeclarativeBase, QueryableAttribute, Session
 from ultima_scraper_core import runtime_env_value
 from ultima_scraper_db_archive.global_db import (
     TaskMediaEvidenceModel as Evidence,
@@ -38,6 +42,11 @@ from ultima_scraper_db_archive.global_db import (
 from ultima_scraper_db_archive.global_db import (
     global_session,
 )
+
+from ..helpers.errors import UnsupportedObjectError
+
+if TYPE_CHECKING:
+    from ..job_system.metadata_models import ContentMetadata
 
 
 def positive_budget(name: str, fallback: int) -> int:
@@ -74,11 +83,21 @@ def _date(value: str | datetime) -> datetime:
     return result if result.tzinfo else result.replace(tzinfo=UTC)
 
 
+def _table(model: type[DeclarativeBase]) -> Table:
+    """The model's Table; inserts and updates need it rather than a FromClause."""
+    table = model.__table__
+    if not isinstance(table, Table):
+        raise UnsupportedObjectError(f"{model.__name__} is not mapped to a table")
+    return table
+
+
 def _json(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
 
 
-def _text_size(column):
+def _text_size(
+    column: ColumnElement[Any] | QueryableAttribute[Any],
+) -> ColumnElement[int]:
     return func.octet_length(func.coalesce(column, ""))
 
 
@@ -94,7 +113,7 @@ class BoundedPreview:
         self.bytes = 0
         self.full = False
 
-    def extend(self, values):
+    def extend(self, values: Iterable[Any]) -> None:
         for value in values:
             self.count += 1
             if self.full or len(self.values) >= self.limit:
@@ -107,10 +126,10 @@ class BoundedPreview:
                 self.full = True
 
 
-def _bounded_ids(rows, max_bytes: int) -> list[int]:
+def _bounded_ids(rows: Iterable[Sequence[Any]], max_bytes: int) -> list[int]:
     if max_bytes <= 0:
         raise ValueError("Media page byte budget must be positive")
-    selected = []
+    selected: list[int] = []
     used = 0
     for identifier, size in rows:
         if used + int(size) > max_bytes:
@@ -125,14 +144,14 @@ def _bounded_ids(rows, max_bytes: int) -> list[int]:
     return selected
 
 
-def _missing_bytes(media):
+def _missing_bytes(media: FromClause) -> ColumnElement[int]:
     """Bytes of the media not downloaded yet: what a destination must still hold."""
     return func.coalesce(
         func.sum(case((media.c.downloaded.is_(True), 0), else_=media.c.size)), 0
     )
 
 
-def _totals(row) -> dict[str, int]:
+def _totals(row: Sequence[Any]) -> dict[str, int]:
     # bytes: everything selected (progress); missing_bytes: what still needs room.
     return {
         "count": int(row[0]),
@@ -143,11 +162,18 @@ def _totals(row) -> dict[str, int]:
 
 
 class MediaSelectionStore:
-    def __init__(self, session_factory: Callable = global_session):
+    def __init__(
+        self,
+        session_factory: Callable[
+            [], AbstractContextManager[Session]
+        ] = global_session,
+    ) -> None:
         self.session_factory = session_factory
 
     @staticmethod
-    def ensure(session: Session, spec: Mapping[str, Any], *, writing: bool = True):
+    def ensure(
+        session: Session, spec: Mapping[str, Any], *, writing: bool = True
+    ) -> dict[str, Any]:
         values = {
             key: spec[key]
             for key in ("selection_id", "job_id", "task_id", "site", "auth_id")
@@ -183,7 +209,7 @@ class MediaSelectionStore:
     def upsert_rows(session: Session, rows: Sequence[dict[str, Any]]) -> None:
         if not rows:
             return
-        statement = insert(Media.__table__)
+        statement = insert(_table(Media))
         incoming = statement.excluded
         newer = tuple_(incoming.content_created_at, incoming.content_id) > tuple_(
             Media.content_created_at, Media.content_id
@@ -211,10 +237,16 @@ class MediaSelectionStore:
         session.execute(statement, list(rows))
 
     @classmethod
-    def add_content(cls, session: Session, spec, items, content_type: str):
+    def add_content(
+        cls,
+        session: Session,
+        spec: Mapping[str, Any],
+        items: Iterable[Mapping[str, Any]],
+        content_type: str,
+    ) -> None:
         cls.ensure(session, spec)
         content_type = normalize_content_type(content_type)
-        rows = []
+        rows: list[dict[str, Any]] = []
         for item in items:
             created_at = _date(item["created_at"])
             for media in item.get("media") or ():
@@ -237,7 +269,7 @@ class MediaSelectionStore:
     @staticmethod
     def put_evidence(
         session: Session, selection_id: str, kind: str, offset: int, values: Sequence[Any]
-    ):
+    ) -> None:
         if kind not in {"errors", "download_results", "files"} or offset < 0:
             raise ValueError("Invalid media evidence category or offset")
         rows = [
@@ -250,7 +282,7 @@ class MediaSelectionStore:
             for i, value in enumerate(values)
         ]
         if rows:
-            statement = insert(Evidence.__table__)
+            statement = insert(_table(Evidence))
             session.execute(
                 statement.on_conflict_do_update(
                     index_elements=[
@@ -271,7 +303,7 @@ class MediaSelectionStore:
         task_id: str | None = None,
         site: str | None = None,
         auth_id: int | None = None,
-    ):
+    ) -> dict[str, Any]:
         with self.session_factory() as session:
             row = (
                 session.execute(
@@ -293,7 +325,7 @@ class MediaSelectionStore:
             return dict(row)
 
     @staticmethod
-    def seal(session: Session, spec):
+    def seal(session: Session, spec: Mapping[str, Any]) -> dict[str, Any]:
         plan = MediaSelectionStore.ensure(session, spec, writing=False)
         if not plan["ready"]:
             total = session.scalar(
@@ -319,7 +351,7 @@ class MediaSelectionStore:
         limit: int,
         max_bytes: int,
         session: Session | None = None,
-    ):
+    ) -> list[dict[str, Any]]:
         from contextlib import nullcontext
 
         if limit <= 0:
@@ -360,7 +392,7 @@ class MediaSelectionStore:
         after: int = -1,
         limit: int,
         max_bytes: int,
-    ):
+    ) -> dict[str, Any]:
         if limit <= 0 or kind not in {"errors", "download_results", "files"}:
             raise ValueError("Invalid evidence page request")
         conditions = (
@@ -401,7 +433,7 @@ class MediaSelectionStore:
             }
 
     @staticmethod
-    def _content_table(content_type: str):
+    def _content_table(content_type: str) -> tuple[Table, str]:
         from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates import (
             postgres_site as models,
         )
@@ -417,8 +449,16 @@ class MediaSelectionStore:
 
     @classmethod
     def archive_page(
-        cls, session: Session, spec, *, user_id, content_type, cursor, limit: int, content_ids=None
-    ):
+        cls,
+        session: Session,
+        spec: Mapping[str, Any],
+        *,
+        user_id: int,
+        content_type: str,
+        cursor: Sequence[Any] | None,
+        limit: int,
+        content_ids: Sequence[int] | None = None,
+    ) -> dict[str, Any]:
         """Select a bounded number of content IDs; media stays in SQL during staging."""
         from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates import (
             postgres_site as models,
@@ -437,7 +477,7 @@ class MediaSelectionStore:
         if cursor:
             conditions.append(
                 tuple_(content.c.created_at, content.c.id)
-                < tuple_(_date(cursor[0]), int(cursor[1]))
+                < tuple_(literal(_date(cursor[0])), literal(int(cursor[1])))
             )
         page = session.execute(
             select(content.c.id, content.c.created_at)
@@ -470,7 +510,7 @@ class MediaSelectionStore:
         chosen = chosen.distinct(media.c.id).order_by(
             media.c.id, content.c.created_at.desc(), content.c.id.desc()
         )
-        statement = insert(Media.__table__).from_select(
+        statement = insert(_table(Media)).from_select(
             [
                 "selection_id",
                 "user_id",
@@ -508,14 +548,22 @@ class MediaSelectionStore:
         }
 
     @classmethod
-    def _download_query(cls, selection_id, user_id, content_type, auth_id):
+    def _download_query(
+        cls, selection_id: str, user_id: int, content_type: str, auth_id: int | None
+    ) -> tuple[
+        FromClause,
+        list[ColumnElement[Any]],
+        ColumnElement[int],
+        tuple[ColumnElement[bool], ...],
+        Table,
+    ]:
         from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates import (
             postgres_site as models,
         )
 
         content_type = normalize_content_type(content_type)
         content, _ = cls._content_table(content_type)
-        media = models.MediaModel.__table__
+        media = _table(models.MediaModel)
         urls = models.MediaUrlModel.__table__
         drm_table = models.DRMManifestModel.__table__
         drm = (
@@ -541,7 +589,7 @@ class MediaSelectionStore:
         ]
         media_columns = [column.label("media_" + column.name) for column in media.c]
         drm_columns = [column.label("drm_" + column.name) for column in drm.c]
-        columns = [
+        columns: list[ColumnElement[Any]] = [
             Media.media_id.label("selected_id"),
             Media.url.label("selected_url"),
             Media.drm_json.label("selected_drm"),
@@ -576,9 +624,15 @@ class MediaSelectionStore:
         )
         return source, columns, size, filters, media
 
-    def download_target_page(self, selection_id, *, after=None, limit: int):
+    def download_target_page(
+        self,
+        selection_id: str,
+        *,
+        after: Sequence[Any] | None = None,
+        limit: int,
+    ) -> list[tuple[Any, ...]]:
         """Page distinct author/type pairs using the existing selection key."""
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        if isinstance(limit, bool) or limit <= 0:
             raise ValueError("Download target page size must be positive")
         conditions = [Media.selection_id == selection_id]
         if after is not None:
@@ -595,7 +649,7 @@ class MediaSelectionStore:
                 )
             ]
 
-    def feed_download_totals(self, selection_id):
+    def feed_download_totals(self, selection_id: str) -> dict[str, int]:
         from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates import (
             postgres_site as models,
         )
@@ -614,7 +668,14 @@ class MediaSelectionStore:
             ).one()
             return _totals(row)
 
-    def download_totals(self, selection_id, *, user_id, content_type, auth_id):
+    def download_totals(
+        self,
+        selection_id: str,
+        *,
+        user_id: int,
+        content_type: str,
+        auth_id: int | None,
+    ) -> dict[str, int]:
         from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates import (
             postgres_site as models,
         )
@@ -647,8 +708,16 @@ class MediaSelectionStore:
             return _totals(row)
 
     def download_page(
-        self, selection_id, *, user_id, content_type, auth_id, after, limit: int, max_bytes
-    ):
+        self,
+        selection_id: str,
+        *,
+        user_id: int,
+        content_type: str,
+        auth_id: int | None,
+        after: int,
+        limit: int,
+        max_bytes: int,
+    ) -> list[ContentMetadata]:
         from ..job_system.metadata_models import ContentMetadata
 
         if limit <= 0:
@@ -675,7 +744,7 @@ class MediaSelectionStore:
                 .where(*filters, Media.media_id.in_(ids))
                 .order_by(Media.media_id)
             ).mappings()
-            result = []
+            result: list[ContentMetadata] = []
             for row in rows:
                 content = {
                     key.removeprefix("content_"): value
@@ -721,7 +790,9 @@ class MediaSelectionStore:
                 )
             return result
 
-    def mutate(self, session: Session, spec, payload):
+    def mutate(
+        self, session: Session, spec: Mapping[str, Any], payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
         action = payload["action"]
         if action == "seal":
             plan = self.seal(session, spec)
@@ -781,7 +852,7 @@ class MediaSelectionStore:
             }
         if action == "legacy_urls":
             self.ensure(session, spec)
-            table = Media.__table__
+            table = _table(Media)
             rows = [
                 {"selected_media_id": int(row["media_id"]), "selected_url": row["url"]}
                 for row in payload["rows"]

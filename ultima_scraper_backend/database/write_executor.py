@@ -14,13 +14,18 @@ from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import ParseResult, urlparse
 
+from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import Session, select
 
 from ..helpers.errors import InvalidValueTypeError
+from ..helpers.json_values import is_dict, is_item_collection, is_mapping
 from .write_queue import WRITE_TIMING_KEY, DatabaseWriteCommand, DatabaseWriteOperation
+
+if TYPE_CHECKING:
+    from .base_manager import BaseDatabaseManager
 
 logger = logging.getLogger(__name__)
 
@@ -70,15 +75,15 @@ def _json_value(value: Any) -> Any:
         return value.isoformat()
     if isinstance(value, (Path, Enum)):
         return str(value.value if isinstance(value, Enum) else value)
-    if isinstance(value, Mapping):
+    if is_mapping(value):
         return {
             str(key).replace("\x00", ""): _json_value(item)
             for key, item in value.items()
         }
-    if isinstance(value, (list, tuple, set)):
+    if is_item_collection(value):
         return [_json_value(item) for item in value]
     raw = getattr(value, "__raw__", None)
-    if isinstance(raw, Mapping):
+    if is_mapping(raw):
         return _json_value(raw)
     model_dump = getattr(value, "model_dump", None)
     if callable(model_dump):
@@ -111,7 +116,7 @@ async def serialize_user_write_payload(
     else:
         resolved_socials = []
 
-    user_payload = {
+    user_payload: dict[str, Any] = {
         "id": int(user_id),
         "uid": _json_value(getattr(user, "uid", None)),
         "username": _json_value(getattr(user, "username", None)),
@@ -139,13 +144,13 @@ async def serialize_user_write_payload(
         "observed_aliases": [
             _json_value(alias.strip())
             for alias in observed_aliases
-            if isinstance(alias, str) and alias.replace("\x00", "").strip()
+            if alias.replace("\x00", "").strip()
         ],
     }
 
 
 def _read_field(value: object, *names: str) -> Any:
-    if isinstance(value, Mapping):
+    if is_mapping(value):
         for name in names:
             if name in value and value[name] is not None:
                 return value[name]
@@ -155,7 +160,7 @@ def _read_field(value: object, *names: str) -> Any:
         if candidate is not None:
             return candidate
     raw = getattr(value, "__raw__", None)
-    if isinstance(raw, Mapping):
+    if is_mapping(raw):
         for name in names:
             if name in raw and raw[name] is not None:
                 return raw[name]
@@ -219,7 +224,7 @@ def _serialize_media(item: object, media: object) -> dict[str, Any]:
     if not callable(picker):
         raise InvalidValueTypeError(f"Content {getattr(item, 'id', 'unknown')} has no URL picker")
     parsed_url = picker(media)
-    resolved_url = parsed_url.geturl() if parsed_url is not None else None
+    resolved_url = parsed_url.geturl() if isinstance(parsed_url, ParseResult) else None
     has_drm, drm_payload = BackendManager._extract_drm_manifest_payload(media)
     created_at = BackendManager._resolve_media_created_at(media, item)
     return {
@@ -335,13 +340,18 @@ _USER_SYNC_PHASES = (
 )
 
 
-def _postgres_session(session: Any) -> bool:
+def _required_site(site: str | None) -> str:
+    if not site:
+        raise ValueError("Site-specific database write is missing site")
+    return site
+
+
+def _postgres_session(session: object) -> bool:
     """True for a real SQLAlchemy session bound to PostgreSQL (not a test double)."""
-    get_bind = getattr(session, "get_bind", None)
-    if not callable(get_bind):
+    if not isinstance(session, OrmSession):
         return False
     try:
-        return get_bind().dialect.name == "postgresql"
+        return session.get_bind().dialect.name == "postgresql"
     except Exception:
         logger.debug("Ignoring a failure in _postgres_session", exc_info=True)
         return False
@@ -353,7 +363,7 @@ class _QueuedUser:
             setattr(self, key, value)
         self.id = int(payload["id"])
         self.username = payload.get("username")
-        self._socials = list(payload.get("socials") or [])
+        self._socials = list(payload.get("socials") or ())
 
     async def get_socials(self) -> list[dict[str, Any]]:
         return cast(list[dict[str, Any]], self._socials)
@@ -393,16 +403,16 @@ class _QueuedContent:
         self.media_count = payload.get("media_count")
         self.canViewMedia = payload.get("can_view_media")
         self.isOpened = payload.get("is_opened")
-        self.previews = list(payload.get("previews") or [])
+        self.previews = list(payload.get("previews") or ())
         self.preview = self.previews
-        author_id = payload.get("author_id") or payload.get("user_id")
-        self.author = _QueuedUserRef(id=int(author_id))
-        self.fromUser = {"id": int(author_id)}
-        self.linkedUsers = list(payload.get("linked_users") or [])
+        author_id = int(payload.get("author_id") or payload["user_id"])
+        self.author = _QueuedUserRef(id=author_id)
+        self.fromUser = {"id": author_id}
+        self.linkedUsers = list(payload.get("linked_users") or ())
         self.linkedPosts = [
-            _QueuedPost(linked) for linked in payload.get("linked_posts") or []
+            _QueuedPost(linked) for linked in payload.get("linked_posts") or ()
         ]
-        self.media = [_QueuedMedia(media) for media in payload.get("media") or []]
+        self.media = [_QueuedMedia(media) for media in payload.get("media") or ()]
 
     def get_author(self) -> _QueuedUserRef:
         return self.author
@@ -453,15 +463,9 @@ class PostgreSQLWriteExecutor:
         self.backend = BackendManager(enable_redis=False)
         self._site_manager_lock = threading.Lock()
 
-    def _site_manager(self, site: str | None) -> Any:
-        if not site:
-            raise ValueError("Site-specific database write is missing site")
+    def _site_manager(self, site: str | None) -> BaseDatabaseManager:
         with self._site_manager_lock:
-            manager = self.backend.get_site_db_manager(site)
-            if manager is None:
-                raise RuntimeError(
-                    f"No database manager is configured for site '{site}'"
-                )
+            manager = self.backend.get_site_db_manager(_required_site(site))
             manager.ensure_connected()
         return manager
 
@@ -535,13 +539,15 @@ class PostgreSQLWriteExecutor:
             return await asyncio.to_thread(self._reconcile_central_jobs, commands)
         raise ValueError(f"Unsupported database write operation: {operation.value}")
 
-    def _media_selections(self, commands, site):
+    def _media_selections(
+        self, commands: Sequence[DatabaseWriteCommand], site: str | None
+    ) -> dict[str, dict[str, Any]]:
         from .media_selection import MediaSelectionStore
         from .write_receipts import receipt_batch
 
         manager = self._site_manager(site)
         store = MediaSelectionStore()
-        results = {}
+        results: dict[str, dict[str, Any]] = {}
         with manager.get_session() as session:
             with receipt_batch(session, commands, results) as pending:
                 for command in pending:
@@ -569,7 +575,7 @@ class PostgreSQLWriteExecutor:
                 for command in pending:
                     try:
                         results[command.command_id] = store.create(
-                            job_id=command.payload["job_id"], site=cast(str, site),
+                            job_id=command.payload["job_id"], site=_required_site(site),
                             job_config=command.payload["job_config"],
                             selection=command.payload["selection"],
                             proxy_pool=command.payload["proxy_pool"],
@@ -584,13 +590,15 @@ class PostgreSQLWriteExecutor:
             session.commit()
         return results
 
-    def _retry_mps_jobs(self, commands, site):
+    def _retry_mps_jobs(
+        self, commands: Sequence[DatabaseWriteCommand], site: str | None
+    ) -> dict[str, dict[str, Any]]:
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
         manager = self._site_manager(site)
         store = MPSManifestStore()
-        results = {}
+        results: dict[str, dict[str, Any]] = {}
         with manager.get_session() as session:
             with receipt_batch(session, commands, results) as pending:
                 for command in pending:
@@ -604,21 +612,21 @@ class PostgreSQLWriteExecutor:
                             or auth_id <= 0
                         ):
                             raise ValueError("Retry auth_id must be a positive integer")
-                        active = session.execute(
+                        active = session.exec(
                             select(UserAuthModel.user_id)
                             .where(
                                 UserAuthModel.user_id == auth_id,
                                 UserAuthModel.active.is_(True),
                             )
                             .limit(1)
-                        ).scalar_one_or_none()
+                        ).one_or_none()
                         if active is None:
                             raise ValueError(f"Auth {auth_id} is not active for {site}")
                     results[command.command_id] = store.clone_for_retry(
                         source_job_id=command.payload["source_job_id"],
                         job_id=command.payload["job_id"],
                         job_config=command.payload["job_config"],
-                        site=site,
+                        site=_required_site(site),
                         live_failed_user_ids=command.payload.get("live_failed_user_ids", []),
                         live_failed_tasks=command.payload.get("live_failed_tasks", []),
                         **({"expected_manifest_id": command.payload["expected_manifest_id"]}
@@ -635,14 +643,16 @@ class PostgreSQLWriteExecutor:
         return results
 
     @staticmethod
-    def _advance_mps_retries(commands):
+    def _advance_mps_retries(
+        commands: Sequence[DatabaseWriteCommand],
+    ) -> dict[str, dict[str, Any]]:
         from ultima_scraper_db_archive.global_db import global_session
 
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
         store = MPSManifestStore()
-        results = {}
+        results: dict[str, dict[str, Any]] = {}
         with global_session() as session:
             with receipt_batch(session, commands, results) as pending:
                 for command in pending:
@@ -653,14 +663,16 @@ class PostgreSQLWriteExecutor:
         return results
 
     @staticmethod
-    def _update_mps_configs(commands):
+    def _update_mps_configs(
+        commands: Sequence[DatabaseWriteCommand],
+    ) -> dict[str, dict[str, Any]]:
         from ultima_scraper_db_archive.global_db import global_session
 
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
         store = MPSManifestStore()
-        results = {}
+        results: dict[str, dict[str, Any]] = {}
         with global_session() as session:
             with receipt_batch(session, commands, results) as pending:
                 for command in pending:
@@ -677,14 +689,16 @@ class PostgreSQLWriteExecutor:
         return results
 
     @staticmethod
-    def _replace_mps_definitions(commands):
+    def _replace_mps_definitions(
+        commands: Sequence[DatabaseWriteCommand],
+    ) -> dict[str, dict[str, Any]]:
         from ultima_scraper_db_archive.global_db import global_session
 
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
         definitions = MPSManifestStore().definitions
-        results = {}
+        results: dict[str, dict[str, Any]] = {}
         with global_session() as session:
             with receipt_batch(session, commands, results) as pending:
                 for command in pending:
@@ -734,7 +748,7 @@ class PostgreSQLWriteExecutor:
                             from ultima_scraper_db_archive.execution_models import (
                                 ExecutionWorkModel,
                             )
-                            session.execute(delete(ExecutionWorkModel).where(ExecutionWorkModel.run_id == payload["job_id"]))
+                            session.exec(delete(ExecutionWorkModel).where(ExecutionWorkModel.run_id == payload["job_id"]))
                             ledger_run.state = "pending"
                             ledger_run.completed_at = None
                             result["job_config"] = revise(session, ledger_run, result)
@@ -825,9 +839,9 @@ class PostgreSQLWriteExecutor:
                 with receipt_batch(session, commands, results) as pending:
                     for command in pending:
                         saved = 0
-                        selected_items = []
+                        selected_items: list[Mapping[str, Any]] = []
                         errors: list[str] = []
-                        for item_payload in command.payload.get("items") or []:
+                        for item_payload in command.payload.get("items") or ():
                             content = _queued_content(cast(Mapping[str, Any], item_payload))
                             try:
                                 with session.begin_nested():
@@ -844,7 +858,7 @@ class PostgreSQLWriteExecutor:
                                             command.payload.get("record_bought_content")
                                         ),
                                         db_session=session,
-                                        site=cast(str, site),
+                                        site=_required_site(site),
                                     )
                                     if not result.success:
                                         raise RuntimeError(result.message)
@@ -1055,13 +1069,13 @@ class PostgreSQLWriteExecutor:
                             )
                         saved = 0
                         updated = 0
-                        for row in command.payload.get("subscriptions") or []:
+                        for row in command.payload.get("subscriptions") or ():
                             row = cast(dict[str, Any], row)
                             sync_payload = row.get("user")
                             user_id = int(row["user_id"])
-                            if isinstance(sync_payload, dict):
+                            if is_dict(sync_payload):
                                 user_payload = sync_payload.get("user")
-                                if not isinstance(user_payload, dict):
+                                if not is_dict(user_payload):
                                     raise InvalidValueTypeError(
                                         f"Invalid queued subscription user {user_id}"
                                     )
@@ -1165,7 +1179,7 @@ class PostgreSQLWriteExecutor:
                         table = InvalidUserModel.__table__
                         connection = session.connection(bind_arguments={"clause": table})
                         if connection.dialect.name != "postgresql":
-                            session.execute(_invalid_user_upsert(table, records))
+                            session.exec(_invalid_user_upsert(table, records))
                             continue
                         # Preserve the caller's transaction and flush boundary.
                         # Duplicate IDs already split batches in command order.
@@ -1226,7 +1240,7 @@ class PostgreSQLWriteExecutor:
                 with receipt_batch(session, commands, results) as pending:
                     for command in pending:
                         payload = command.payload
-                        media_ids = [int(value) for value in payload.get("media_ids") or []]
+                        media_ids = [int(value) for value in payload.get("media_ids") or ()]
                         marked = manager.mark_media_downloaded(media_ids, session=session)
                         user_updated = False
                         if payload.get("downloaded_at") is not None:
@@ -1249,14 +1263,14 @@ class PostgreSQLWriteExecutor:
                                 bool(row[2]),
                                 bool(row[3]),
                             )
-                            for row in payload.get("filepaths") or []
+                            for row in payload.get("filepaths") or ()
                         ]
                         filepath_count = manager.batch_record_filepaths(
                             filepaths, session=session
                         )
+                        sizes: Mapping[Any, Any] = payload.get("media_sizes") or {}
                         media_sizes = {
-                            int(media_id): int(size)
-                            for media_id, size in (payload.get("media_sizes") or {}).items()
+                            int(media_id): int(size) for media_id, size in sizes.items()
                         }
                         size_count = manager.update_media_sizes_bulk(
                             media_sizes, session=session
@@ -1379,10 +1393,10 @@ class PostgreSQLWriteExecutor:
                             str(payload.get("task_definition_id", job_id)) != ordinary_definitions.get(job_id, job_id)):
                             results[command.command_id] = {"synced": False, "stale": True}
                             continue
-                        row = session.execute(select(CentralTaskModel).where(
+                        row = session.exec(select(CentralTaskModel).where(
                             CentralTaskModel.job_id == job_id,
                             CentralTaskModel.task_id == task_id,
-                        )).scalar_one_or_none()
+                        )).one_or_none()
                         if row is not None:
                             status = str(payload["status"])
                             timestamp = _as_datetime(payload.get("event_time"))

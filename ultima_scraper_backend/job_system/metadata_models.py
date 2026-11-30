@@ -35,9 +35,8 @@ from ultima_scraper_api import MediaType as APIMediaType
 from ultima_scraper_api.apis.onlyfans.classes.only_drm import (
     DRMMedia,
 )
-from ultima_scraper_db_archive import content_types as db_content_types
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import is_item_sequence, is_json_object
 
 from .path_formatter import FormatAttributes, PathFormatter
 
@@ -439,7 +438,13 @@ class MediaMetadata:
         active_directory_format = Path(
             directory_format_override or download_setup.directory_format
         )
-        usernames = list(getattr(api_user, "get_usernames", list)() or [])
+        get_usernames = getattr(api_user, "get_usernames", None)
+        raw_usernames: object = get_usernames() if callable(get_usernames) else None
+        usernames = (
+            [name for name in raw_usernames if isinstance(name, str)]
+            if is_item_sequence(raw_usernames)
+            else []
+        )
         user_username = usernames[0] if usernames else f"u{self.user_id}"
         if directory_hint is not None:
             for username in usernames:
@@ -850,12 +855,16 @@ class ContentMetadata:
     @classmethod
     def from_db_record(
         cls,
-        db_content: db_content_types,
+        db_content: object,
         *,
         content_type: str,
         auth_id: int | None = None,
     ) -> ContentMetadata:
-        """Create ContentMetadata from a database content model."""
+        """Create ContentMetadata from a database content model.
+
+        Fields are read by name, so any record with the content attributes
+        works, such as the rows a media selection page assembles.
+        """
         content_id = _coerce_int(getattr(db_content, "id", None))
         user_id = _coerce_int(getattr(db_content, "user_id", None))
         created_at = _coerce_datetime(getattr(db_content, "created_at", None))
@@ -929,7 +938,8 @@ class ContentMetadata:
                 dash_policy = getattr(drm_manifest, "dash_policy", None)
                 dash_signature = getattr(drm_manifest, "dash_signature", None)
                 if (
-                    dash_manifest
+                    drm_manifest is not None
+                    and dash_manifest
                     and dash_key_pair_id
                     and dash_policy
                     and dash_signature
@@ -949,7 +959,11 @@ class ContentMetadata:
                         content_type=content_type,
                     )
                     filename = drm_media.resolve_filename() or filename
-                elif dash_manifest and _is_fastevo_token(dash_signature):
+                elif (
+                    drm_manifest is not None
+                    and dash_manifest
+                    and _is_fastevo_token(dash_signature)
+                ):
                     # DarkFans: the Fastevo play token is what plays the
                     # manifest; there are no CloudFront cookies.
                     drm_media = DRMMedia(

@@ -87,7 +87,7 @@ def _content_type_name(value: Any) -> str:
     return str(value).lower()
 
 
-def _db_user_alias_usernames(db_user: Any) -> list[str]:
+def db_user_alias_usernames(db_user: Any) -> list[str]:
     """Return every known alias username stored on ``db_user``.
 
     Aliases represent historical usernames for a performer. Drive selection
@@ -106,7 +106,7 @@ def _db_user_alias_usernames(db_user: Any) -> list[str]:
 
 
 @dataclass
-class _DatabaseBackedUser:
+class DatabaseBackedUser:
     """Minimal user shim for DB-only downloads when API lookup fails."""
 
     id: int
@@ -136,7 +136,7 @@ class _DatabaseBackedUser:
         return self.authed
 
 
-async def _load_db_user(
+async def load_db_user(
     db_manager: Any,
     *,
     user_id: int = 0,
@@ -231,7 +231,7 @@ async def download_task_handler(
         user_id = _coerce_int(context.previous_output["user_id"], 0)
         task.user_id = user_id
 
-    db_user = await _load_db_user(
+    db_user = await load_db_user(
         db_manager,
         user_id=user_id,
         username=task.user_username,
@@ -253,15 +253,15 @@ async def download_task_handler(
             user_id = resolved_user_id
             task.user_id = user_id
             if db_user is None:
-                db_user = await _load_db_user(db_manager, user_id=user_id)
+                db_user = await load_db_user(db_manager, user_id=user_id)
     else:
         user = await authed.get_user(str(user_id), **user_lookup_options)
 
     if db_user is None and user_id > 0:
-        db_user = await _load_db_user(db_manager, user_id=user_id)
+        db_user = await load_db_user(db_manager, user_id=user_id)
 
     if user is None and db_user is not None and user_id > 0:
-        fallback_user = _DatabaseBackedUser(
+        fallback_user = DatabaseBackedUser(
             id=user_id,
             authed=authed,
             site_name=site_name,
@@ -270,7 +270,7 @@ async def download_task_handler(
             [
                 getattr(db_user, "username", None),
                 task.user_username,
-                *_db_user_alias_usernames(db_user),
+                *db_user_alias_usernames(db_user),
             ]
         )
         user = fallback_user
@@ -296,7 +296,7 @@ async def download_task_handler(
 
     db_username = getattr(db_user, "username", None)
     user.add_aliases(
-        [db_username, task.user_username, *_db_user_alias_usernames(db_user)]
+        [db_username, task.user_username, *db_user_alias_usernames(db_user)]
     )
 
     # Determine content type - Highlights are stored as Stories
@@ -545,7 +545,7 @@ async def _download_content_batch(
                 "drm_items_total": total_drm_items,
                 "drm_items_processed": drm_processed,
                 # Kept while it runs, so the task never reads as direct.
-                **_proxy_route_fields(proxy_url),
+                **proxy_route_fields(proxy_url),
             },
             output={"media_evidence": evidence_spec},
             errors=[],
@@ -1115,7 +1115,7 @@ def _build_download_items(
     return download_items
 
 
-def _resolve_proxy_url(authed: Any, db_manager: Any) -> str | None:
+def resolve_proxy_url(authed: Any, db_manager: Any) -> str | None:
     """Resolve proxy URL from auth details or database.
 
     Resolution order:
@@ -1189,7 +1189,7 @@ def _resolve_proxy_url(authed: Any, db_manager: Any) -> str | None:
     return proxy_url
 
 
-def _proxy_route_fields(proxy_url: str | None) -> dict[str, Any]:
+def proxy_route_fields(proxy_url: str | None) -> dict[str, Any]:
     """A download task's route, in the fields the task views read from its result."""
     return {
         "proxy_url": proxy_url,
@@ -1878,7 +1878,7 @@ async def _handle_profile_download(
     profile_media: UserProfileMediaModel = profile_media_items[0]
 
     # Resolve proxy URL
-    proxy_url = _resolve_proxy_url(authed, db_manager)
+    proxy_url = resolve_proxy_url(authed, db_manager)
 
     from .streaming import _destination
 
@@ -2068,7 +2068,7 @@ async def _handle_profile_download(
             "files": written,
             "bytes_written": bytes_written,
             "download_results": [r.model_dump() for r in download_results],
-            **_proxy_route_fields(proxy_url),
+            **proxy_route_fields(proxy_url),
         },
         message=f"Downloaded {success_count} profile media ({skip_count} skipped, {fail_count} failed)",
         metrics={
@@ -2078,6 +2078,6 @@ async def _handle_profile_download(
             "success_count": success_count,
             "skip_count": skip_count,
             "fail_count": fail_count,
-            **_proxy_route_fields(proxy_url),
+            **proxy_route_fields(proxy_url),
         },
     )

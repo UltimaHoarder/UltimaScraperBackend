@@ -171,7 +171,7 @@ async def _paid_download_targets(
     store, selection_id, *, db_manager, authed, site_name, batch_size
 ):
     from ...models import TaskExecutionError
-    from .handler import _DatabaseBackedUser, _db_user_alias_usernames, _load_db_user
+    from .handler import DatabaseBackedUser, db_user_alias_usernames, load_db_user
 
     after = None
     while True:
@@ -183,14 +183,14 @@ async def _paid_download_targets(
         for user_id, content_type in page:
             # No API/cache-wide user materialization: paid signatures were saved
             # by the producer, and identity/aliases come from the canonical DB.
-            db_user = await _load_db_user(db_manager, user_id=user_id)
+            db_user = await load_db_user(db_manager, user_id=user_id)
             if db_user is None:
                 raise TaskExecutionError(
                     f"Paid-feed user {user_id} is absent from the archive"
                 )
-            user = _DatabaseBackedUser(id=user_id, authed=authed, site_name=site_name)
+            user = DatabaseBackedUser(id=user_id, authed=authed, site_name=site_name)
             user.add_aliases(
-                [getattr(db_user, "username", None), *_db_user_alias_usernames(db_user)]
+                [getattr(db_user, "username", None), *db_user_alias_usernames(db_user)]
             )
             yield user, db_user, content_type
         after = page[-1]
@@ -238,8 +238,8 @@ async def _download_selected_media(
 ):
     from .handler import (
         _download_content_batch,
-        _proxy_route_fields,
-        _resolve_proxy_url,
+        proxy_route_fields,
+        resolve_proxy_url,
     )
 
     paid_feed = bool(getattr(task.payload, "paid_content_feed", False))
@@ -247,13 +247,13 @@ async def _download_selected_media(
     # Keep the producer's unauthenticated scope when adopting its selection.
     selection_auth_id = None if bool(getattr(authed, "guest", False)) else resolved_auth_id
     user_id = int(user.id) if user is not None else 0
-    proxy_url = await asyncio.to_thread(_resolve_proxy_url, authed, db_manager)
+    proxy_url = await asyncio.to_thread(resolve_proxy_url, authed, db_manager)
     # The route shows while the selection is prepared, before any progress.
     task.result = TaskResult(
         success=True,
         message="Preparing the download",
         output={},
-        metrics=_proxy_route_fields(proxy_url),
+        metrics=proxy_route_fields(proxy_url),
     )
     await context.storage.persist_task(job_id=context.job.job_id, task=task)
     resources = ResourceManager.from_config(config, proxy_url=proxy_url)
@@ -366,7 +366,7 @@ async def _download_selected_media(
                 "failure_breakdown": dict(failure_breakdown),
                 "selected_staging_directories": sorted(staging_directories),
                 "staging_fallback_items": counters["staging_fallback_items"],
-                **_proxy_route_fields(proxy_url),
+                **proxy_route_fields(proxy_url),
             },
             metrics={
                 **counters,
@@ -384,7 +384,7 @@ async def _download_selected_media(
                 "success_rate": counters["successful"] / counters["valid_items"] * 100
                 if counters["valid_items"]
                 else 0.0,
-                **_proxy_route_fields(proxy_url),
+                **proxy_route_fields(proxy_url),
             },
         )
 
