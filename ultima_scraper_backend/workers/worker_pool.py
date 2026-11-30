@@ -1423,7 +1423,7 @@ class Worker:
         claim_idle = IdleDelay(initial=0.05)
         self._ledger_work_ready = asyncio.Event()
 
-        async def run_claimed(job_id, task_id, claim_wait_ms, concurrency):
+        async def run_claimed(job_id: str, task_id, claim_wait_ms, concurrency):
             nonlocal jobs_completed_count
             try:
                 _, completed, _ = await self._execute_ready_task(

@@ -53,7 +53,7 @@ async def _target(root: str, path: str) -> Path:
 class DestinationRequest(BaseModel):
     site_name: str
     user_id: int | None = None
-    usernames: list[str] = Field(default_factory=list)
+    usernames: list[str] = Field(default_factory=list[str])
     required_space: int = 0
     ignore_space_requirements: bool = False
 

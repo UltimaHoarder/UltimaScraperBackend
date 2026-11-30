@@ -144,6 +144,10 @@ from ..dependencies import get_backend_instance, get_backend_manager, get_config
 from ...redis_events import publish_ws_event
 
 if TYPE_CHECKING:
+    from ultima_scraper_backend.models.backend import BackendInstance
+
+
+if TYPE_CHECKING:
 
     from ...job_system.models import Task as JobSystemTask
 else:
@@ -1610,7 +1614,7 @@ def _apply_ignore_space_requirements(tasks: Sequence[Task], *, enabled: bool) ->
 
 
 @asynccontextmanager
-async def _prepare_created_job(request, backend, backend_manager, payloads=None):
+async def _prepare_created_job(request, backend: BackendInstance, backend_manager, payloads=None):
     from ...database.write_queue import DatabaseWriteClient, _positive_int_env
     from ...job_system.task_inputs import _tasks, stage_task_inputs
 
@@ -4224,7 +4228,7 @@ async def bulk_delete_jobs(
     return await _bulk_delete_jobs(request, backend)
 
 
-async def _bulk_delete_jobs(request, backend, progress=None) -> DeleteJobsResponse:
+async def _bulk_delete_jobs(request, backend: BackendInstance, progress=None) -> DeleteJobsResponse:
     """Delete selected jobs or every job older than the requested cutoff."""
     job_ids = list(dict.fromkeys(job_id.strip() for job_id in request.job_ids if job_id.strip()))
     if bool(job_ids) == (request.older_than_hours is not None):
@@ -4336,7 +4340,7 @@ async def delete_job(
     return await _delete_job_impl(job_id, backend)
 
 
-async def _delete_job_impl(job_id, backend, progress=None):
+async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None):
     """Delete durable work before releasing its bounded runtime window."""
     from contextlib import AsyncExitStack
 

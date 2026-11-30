@@ -11,18 +11,39 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import groupby
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import case, delete, false, func, literal_column, select, text, true, tuple_, update
+from sqlalchemy import (
+    ColumnElement,
+    Connection,
+    CursorResult,
+    Engine,
+    Label,
+    Select,
+    case,
+    delete,
+    false,
+    func,
+    literal,
+    literal_column,
+    select,
+    text,
+    true,
+    tuple_,
+    update,
+)
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import defer, undefer
+from sqlalchemy.orm import Session, defer, undefer
+from ultima_scraper_core import runtime_env_value
+from ultima_scraper_core.environment import read_env
 from ultima_scraper_db_archive.execution_models import (
     ExecutionAttemptModel as Attempt,
 )
@@ -54,9 +75,6 @@ from ultima_scraper_db_archive.global_db import (
     global_session,
 )
 
-from ultima_scraper_core import runtime_env_value
-from ultima_scraper_core.environment import read_env
-
 from ..database.mps_definitions import MPSDefinitionBudgetExceeded
 from ..database.mps_manifest import (
     MPSManifestStore,
@@ -64,11 +82,18 @@ from ..database.mps_manifest import (
     trusted_mps_identity_enabled,
 )
 from . import run_turnstile
-from .host_capacity import DOWNLOAD_CAPABILITY
 from .api_command_policy import WORKER_LEASE_ERROR_CODE, WORKER_LEASE_EXHAUSTED
+from .host_capacity import DOWNLOAD_CAPABILITY
 from .models import Job, Task, TaskResult, TaskState
-from .profile_completion import PROFILE_COMPLETION_KEY, read_committed_profile_completion
+from .profile_completion import (
+    PROFILE_COMPLETION_KEY,
+    read_committed_profile_completion,
+)
 from .resources import terminal_job_state
+
+if TYPE_CHECKING:
+    from ..database.receipt_retention import ReceiptQueueSnapshot
+    from .ledger_batches import LifecycleRequest
 
 ENGINE = "ledger"
 TERMINAL = {"completed", "failed", "cancelled"}
@@ -103,7 +128,7 @@ FROM unnest(CAST(:task_ids AS varchar[]), CAST(:payloads AS text[])) AS p(task_i
 """)
 
 
-def _work_lane(task) -> str:
+def _work_lane(task: Task) -> str:
     kind = task.task_type.value
     if kind == "plugin":
         return "plugin"
@@ -112,7 +137,7 @@ def _work_lane(task) -> str:
     return "download" if kind == "download" else "scrape"
 
 
-def _work_capabilities(task) -> list[str]:
+def _work_capabilities(task: Task) -> list[str]:
     """A download also needs a host that can store it right now."""
     capabilities = list(task.capabilities)
     if _work_lane(task) == "download" and DOWNLOAD_CAPABILITY not in capabilities:
@@ -120,7 +145,12 @@ def _work_capabilities(task) -> list[str]:
     return capabilities
 
 
-def _insert_admitted_work(session, run_id, rows, candidates):
+def _insert_admitted_work(
+    session: Session,
+    run_id: str,
+    rows: Sequence[tuple[Task, str, int]],
+    candidates: Mapping[str, int],
+) -> None:
     """Insert admitted tasks and their payloads with two set-based statements.
 
     Produces the same rows as constructing ``Work(..., payload_json=...)`` per
@@ -158,11 +188,11 @@ _DEFAULT_QUEUE_REINDEX_BYTES = 64 * 1024 * 1024
 
 
 logger = logging.getLogger(__name__)
-_OWNER_ENGINES: dict[str, Any] = {}
+_OWNER_ENGINES: dict[str, Engine] = {}
 _REINDEX_PRIVILEGE_WARNED: list[bool] = []
 
 
-def owner_engine():
+def owner_engine() -> Engine | None:
     """An engine for ULTIMA_ARCHIVE_OWNER_DATABASE_URL, or None when unset.
 
     REINDEX needs the table owner. When the application runs as a DML-only
@@ -198,7 +228,7 @@ def queue_reindex_threshold() -> int:
     return value
 
 
-def _admission_pending():
+def _admission_pending() -> ColumnElement[bool]:
     """Whether refill can still admit work for the outer Run/plan row.
 
     Admitted tasks stay resident until the archiver advances the plan cursor.
@@ -310,7 +340,9 @@ def owns(config: dict[str, Any]) -> bool:
     return config.get("metadata", {}).get("execution_engine") == ENGINE
 
 
-def _number(name: str, default: int, *, resolve=runtime_env_value) -> int:
+def _number(
+    name: str, default: int, *, resolve: Callable[[str], str | None] = runtime_env_value
+) -> int:
     raw = resolve(name)
     value = default if raw is None or not raw.strip() else int(raw)
     if value <= 0:
@@ -337,7 +369,7 @@ class Limits:
     terminal_bytes: int = 64 * 1024 * 1024
 
     @classmethod
-    def load(cls):
+    def load(cls) -> Limits:
         # Parse missing file-backed settings once per construction. A new
         # load still observes file edits; process values, including blanks,
         # retain precedence and all existing validation and defaults.
@@ -546,7 +578,13 @@ FROM unnest(CAST(:task_ids AS varchar[]), CAST(:numbers AS integer[]), CAST(:tok
 """)
 
 
-def _acquire_resources(session, run_id, selected, until, now) -> set[str]:
+def _acquire_resources(
+    session: Session,
+    run_id: str,
+    selected: Iterable[tuple[str, str | None, str]],
+    until: datetime,
+    now: datetime,
+) -> set[str]:
     """Lease each selected task's dedup resource; returns the tokens that won."""
     resources = sorted(
         [
@@ -579,6 +617,14 @@ def _acquire_resources(session, run_id, selected, until, now) -> set[str]:
     )
 
 
+def _require[M](session: Session, model: type[M], key: object) -> M:
+    """The row a locked run requires; a missing one is a broken invariant."""
+    row = session.get(model, key)
+    if row is None:
+        raise LookupError(f"{model.__name__} {key!r} is missing")
+    return row
+
+
 def _dump(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
 
@@ -595,11 +641,11 @@ def _attempt_timings(timings: dict[str, Any] | None) -> str:
     )
 
 
-def _now(session) -> datetime:
+def _now(session: Session) -> datetime:
     return session.execute(select(func.clock_timestamp())).scalar_one()
 
 
-def _event(session, run_id: str, event: str, **data):
+def _event(session: Session, run_id: str, event: str, **data: Any) -> None:
     session.add(
         Outbox(
             run_id=run_id,
@@ -635,7 +681,7 @@ WHERE o.event_id=legacy.event_id AND o.run_id=legacy.run_id
 RETURNING o.event_id""")
 
 
-def _task_event(session, run_id: str, event: str, **data):
+def _task_event(session: Session, run_id: str, event: str, **data: Any) -> None:
     from . import live_events
 
     live_events.defer(session, {
@@ -644,8 +690,8 @@ def _task_event(session, run_id: str, event: str, **data):
     })
 
 
-def _scheduled(config: dict, session) -> datetime:
-    schedule = config.get("schedule") or {}
+def _scheduled(config: dict[str, Any], session: Session) -> datetime:
+    schedule: dict[str, Any] = config.get("schedule") or {}
     if schedule.get("interval_seconds") or schedule.get("cron"):
         raise ValueError(
             "Recurring schedules are not supported; use an immediate or one-time schedule"
@@ -657,17 +703,15 @@ def _scheduled(config: dict, session) -> datetime:
     return result
 
 
-def revise(session, run, plan):
+def revise(session: Session, run: Run, plan: dict[str, Any]) -> dict[str, Any]:
     """Retain previous definition revisions; a run points at its current input."""
     validate_inputs(session, plan, Limits.load())
-    revision = (
-        session.scalar(
-            select(func.max(Definition.revision)).where(
-                Definition.definition_id == run.definition_id
-            )
+    latest_revision = session.scalar(
+        select(func.max(Definition.revision)).where(
+            Definition.definition_id == run.definition_id
         )
-        + 1
     )
+    revision = (latest_revision or 0) + 1
     config = plan["job_config"]
     config.setdefault("metadata", {}).update(
         execution_engine=ENGINE,
@@ -685,12 +729,12 @@ def revise(session, run, plan):
     run.revision, run.config_json = revision, _dump(config)
     run.backend_id = config["metadata"].get("dispatch_backend_id")
     run.next_at = _scheduled(config, session)
-    session.get(MPSPlanModel, run.run_id).job_config_json = run.config_json
-    session.get(CentralJobModel, run.run_id).job_config_json = run.config_json
+    _require(session, MPSPlanModel, run.run_id).job_config_json = run.config_json
+    _require(session, CentralJobModel, run.run_id).job_config_json = run.config_json
     return config
 
 
-def validate_inputs(session, plan, limits):
+def validate_inputs(session: Session, plan: dict[str, Any], limits: Limits) -> None:
     from ultima_scraper_db_archive.global_db import MPSTaskDefinitionModel
 
     from .storage import TaskPayloadBudgetExceeded
@@ -717,7 +761,7 @@ def validate_inputs(session, plan, limits):
 
 
 def admit(
-    session,
+    session: Session,
     plan: dict[str, Any],
     *,
     definition_id: str | None = None,
@@ -770,7 +814,7 @@ def admit(
         )
     )
     session.flush()
-    source = session.get(MPSPlanModel, plan["job_id"])
+    source = _require(session, MPSPlanModel, plan["job_id"])
     source.job_config_json = _dump(config)
     central = session.get(CentralJobModel, plan["job_id"])
     if central is not None:
@@ -786,12 +830,12 @@ def admit(
     return {**plan, "job_config": config}
 
 
-def validate_write_attempt(session, identity: dict[str, str]):
+def validate_write_attempt(session: Session, identity: dict[str, str]) -> None:
     """Fence mutations in the same SQL transaction as their write receipt."""
     validate_write_attempts(session, [identity])
 
 
-def validate_write_attempts(session, identities: list[dict[str, str]]):
+def validate_write_attempts(session: Session, identities: list[dict[str, str]]) -> None:
     """Lock a bounded writer batch's fences before admitting any mutation.
 
     Controls lock runs before work. Keep that order, then read the database
@@ -808,7 +852,7 @@ def validate_write_attempts(session, identities: list[dict[str, str]]):
             .where(Run.run_id.in_(run_ids))
             .order_by(Run.run_id)
             .with_for_update(read=True)
-        ).all()
+        ).tuples().all()
     )
     task_ids = sorted(
         {(identity["run_id"], identity["task_id"]) for identity in identities}
@@ -847,7 +891,7 @@ def validate_write_attempts(session, identities: list[dict[str, str]]):
             )
 
 
-def _work_payload(payload_json: str, state: str, owner: str | None, attempt: int) -> dict:
+def _work_payload(payload_json: str, state: str, owner: str | None, attempt: int) -> dict[str, Any]:
     """Task payload with the live execution state of its work row."""
     payload = json.loads(payload_json)
     payload.update(
@@ -863,10 +907,10 @@ def _work_payload(payload_json: str, state: str, owner: str | None, attempt: int
 class ExecutionLedger:
     def __init__(
         self,
-        session_factory: Callable = global_session,
+        session_factory: Callable[[], AbstractContextManager[Session]] = global_session,
         *,
         limits: Limits | None = None,
-    ):
+    ) -> None:
         self.session_factory = session_factory
         self._configured_windows = limits is None
         self.limits = limits or Limits.load()
@@ -876,17 +920,17 @@ class ExecutionLedger:
         # job_id -> (md5 of proxy_pool_json, decoded pool) for refill passes.
         self._proxy_pools: dict[str, tuple[str, tuple[Any, ...]]] = {}
 
-    def checkpoint_batch(self, requests):
+    def checkpoint_batch(self, requests: Sequence[LifecycleRequest]) -> list[StaleAttempt | None]:
         from .ledger_batches import checkpoint_batch
 
         return checkpoint_batch(self, requests)
 
-    def finish_batch(self, requests):
+    def finish_batch(self, requests: Sequence[LifecycleRequest]) -> list[StaleAttempt | None]:
         from .ledger_batches import finish_batch
 
         return finish_batch(self, requests)
 
-    def _locked_run(self, session, run_id: str, *, shared: bool = False):
+    def _locked_run(self, session: Session, run_id: str, *, shared: bool = False) -> Run | None:
         if shared:
             run_turnstile.lock_shared(session, [run_id])
         else:
@@ -897,7 +941,7 @@ class ExecutionLedger:
             .with_for_update(read=shared, key_share=not shared)
         ).scalar_one_or_none()
 
-    def _attempt(self, session, claim: Claim):
+    def _attempt(self, session: Session, claim: Claim) -> tuple[Run, Work, datetime]:
         # Shared run locks let independent workers finish concurrently, while
         # cancellation obtains an exclusive run lock before revoking work.
         run = self._locked_run(session, claim.run_id, shared=True)
@@ -914,6 +958,7 @@ class ExecutionLedger:
             or work.token != claim.token
             or work.owner != claim.owner
             or work.state not in ACTIVE_WORK
+            or work.lease_until is None
             or work.lease_until <= now
         ):
             raise StaleAttempt(f"Attempt no longer owns {claim.run_id}/{claim.task_id}")
@@ -936,7 +981,9 @@ class ExecutionLedger:
         )
         return claims[0] if claims else None
 
-    def _planner_snapshot(self, session, source, pool_digest) -> dict[str, Any]:
+    def _planner_snapshot(
+        self, session: Session, source: MPSPlanModel, pool_digest: str
+    ) -> dict[str, Any]:
         """``_snapshot`` for refill, with the decoded proxy pool cached by digest.
 
         The pool is returned as a tuple: callers only read it, and a shared
@@ -949,6 +996,8 @@ class ExecutionLedger:
             )
             if len(self._proxy_pools) >= 64:
                 self._proxy_pools.clear()
+            if raw is None:
+                raise LookupError(f"MPS plan {source.job_id} is missing")
             cached = self._proxy_pools[source.job_id] = (pool_digest, tuple(json.loads(raw)))
         return {
             "job_id": source.job_id,
@@ -965,7 +1014,17 @@ class ExecutionLedger:
         }
 
     def _claim_run_set_based(
-        self, session, run, run_id, total, starting, ready, wanted, owner, until, now,
+        self,
+        session: Session,
+        run: Run,
+        run_id: str,
+        total: int,
+        starting: bool,
+        ready: Sequence[ColumnElement[bool]],
+        wanted: int,
+        owner: str,
+        until: datetime,
+        now: datetime,
     ) -> list[Claim]:
         """claim_many for one locked run, without per-task ORM objects.
 
@@ -980,7 +1039,8 @@ class ExecutionLedger:
             .limit(max(8, wanted * 2))
             .with_for_update(skip_locked=True)
         ).all()
-        selected, keys = [], set()
+        selected: list[tuple[str, str | None, int, str]] = []
+        keys: set[str] = set()
         for task_id, dedup_key, attempt in candidates:
             if dedup_key and dedup_key in keys:
                 continue
@@ -1006,16 +1066,17 @@ class ExecutionLedger:
         if starting:
             run.state = "running"
             run.started_at = run.started_at or now
-            central = session.get(CentralJobModel, run_id)
+            central = _require(session, CentralJobModel, run_id)
             central.status, central.started_at = "running", run.started_at
         payloads = dict(session.execute(
             select(ExecutionWorkPayloadModel.task_id, ExecutionWorkPayloadModel.payload_json).where(
                 ExecutionWorkPayloadModel.run_id == run_id,
                 ExecutionWorkPayloadModel.task_id.in_([task_id for task_id, _, _ in claimed]),
             )
-        ).all())
+        ).tuples().all())
         stamp = now.isoformat()
-        tasks, stored = [], []
+        tasks: list[dict[str, Any]] = []
+        stored: list[str] = []
         for task_id, attempt, token in claimed:
             task = json.loads(payloads[task_id])
             task.update(state="running", attempts=attempt, worker_id=owner)
@@ -1034,7 +1095,7 @@ class ExecutionLedger:
             "run_id": run_id, "owner": owner, "now": now, "task_ids": task_ids,
             "numbers": [attempt + 1 for _, attempt, _ in claimed], "tokens": tokens,
         })
-        result = []
+        result: list[Claim] = []
         for (task_id, attempt, token), task in zip(claimed, tasks):
             _task_event(
                 session, run_id, "task_started", task_id=task_id, attempt=attempt + 1,
@@ -1101,7 +1162,7 @@ class ExecutionLedger:
                 .order_by(Run.priority, Run.run_id)
                 .limit(min(count, 32))
             ).all()
-            result = []
+            result: list[Claim] = []
             until = now + timedelta(seconds=self.limits.lease_seconds)
             set_claims = set_claims_enabled() and session.get_bind().dialect.name == "postgresql"
             # Collect ORM changes until the batch ends. Resource SQL must not
@@ -1153,7 +1214,8 @@ class ExecutionLedger:
                         .scalars()
                         .all()
                     )
-                    selected, keys = [], set()
+                    selected: list[tuple[Work, str]] = []
+                    keys: set[str] = set()
                     for work in candidates:
                         if work.dedup_key and work.dedup_key in keys:
                             continue
@@ -1178,7 +1240,7 @@ class ExecutionLedger:
                         if starting:
                             run.state = "running"
                             run.started_at = run.started_at or now
-                            central = session.get(CentralJobModel, run_id)
+                            central = _require(session, CentralJobModel, run_id)
                             central.status, central.started_at = (
                                 "running",
                                 run.started_at,
@@ -1238,7 +1300,14 @@ class ExecutionLedger:
         self._checkpoint(claim, renew=True)
         return True
 
-    def _checkpoint(self, claim, *, payload=None, persisting=False, renew=False):
+    def _checkpoint(
+        self,
+        claim: Claim,
+        *,
+        payload: str | None = None,
+        persisting: bool = False,
+        renew: bool = False,
+    ) -> None:
         with self.session_factory() as session:
             run_turnstile.lock_shared(session, [claim.run_id])
             changed = session.execute(
@@ -1280,7 +1349,7 @@ class ExecutionLedger:
         task: Task,
         *,
         retry: bool = False,
-        timings: dict | None = None,
+        timings: dict[str, Any] | None = None,
     ):
         if task.result and any(
             len(_dump(child.to_dict()))
@@ -1435,7 +1504,7 @@ class ExecutionLedger:
                 .all()
             )
             for work in rows:
-                attempt = session.get(
+                attempt = _require(session, 
                     Attempt, (work.run_id, work.task_id, work.attempt)
                 )
                 attempt.state, attempt.completed_at, attempt.error = (
@@ -1500,19 +1569,20 @@ class ExecutionLedger:
 
     def _source_page(
         self,
-        session,
-        plan,
-        resident_candidates,
-        limit,
-        byte_limit,
+        session: Session,
+        plan: dict[str, Any],
+        resident_candidates: Iterable[int],
+        limit: int,
+        byte_limit: int,
         *,
-        resident_task_ids=(),
-    ):
+        resident_task_ids: Iterable[str] = (),
+    ) -> tuple[list[Task], dict[str, int]]:
         from .mps_tasks import _build_mps_task_batch, get_cached_proxy_geo_map
 
         selected = plan["selection"]
         source_id = selected.get("task_manifest_id")
-        tasks, ordinals = [], {}
+        tasks: list[Task] = []
+        ordinals: dict[str, int] = {}
         if source_id is None:
             total = selected.get("candidate_total", plan["total"])
             checkpoint = selected.get(
@@ -1520,7 +1590,7 @@ class ExecutionLedger:
                 {"next": min(plan["cursor"], total), "pending": []},
             )
             active = set(resident_candidates)
-            positions = []
+            positions: list[int] = []
             for first, last in checkpoint["pending"]:
                 for value in range(first, last):
                     if value not in active:
@@ -1609,8 +1679,15 @@ class ExecutionLedger:
         return tasks, ordinals
 
     def _archive_finished(
-        self, session, run, plan, timings=None, *, parallel=False, plan_locked=True
-    ):
+        self,
+        session: Session,
+        run: Run,
+        plan: dict[str, Any],
+        timings: dict[str, float] | None = None,
+        *,
+        parallel: bool = False,
+        plan_locked: bool = True,
+    ) -> tuple[dict[str, Any], int]:
         """Archive one batch of the run's terminal queue rows.
 
         ``parallel`` locks the batch with SKIP LOCKED, so concurrent passes
@@ -1637,7 +1714,8 @@ class ExecutionLedger:
             # pass takes them next time.
             query = query.with_for_update(skip_locked=True)
         candidates = session.execute(query).all()
-        ids, size = [], 0
+        ids: list[str] = []
+        size = 0
         for task_id, payload_size in candidates:
             if ids and size + payload_size > self.limits.result_bytes:
                 break
@@ -1724,7 +1802,7 @@ class ExecutionLedger:
         lap("delete_work")
         return plan, len(history)
 
-    def _window_limits(self, session, metadata) -> Limits:
+    def _window_limits(self, session: Session, metadata: dict[str, Any]) -> Limits:
         if not self._configured_windows:
             return self.limits
         from .resources import window_policy
@@ -1776,8 +1854,8 @@ class ExecutionLedger:
                 """),
                 {"tables": list(_QUEUE_TABLES), "threshold": threshold, "limit": limit},
             ).all()
-        engine = owner_engine() or getattr(bind, "engine", bind)
-        rebuilt = []
+        engine = owner_engine() or (bind.engine if isinstance(bind, Connection) else bind)
+        rebuilt: list[dict[str, Any]] = []
         for name, before in candidates:
             started = time.perf_counter()
             with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
@@ -1820,7 +1898,12 @@ class ExecutionLedger:
             })
         return rebuilt
 
-    def archive_tick(self, *, diagnostics: list[dict] | None = None, outcome=None):
+    def archive_tick(
+        self,
+        *,
+        diagnostics: list[dict[str, Any]] | None = None,
+        outcome: list[str] | None = None,
+    ) -> str | None:
         """Drain durable results independently of execution admission."""
         if outcome is not None:
             outcome[:] = ["deferred"]
@@ -1879,7 +1962,7 @@ class ExecutionLedger:
                 plan_locked = True
             if source is None:
                 return None
-            phases = {} if diagnostics is not None else None
+            phases: dict[str, float] | None = {} if diagnostics is not None else None
             lap = PhaseTimer(phases, start=started)
             lap("select_run")
             plan, archived = self._archive_finished(
@@ -1913,7 +1996,7 @@ class ExecutionLedger:
             return run.run_id if archived else None
 
     @staticmethod
-    def _lock_plan(session, run_id):
+    def _lock_plan(session: Session, run_id: str) -> MPSPlanModel:
         """Lock the run's plan row, refreshing any older unlocked copy."""
         return session.execute(
             select(MPSPlanModel)
@@ -1922,14 +2005,21 @@ class ExecutionLedger:
             .execution_options(populate_existing=True)
         ).scalar_one()
 
-    def _complete_run(self, session, run, source, plan, now):
+    def _complete_run(
+        self,
+        session: Session,
+        run: Run,
+        source: MPSPlanModel,
+        plan: dict[str, Any],
+        now: datetime,
+    ) -> None:
         run.state = terminal_job_state(plan["job_config"], plan["completed"], plan["failed"])
         run.completed_at = now
         config = plan["job_config"]
         config.update(state=run.state, completed_at=now.isoformat())
         run.config_json = _dump(config)
         source.job_config_json = _dump(config)
-        central = session.get(CentralJobModel, run.run_id)
+        central = _require(session, CentralJobModel, run.run_id)
         central.status, central.completed_at = run.state, now
         _event(
             session,
@@ -1942,14 +2032,18 @@ class ExecutionLedger:
         )
 
     def tick(
-        self, *, diagnostics: list[dict] | None = None, refill_only=False, outcome=None
+        self,
+        *,
+        diagnostics: list[dict[str, Any]] | None = None,
+        refill_only: bool = False,
+        outcome: list[str] | None = None,
     ) -> str | None:
         """Archive and refill one run, under count and byte budgets, atomically."""
         if outcome is not None:
             outcome[:] = ["deferred"]
         with self.session_factory() as session:
             started = time.perf_counter()
-            phases = {} if diagnostics is not None else None
+            phases: dict[str, float] | None = {} if diagnostics is not None else None
             lap = PhaseTimer(phases, start=started)
             now = _now(session)
             # Only the planner owns window accounting. A shared SQL lock makes
@@ -2068,7 +2162,7 @@ class ExecutionLedger:
                 config.update(state=run.state, completed_at=now.isoformat())
                 run.config_json = _dump(config)
                 source.job_config_json = _dump(config)
-                central = session.get(CentralJobModel, run.run_id)
+                central = _require(session, CentralJobModel, run.run_id)
                 central.status, central.completed_at = run.state, now
                 _event(
                     session,
@@ -2113,7 +2207,7 @@ class ExecutionLedger:
             )
             window = session.execute(
                 select(
-                    func.count().filter(own & budgeted).label("count"),
+                    func.count().filter(own & budgeted).label("own_count"),
                     func.count().filter(own).label("resident_count"),
                     func.coalesce(
                         func.sum(resident.payload_bytes).filter(own & budgeted), 0
@@ -2164,7 +2258,7 @@ class ExecutionLedger:
             planner_batch = self.limits.planner_batch or self.limits.batch
             count = min(
                 planner_batch,
-                limits.tasks - window.count,
+                limits.tasks - window.own_count,
                 limits.global_tasks - total_count,
             )
             if refill_only:
@@ -2196,9 +2290,9 @@ class ExecutionLedger:
                     # Existing work can temporarily leave less than one task
                     # of free space. Preserve the input and commit any archive
                     # progress; a later pass can refill after budget release.
-                    tasks, candidates = [], {}
+                    tasks, candidates = list[Task](), dict[str, int]()
                 lap("source_page")
-                rows = []
+                rows: list[tuple[Task, str, int]] = []
                 for task in tasks:
                     encoded = _dump(task.to_dict())
                     size = len(encoded)
@@ -2253,7 +2347,7 @@ class ExecutionLedger:
                             or planner_batch,
                             "refill_batch_tasks": planner_batch,
                             "resident_tasks": window.resident_count + admitted,
-                            "execution_tasks": window.count + admitted,
+                            "execution_tasks": window.own_count + admitted,
                             "resident_bytes": int(window.bytes) + admitted_bytes,
                             "terminal_resident_tasks": window.terminal,
                             "terminal_global_tasks": window.global_terminal_count,
@@ -2267,10 +2361,10 @@ class ExecutionLedger:
                 )
             return run_id if archived or admitted else None
 
-    def _cancel_locked(self, session, run, now):
+    def _cancel_locked(self, session: Session, run: Run, now: datetime) -> None:
         from .storage import _task_to_central_row
 
-        source = session.get(MPSPlanModel, run.run_id)
+        source = _require(session, MPSPlanModel, run.run_id)
         plan = self.manifests._snapshot(source)
         while True:
             plan, archived = self._archive_finished(session, run, plan)
@@ -2284,7 +2378,7 @@ class ExecutionLedger:
             .all()
         )
         for task_id in ids:
-            work = session.get(Work, (run.run_id, task_id))
+            work = _require(session, Work, (run.run_id, task_id))
             task = Task.from_dict(json.loads(work.payload_json))
             task.state = TaskState.CANCELLED
             task.result = TaskResult(success=False, message="Job cancelled")
@@ -2317,8 +2411,8 @@ class ExecutionLedger:
         *,
         name: str | None = None,
         priority: int | None = None,
-        schedule: dict | None = None,
-    ) -> dict | None:
+        schedule: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
         with self.session_factory() as session:
             run = self._locked_run(session, run_id)
             if run is None:
@@ -2332,7 +2426,7 @@ class ExecutionLedger:
 
                 restore_retired_history(session, run_id)
             now = _now(session)
-            source = session.get(MPSPlanModel, run_id)
+            source = _require(session, MPSPlanModel, run_id)
             config = json.loads(source.job_config_json)
             if action == "cancel":
                 if run.state not in TERMINAL:
@@ -2364,7 +2458,7 @@ class ExecutionLedger:
             if run.completed_at:
                 config["completed_at"] = run.completed_at.isoformat()
             run.config_json = source.job_config_json = _dump(config)
-            central = session.get(CentralJobModel, run_id)
+            central = _require(session, CentralJobModel, run_id)
             central.status, central.job_config_json = run.state, _dump(config)
             central.completed_at = run.completed_at
             central.priority = run.priority
@@ -2385,10 +2479,16 @@ class ExecutionLedger:
             session.commit()
         return self.job(run_id)
 
-    def job(self, run_id: str) -> dict | None:
+    def job(self, run_id: str) -> dict[str, Any] | None:
         return self.jobs_many([run_id]).get(run_id)
 
-    def jobs_many(self, run_ids, *, db_session=None, statistics=None) -> dict[str, dict]:
+    def jobs_many(
+        self,
+        run_ids: Sequence[str],
+        *,
+        db_session: Session | None = None,
+        statistics: Mapping[str, dict[str, Any]] | None = None,
+    ) -> dict[str, dict[str, Any]]:
         """Hydrate at most 256 headers without one checkout per job.
 
         A caller can share its request-scoped transaction and statistics batch.
@@ -2411,7 +2511,7 @@ class ExecutionLedger:
                 .join(MPSPlanModel, MPSPlanModel.job_id == Run.run_id)
                 .where(Run.run_id.in_(run_ids))
             ).all()
-            result = {}
+            result: dict[str, dict[str, Any]] = {}
             for run, source in rows:
                 stats = statistics.get(run.run_id)
                 if stats is None:
@@ -2432,15 +2532,15 @@ class ExecutionLedger:
                 result[run.run_id] = config
             return result
 
-    def task(self, run_id: str, task_id: str) -> dict | None:
+    def task(self, run_id: str, task_id: str) -> dict[str, Any] | None:
         with self.session_factory() as session:
             return self._task_payloads(session, run_id, [task_id])[task_id]
 
     def _task_payloads(
-        self, session, run_id: str, task_ids: Sequence[str]
-    ) -> dict[str, dict | None]:
+        self, session: Session, run_id: str, task_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any] | None]:
         """Hydrate tasks of one run with a fixed number of set-based reads."""
-        payloads: dict[str, dict | None] = dict.fromkeys(task_ids)
+        payloads: dict[str, dict[str, Any] | None] = dict.fromkeys(task_ids)
         if not task_ids:
             return payloads
         for row in session.execute(
@@ -2476,7 +2576,7 @@ class ExecutionLedger:
         ]
         definitions: dict[str, str] = {}
         if undefined:
-            source = session.get(MPSPlanModel, run_id)
+            source = _require(session, MPSPlanModel, run_id)
             selected = json.loads(source.selection_json)
             manifest = selected.get("task_manifest_id") or selected.get(
                 "spawned_manifest_id"
@@ -2491,7 +2591,7 @@ class ExecutionLedger:
                         MPSTaskDefinitionModel.manifest_id == manifest,
                         MPSTaskDefinitionModel.task_id.in_(undefined),
                     )
-                ).all()
+                ).tuples().all()
             )
         workers = (
             dict(
@@ -2500,7 +2600,7 @@ class ExecutionLedger:
                     .where(Attempt.run_id == run_id, Attempt.task_id.in_(list(history)))
                     .order_by(Attempt.task_id, Attempt.number.desc())
                     .distinct(Attempt.task_id)
-                ).all()
+                ).tuples().all()
             )
             if history
             else {}
@@ -2544,10 +2644,12 @@ class ExecutionLedger:
             else None
         )
 
-    def stats(self, run_id: str, *, db_session=None) -> dict | None:
+    def stats(self, run_id: str, *, db_session: Session | None = None) -> dict[str, Any] | None:
         return self.stats_many([run_id], db_session=db_session).get(run_id)
 
-    def stats_many(self, run_ids, *, db_session=None) -> dict[str, dict]:
+    def stats_many(
+        self, run_ids: Sequence[str], *, db_session: Session | None = None
+    ) -> dict[str, dict[str, Any]]:
         """Read a bounded group of diagnostic counters on one connection."""
         run_ids = list(dict.fromkeys(run_ids))
         if not run_ids:
@@ -2594,7 +2696,7 @@ class ExecutionLedger:
                 .outerjoin(counts, counts.c.run_id == Run.run_id)
                 .where(Run.run_id.in_(run_ids))
             ).all()
-            result = {}
+            result: dict[str, dict[str, Any]] = {}
             for row in rows:
                 (
                     run_id,
@@ -2636,7 +2738,7 @@ class ExecutionLedger:
 
             return result
 
-    def retry(self, run_id: str, *, auth_id: int | None = None) -> dict | None:
+    def retry(self, run_id: str, *, auth_id: int | None = None) -> dict[str, Any] | None:
         """Freeze a retry from SQL evidence and revoke its source atomically."""
         with self.session_factory() as session:
             run = self._locked_run(session, run_id)
@@ -2644,7 +2746,7 @@ class ExecutionLedger:
                 return None
             if json.loads(run.config_json).get("metadata", {}).get("deletion_pending"):
                 raise ValueError("Job deletion is in progress; retry deletion to finish cleanup")
-            source = session.get(MPSPlanModel, run_id)
+            source = _require(session, MPSPlanModel, run_id)
             if auth_id is not None:
                 from ultima_scraper_db_archive import UserAuthModel
 
@@ -2705,10 +2807,12 @@ class ExecutionLedger:
             )
             prepared = admit(session, prepared)
             if run.state not in TERMINAL:
-                self._cancel_locked(session, run, _now(session))
+                now = _now(session)
+                self._cancel_locked(session, run, now)
                 config = json.loads(run.config_json)
                 config.update(
-                    state=run.state, completed_at=run.completed_at.isoformat()
+                    state=run.state,
+                    completed_at=(run.completed_at or now).isoformat(),
                 )
                 source.job_config_json = run.config_json = _dump(config)
                 _event(
@@ -2721,7 +2825,12 @@ class ExecutionLedger:
             session.commit()
         return self.job(retry.job_id)
 
-    def begin_delete(self, run_id: str, batch_size: int = 25000, progress=None) -> bool:
+    def begin_delete(
+        self,
+        run_id: str,
+        batch_size: int = 25000,
+        progress: Callable[[str, int], None] | None = None,
+    ) -> bool:
         """Fence writers first, then purge history with bounded transactions.
 
         A cancelled run stays durable until cleanup finishes, so interrupted
@@ -2758,19 +2867,31 @@ class ExecutionLedger:
 
         return True
 
-    def delete(self, run_id: str, batch_size: int = 25000, progress=None, *, time_budget: float | None = None, receipt_queue=None) -> bool | None:
+    def delete(
+        self,
+        run_id: str,
+        batch_size: int = 25000,
+        progress: Callable[[str, int], None] | None = None,
+        *,
+        time_budget: float | None = None,
+        receipt_queue: ReceiptQueueSnapshot | None = None,
+    ) -> bool | None:
         """Dispose of a fenced run using a complete accepted-writer snapshot.
 
         None means inventory is unavailable and cleanup must wait; an empty
         ReceiptQueueSnapshot explicitly confirms no queued or in-flight writes.
         """
         from ultima_scraper_db_archive.execution_models import ExecutionMutationModel
-        from ultima_scraper_db_archive.global_db import TaskMediaPlanModel, TaskMediaSelectionModel, TaskMediaEvidenceModel
+        from ultima_scraper_db_archive.global_db import (
+            TaskMediaEvidenceModel,
+            TaskMediaPlanModel,
+            TaskMediaSelectionModel,
+        )
         if not self.begin_delete(run_id, batch_size, progress):
             return False
         started = time.monotonic()
         with self.session_factory() as session:
-            saved = json.loads(session.get(Run, run_id).config_json).get("metadata", {}).get("deletion_progress", {})
+            saved = json.loads(_require(session, Run, run_id).config_json).get("metadata", {}).get("deletion_progress", {})
         removed = int(saved.get("rows", 0))
         partitions_dropped = int(saved.get("partitions_dropped", 0))
         if receipt_queue is None or run_id in receipt_queue.run_ids:
@@ -2839,8 +2960,10 @@ class ExecutionLedger:
                     if progress:
                         progress(model.__tablename__, removed)
                     return None
-            keys = list(model.__table__.primary_key.columns)
-            locations = [literal_column(f"{model.__tablename__}.ctid").label("row_location")]
+            keys = list(sa_inspect(model).primary_key)
+            locations: list[Label[Any]] = [
+                literal_column(f"{model.__tablename__}.ctid").label("row_location")
+            ]
             if model.__tablename__ in {"execution_mutations", "execution_attempts", "execution_outbox", "job_tasks"}:
                 locations.insert(0, literal_column(f"{model.__tablename__}.tableoid").label("relation_id"))
             predicate = (owner_column.in_(select(TaskMediaPlanModel.selection_id).where(
@@ -2866,6 +2989,8 @@ class ExecutionLedger:
                             delete(model).where(predicate, (tuple_(*locations).in_(select(*batch.c)) if len(locations) > 1 else locations[0].in_(select(batch.c.row_location))))
                             .execution_options(synchronize_session=False)
                         )
+                        # A DELETE statement's result is always a CursorResult.
+                        assert isinstance(result, CursorResult)
                         count = result.rowcount
                         # A short batch may have skipped locked rows. Do not
                         # reach the final cascading delete until they are gone.
@@ -2876,10 +3001,15 @@ class ExecutionLedger:
                         next_identity_cursor = identity_cursor
                         next_identity_sweep_cursor = identity_sweep_cursor
                         if count < batch_size and not remaining:
-                            from ..database.job_partitions import purge_identity_page, purge_identity_sweep_page
+                            from ..database.job_partitions import (
+                                purge_identity_page,
+                                purge_identity_sweep_page,
+                            )
                             if identity_sweep:
                                 identity_count, remaining, next_identity_sweep_cursor = purge_identity_sweep_page(
-                                    session, model.__tablename__, run_id, batch_size, after=identity_sweep_cursor,
+                                    session, model.__tablename__, run_id, batch_size,
+                                    # Set whenever identity_sweep is true.
+                                    after=identity_sweep_cursor or "(0,0)",
                                 )
                                 next_identity_cursor = None
                             else:
@@ -2918,7 +3048,10 @@ class ExecutionLedger:
         # Append the receipt stage so existing nine-stage checkpoints retain
         # their meaning. Fencing and history disposal precede receipt removal.
         from ..database.job_receipts import (
-            JobReceiptCleanupDeferred, plan_receipt_sweep, purge_job_receipts, purge_job_receipts_sweep,
+            JobReceiptCleanupDeferred,
+            plan_receipt_sweep,
+            purge_job_receipts,
+            purge_job_receipts_sweep,
         )
         from ..database.write_receipts import DatabaseWriteReceiptBusy
         in_stage = saved.get("table") == "database_write_receipts"
@@ -2983,7 +3116,9 @@ class ExecutionLedger:
             session.commit()
         return True
 
-    def _save_deletion_progress(self, run_id, value, *, db_session=None):
+    def _save_deletion_progress(
+        self, run_id: str, value: Mapping[str, Any], *, db_session: Session | None = None
+    ) -> None:
         value = {**value, "updated_at": datetime.now().isoformat()}
         with (nullcontext(db_session) if db_session is not None else self.session_factory()) as session:
             run = self._locked_run(session, run_id)
@@ -3007,7 +3142,7 @@ class ExecutionLedger:
         limit: int = 100,
         offset: int = 0,
         max_bytes: int | None = None,
-    ):
+    ) -> dict[str, Any]:
         limit = max(1, min(limit, 500))
         budget = min(self.limits.result_bytes, max_bytes or self.limits.result_bytes)
         with self.session_factory() as session:
@@ -3039,7 +3174,7 @@ class ExecutionLedger:
                     MPSTaskDefinitionModel.task_id,
                     MPSTaskDefinitionModel.manifest_id == manifest,
                 ))
-            pages = []
+            pages: list[Select[tuple[str]]] = []
             for task_id_column, predicate in sources:
                 page = (
                     select(task_id_column.label("task_id"))
@@ -3060,7 +3195,8 @@ class ExecutionLedger:
                 ).scalars()
             )
             hydrated = self._task_payloads(session, run_id, task_ids[:limit])
-        payloads, occupied = [], 0
+        payloads: list[dict[str, Any]] = []
+        occupied = 0
         for task_id in task_ids[:limit]:
             task = hydrated[task_id]
             if task is None:
@@ -3094,7 +3230,7 @@ class ExecutionLedger:
                 .where(
                     Attempt.run_id == run_id,
                     tuple_(Attempt.task_id, Attempt.number)
-                    > tuple_(after_task, after_attempt),
+                    > tuple_(literal(after_task), literal(after_attempt)),
                 )
                 .order_by(Attempt.task_id, Attempt.number)
                 .limit(min(limit, 500))
@@ -3149,11 +3285,12 @@ class ExecutionLedger:
 
     def event_head(self) -> int:
         with self.session_factory() as session:
-            return (
-                session.scalar(select(Feed.next_sequence).where(Feed.feed_id == 1)) - 1
-            )
+            next_sequence = session.scalar(select(Feed.next_sequence).where(Feed.feed_id == 1))
+            if next_sequence is None:
+                raise LookupError("The execution event feed row is missing")
+            return next_sequence - 1
 
-    def active(self, *, limit: int = 250):
+    def active(self, *, limit: int = 250) -> list[dict[str, Any]]:
         with self.session_factory() as session:
             rows = session.execute(
                 select(
@@ -3179,7 +3316,8 @@ class ExecutionLedger:
                 .order_by(Work.state == "queued", Work.created_at, Work.task_id)
                 .limit(min(limit, 250))
             ).all()
-        result, occupied = [], 0
+        result: list[dict[str, Any]] = []
+        occupied = 0
         # The work row is the live task; hydrate it from this snapshot rather
         # than issuing one session and primary-key read per listed task.
         for run_id, payload_json, work_state, owner, attempt, config, state, total in rows:
@@ -3218,10 +3356,10 @@ class ExecutionLedger:
 
     def relay(
         self,
-        publish: Callable[[dict], None] | None = None,
+        publish: Callable[[dict[str, Any]], None] | None = None,
         *,
-        publish_many: Callable[[list[dict]], None] | None = None,
-        outcome=None,
+        publish_many: Callable[[list[dict[str, Any]]], None] | None = None,
+        outcome: list[str] | None = None,
     ) -> int:
         """Publish committed events at least once, with a replayable commit order.
 
@@ -3264,7 +3402,7 @@ class ExecutionLedger:
                 .scalars()
                 .all()
             )
-            payloads = []
+            payloads: list[dict[str, Any]] = []
             for row in rows:
                 row.sequence = feed.next_sequence
                 feed.next_sequence += 1
@@ -3295,7 +3433,9 @@ class ExecutionLedger:
             session.commit()
             return len(rows)
 
-    def record_progress(self, *, previous=None, limit: int = 256) -> dict[str, tuple]:
+    def record_progress(
+        self, *, previous: Mapping[str, tuple[int, int, int]] | None = None, limit: int = 256
+    ) -> dict[str, tuple[int, int, int]]:
         """Append a durable ``job_progress`` event for each running run that moved.
 
         Task events are live-only. Durable consumers, such as remote job
@@ -3303,7 +3443,7 @@ class ExecutionLedger:
         summaries. Pass the returned counts back to skip unchanged runs.
         """
         previous = previous or {}
-        current = {}
+        current: dict[str, tuple[int, int, int]] = {}
         with self.session_factory() as session:
             run_ids = list(session.scalars(
                 select(Run.run_id).where(

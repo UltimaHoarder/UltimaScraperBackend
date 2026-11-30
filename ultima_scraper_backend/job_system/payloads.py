@@ -53,7 +53,7 @@ class ScrapeTaskPayload(DefaultPayload):
         default_factory=list
     )  # Optional fallback proxy URLs for guest-auth geo-block retry
     # Same-country reserves for pre-lookup substitution of a deferred MPS route.
-    guest_proxy_alternatives: dict[str, list[str]] = Field(default_factory=dict)
+    guest_proxy_alternatives: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
     # Insert the direct connection at this position in the guest route order.
     guest_direct_route_index: int | None = Field(default=None, ge=0)
     track_invalid_user: bool = False  # Mark user_id in invalid_users when upstream reports missing
@@ -88,7 +88,7 @@ class APICommandTaskPayload(BaseModel):
     """
 
     command: str  # API command to execute (get_authed_user, get_user, etc.)
-    args: dict[str, Any] = Field(default_factory=dict)  # Command arguments
+    args: dict[str, Any] = Field(default_factory=dict[str, Any])  # Command arguments
 
     model_config = {"extra": "forbid"}  # Prevent extra fields
 

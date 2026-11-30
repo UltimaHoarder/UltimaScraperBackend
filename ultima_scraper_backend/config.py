@@ -124,7 +124,7 @@ class Network(BaseModel):
     proxies: list[Proxy] = []
     proxy_fallback: bool = False
     # Host-owned receipts commit with the proxy snapshot; never contain credentials.
-    plugin_sync_receipts: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    plugin_sync_receipts: dict[str, dict[str, Any]] = Field(default_factory=dict[str, dict[str, Any]])
     # Guest requests per second per route (proxy IP) across all workers.
     # OnlyFans answers more than ~38/s from one IP with HTTP 429. 0 disables.
     guest_route_rate_limit: float = Field(default=35.0, ge=0)
@@ -135,7 +135,7 @@ class Network(BaseModel):
     # Maximum duration in seconds to wait for guest user lookup across proxy routes before timing out.
     guest_lookup_timeout: float = Field(default=3.5, ge=0.5)
     # Per-group overrides, keyed by Proxy.group; a proxy's own value wins.
-    proxy_groups: dict[str, ProxyGroupSettings] = Field(default_factory=dict)
+    proxy_groups: dict[str, ProxyGroupSettings] = Field(default_factory=dict[str, ProxyGroupSettings])
     # Maximum duration in seconds for guest route HTTP requests before timing out.
     guest_route_timeout: float = Field(default=3.0, ge=0.5)
     downloads: DownloadSettings = DownloadSettings()
@@ -219,8 +219,8 @@ class StagingPolicy(str, Enum):
 
 class StagingDirectory(BaseModel):
     path: Path
-    usage: list[StagingUsage] = Field(default_factory=list)
-    policy: list[StagingPolicy] = Field(default_factory=list)
+    usage: list[StagingUsage] = Field(default_factory=list[StagingUsage])
+    policy: list[StagingPolicy] = Field(default_factory=list[StagingPolicy])
     # Headroom never handed to staged files (tmpfs: keep RAM for the system).
     min_free_bytes: int = Field(default=0, ge=0)
 
@@ -330,11 +330,11 @@ class GlobalXPathSetup(BaseModel):
 
 
 class DownloadPathSetup(GlobalXPathSetup):
-    alt_directory_formats: list[Path] = Field(default_factory=list)
-    site_directory_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    alt_directory_formats: list[Path] = Field(default_factory=list[Path])
+    site_directory_aliases: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
     # Aliases whose folders are searched for finished files but never written to.
-    find_only_site_directories: dict[str, list[str]] = Field(default_factory=dict)
-    staging_directories: list[StagingDirectory] = Field(default_factory=list)
+    find_only_site_directories: dict[str, list[str]] = Field(default_factory=dict[str, list[str]])
+    staging_directories: list[StagingDirectory] = Field(default_factory=list[StagingDirectory])
     filename_format: Path = Path()
     text_length: int = 255
     date_format: str = "%Y-%m-%d"

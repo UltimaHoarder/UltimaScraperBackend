@@ -31,6 +31,7 @@ from ultima_scraper_db_archive.global_db import (
     TaskMediaSelectionModel as Media,
     global_session,
 )
+from sqlalchemy.orm import Session
 
 
 def positive_budget(name: str, fallback: int) -> int:
@@ -140,7 +141,7 @@ class MediaSelectionStore:
         self.session_factory = session_factory
 
     @staticmethod
-    def ensure(session, spec: Mapping[str, Any], *, writing: bool = True):
+    def ensure(session: Session, spec: Mapping[str, Any], *, writing: bool = True):
         values = {
             key: spec[key]
             for key in ("selection_id", "job_id", "task_id", "site", "auth_id")
@@ -173,7 +174,7 @@ class MediaSelectionStore:
         return dict(row)
 
     @staticmethod
-    def upsert_rows(session, rows: Sequence[dict[str, Any]]) -> None:
+    def upsert_rows(session: Session, rows: Sequence[dict[str, Any]]) -> None:
         if not rows:
             return
         statement = insert(Media.__table__)
@@ -204,7 +205,7 @@ class MediaSelectionStore:
         session.execute(statement, list(rows))
 
     @classmethod
-    def add_content(cls, session, spec, items, content_type: str):
+    def add_content(cls, session: Session, spec, items, content_type: str):
         cls.ensure(session, spec)
         content_type = normalize_content_type(content_type)
         rows = []
@@ -229,7 +230,7 @@ class MediaSelectionStore:
 
     @staticmethod
     def put_evidence(
-        session, selection_id: str, kind: str, offset: int, values: Sequence[Any]
+        session: Session, selection_id: str, kind: str, offset: int, values: Sequence[Any]
     ):
         if kind not in {"errors", "download_results", "files"} or offset < 0:
             raise ValueError("Invalid media evidence category or offset")
@@ -286,7 +287,7 @@ class MediaSelectionStore:
             return dict(row)
 
     @staticmethod
-    def seal(session, spec):
+    def seal(session: Session, spec):
         plan = MediaSelectionStore.ensure(session, spec, writing=False)
         if not plan["ready"]:
             total = session.scalar(
@@ -311,7 +312,7 @@ class MediaSelectionStore:
         after: int,
         limit: int,
         max_bytes: int,
-        session=None,
+        session: Session | None = None,
     ):
         from contextlib import nullcontext
 
@@ -410,7 +411,7 @@ class MediaSelectionStore:
 
     @classmethod
     def archive_page(
-        cls, session, spec, *, user_id, content_type, cursor, limit, content_ids=None
+        cls, session: Session, spec, *, user_id, content_type, cursor, limit: int, content_ids=None
     ):
         """Select a bounded number of content IDs; media stays in SQL during staging."""
         from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates import (
@@ -569,7 +570,7 @@ class MediaSelectionStore:
         )
         return source, columns, size, filters, media
 
-    def download_target_page(self, selection_id, *, after=None, limit):
+    def download_target_page(self, selection_id, *, after=None, limit: int):
         """Page distinct author/type pairs using the existing selection key."""
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
             raise ValueError("Download target page size must be positive")
@@ -640,7 +641,7 @@ class MediaSelectionStore:
             return _totals(row)
 
     def download_page(
-        self, selection_id, *, user_id, content_type, auth_id, after, limit, max_bytes
+        self, selection_id, *, user_id, content_type, auth_id, after, limit: int, max_bytes
     ):
         from ..job_system.metadata_models import ContentMetadata
 
@@ -714,7 +715,7 @@ class MediaSelectionStore:
                 )
             return result
 
-    def mutate(self, session, spec, payload):
+    def mutate(self, session: Session, spec, payload):
         action = payload["action"]
         if action == "seal":
             plan = self.seal(session, spec)
