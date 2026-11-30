@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
 from typing import Literal, cast
@@ -32,6 +33,8 @@ from .orders import (
     _extract_balance,
     _refresh_spender_balance_after_purchase,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/account-purchases", tags=["account-purchases"])
 
@@ -80,6 +83,7 @@ def _price(value: object) -> Decimal | None:
             price = Decimal(str(value)).quantize(Decimal("0.01"))
             return price if price.is_finite() and price >= 0 else None
         except Exception:
+            logger.debug("Ignoring a failure in _price", exc_info=True)
             return None
     return None
 
@@ -127,6 +131,7 @@ async def _subscription_quote(
                 is not None
             )
         except Exception:
+            logger.debug("Ignoring a failure in _subscription_quote", exc_info=True)
             existing = False
     return _price(value), existing
 
@@ -157,6 +162,7 @@ async def _ppv_quote(
                     user_id=creator_id, message_id=post_id, limit=10, offset=0
                 )
             except Exception:
+                logger.debug("Ignoring a failure in _ppv_quote", exc_info=True)
                 message = None
         if not message:
             return None, False
@@ -171,6 +177,7 @@ async def _ppv_quote(
                 identifier=post_id
             )
         except Exception:
+            logger.debug("Ignoring a failure in _ppv_quote", exc_info=True)
             post = None
     if not post:
         return None, False
@@ -263,6 +270,7 @@ async def quote_account_purchase(
             success=False, error_code="site_timeout"
         )
     except Exception:
+        logger.debug("Ignoring a failure in quote_account_purchase", exc_info=True)
         return AccountPurchaseQuoteResponse(success=False, error_code="site_error")
     if error:
         return AccountPurchaseQuoteResponse(
@@ -390,6 +398,7 @@ async def execute_account_purchase(
             error_code=("site_result_ambiguous" if execution_started else "site_timeout"),
         )
     except Exception:
+        logger.debug("Ignoring a failure in execute_account_purchase", exc_info=True)
         return AccountPurchaseResponse(
             success=False,
             status="reconciling" if execution_started else "failed",

@@ -114,7 +114,7 @@ async def migrate_backend_queue(
                 f"(pos {idx}) with priority {priority}"
             )
 
-        except Exception as exc:
+        except Exception:
             logger.exception(
                 f"Backend {backend_id}: Failed to parse job at position {idx}",
             )
@@ -177,7 +177,7 @@ async def migrate_backend_queue(
             await redis_manager.delete(old_queue_key)  # Delete partial ZSET
             await client.rename(temp_key, old_queue_key)  # Restore original LIST
             logger.info(f"Backend {backend_id}: Rollback successful")
-        except Exception as rollback_exc:
+        except Exception:
             logger.exception(
                 f"Backend {backend_id}: ROLLBACK FAILED - Manual intervention required",
             )

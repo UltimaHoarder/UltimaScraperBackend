@@ -554,18 +554,17 @@ async def _recover_owned(
     manager: Any, owner: Owner, descriptor: dict[str, Any]
 ) -> Job | None:
     storage, job_id = manager.storage, owner.job_id
-    if descriptor["phase"] != "published":
-        if not await storage._client().eval(
-            """
+    if descriptor["phase"] != "published" and not await storage._client().eval(
+        """
 if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('HSET',KEYS[2],'edit_pending',ARGV[1]); return 1
 """,
-            2,
-            lock_key(job_id),
-            storage.JOB_STATE_KEY.format(job_id=job_id),
-            owner.token,
-        ):
-            raise EditInProgress(f"Edit ownership for {job_id} changed")
+        2,
+        lock_key(job_id),
+        storage.JOB_STATE_KEY.format(job_id=job_id),
+        owner.token,
+    ):
+        raise EditInProgress(f"Edit ownership for {job_id} changed")
     config = await run_database_call(
         _read_committed_sync, job_id, sql_owner_check(storage, owner)
     )

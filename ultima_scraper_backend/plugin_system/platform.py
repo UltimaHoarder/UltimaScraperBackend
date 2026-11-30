@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import websockets
@@ -548,14 +548,13 @@ class PluginPlatform(PluginServices):
                     name=f"plugin-reconcile:{plugin_id}",
                 )
             )
-            if manifest.remote_delegation.role in ("executor", "bidirectional"):
-                if manifest.remote_delegation.operations.claim is not None:
-                    tasks.append(
-                        asyncio.create_task(
-                            self._run_plugin_claim_loop(plugin_id),
-                            name=f"plugin-claim:{plugin_id}",
-                        )
+            if manifest.remote_delegation.role in ("executor", "bidirectional") and manifest.remote_delegation.operations.claim is not None:
+                tasks.append(
+                    asyncio.create_task(
+                        self._run_plugin_claim_loop(plugin_id),
+                        name=f"plugin-claim:{plugin_id}",
                     )
+                )
             if self._plugin_uses_websocket(manifest):
                 tasks.append(
                     asyncio.create_task(
@@ -1652,6 +1651,7 @@ class PluginPlatform(PluginServices):
                 if 200 <= status_code < 300:
                     break
             except Exception as exc:
+                logger.debug("Ignoring a failure in execute_remote_submission", exc_info=True)
                 last_error = str(exc)
                 record.last_error = last_error
 
@@ -1815,6 +1815,7 @@ class PluginPlatform(PluginServices):
                 "message_id": message_id,
             }
         except Exception as exc:
+            logger.debug("Ignoring a failure in execute_remote_worker_action", exc_info=True)
             return {
                 "plugin_id": plugin_id,
                 "action": action,
@@ -1928,6 +1929,7 @@ class PluginPlatform(PluginServices):
                     "http_status_code": status_code,
                 }
         except Exception as exc:
+            logger.debug("Ignoring a failure in poll_remote_job_status", exc_info=True)
             return {
                 "correlation_id": correlation_id,
                 "external_job_id": submission.external_job_id,
@@ -2551,7 +2553,7 @@ class PluginPlatform(PluginServices):
                 self.secrets.get_raw_secret(plugin_id, "remote_auth", auth_scope) or ""
             )
         if rd.auth_scopes:
-            for scope_name in rd.auth_scopes.keys():
+            for scope_name in rd.auth_scopes:
                 scoped_secret = self.secrets.get_raw_secret(
                     plugin_id,
                     "remote_auth",
@@ -2594,7 +2596,7 @@ class PluginPlatform(PluginServices):
             self.secrets.get_raw_secret(plugin_id, "remote_auth", "default") or ""
         )
         remote_auth_scopes: dict[str, str] = {}
-        for scope_name in rd.auth_scopes.keys():
+        for scope_name in rd.auth_scopes:
             remote_auth_scopes[scope_name] = (
                 self.secrets.get_raw_secret(plugin_id, "remote_auth", scope_name) or ""
             )
@@ -2990,10 +2992,10 @@ class PluginPlatform(PluginServices):
         payload_bytes = json.dumps(payload_dict, separators=(",", ":")).encode()
 
         existing.endpoint = endpoint
-        existing.lifecycle_events = cfg.lifecycle_events or list(
+        existing.lifecycle_events = cfg.lifecycle_events or [
             callback["lifecycle_event"]
             for callback in payload_dict.get("callbacks", [])
-        )
+        ]
         existing.last_attempt_at = datetime.now(UTC).isoformat()
         existing.last_error = None
 
@@ -3026,6 +3028,7 @@ class PluginPlatform(PluginServices):
                 if existing.last_error is None:
                     existing.last_error = str(response_body)
         except Exception as exc:
+            logger.debug("Ignoring a failure in _ensure_callback_registration", exc_info=True)
             existing.registered = False
             existing.last_error = str(exc)
 
@@ -3856,7 +3859,7 @@ class PluginPlatform(PluginServices):
             )
             if rd.auth_scopes:
                 copy_legacy_to_scope = len(rd.auth_scopes) == 1 and legacy_secret
-                for scope_name in rd.auth_scopes.keys():
+                for scope_name in rd.auth_scopes:
                     self.secrets.ensure_secret(
                         manifest.plugin_id,
                         "remote_auth",
@@ -3876,7 +3879,7 @@ class PluginPlatform(PluginServices):
     # ── Remote submission state helpers ────────────────────────────────────
 
     # Lifecycle event → submission status mapping
-    _LIFECYCLE_STATUS_MAP: dict[str, str] = {
+    _LIFECYCLE_STATUS_MAP: ClassVar[dict[str, str]] = {
         "claimed": "claimed",
         "progress": "in_progress",
         "completed": "completed",
@@ -3885,7 +3888,7 @@ class PluginPlatform(PluginServices):
     }
 
     # Remote job status (from polling) → submission status mapping
-    _REMOTE_STATUS_MAP: dict[str, str] = {
+    _REMOTE_STATUS_MAP: ClassVar[dict[str, str]] = {
         "pending": "submitted",
         "claimed": "claimed",
         "in_progress": "in_progress",

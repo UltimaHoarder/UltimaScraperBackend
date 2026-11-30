@@ -180,7 +180,7 @@ class WebSocketActionHandler:
                 f"✅ WebSocketActionHandler initialized with UltimaScraperAPI from {type(backend_or_worker).__name__}"
             )
             logger.info(
-                f"   Supported sites: {[name for name in vars(self._ultima_scraper_api.api_instances).keys()]}"
+                f"   Supported sites: {[name for name in vars(self._ultima_scraper_api.api_instances)]}"
             )
         else:
             logger.warning(
@@ -393,7 +393,7 @@ class WebSocketActionHandler:
                 self._processed_message_ids.append(message_id)
 
         except Exception:
-            logger.exception(f"Error processing WebSocket message")
+            logger.exception("Error processing WebSocket message")
 
     async def _handle_new_message(
         self,
@@ -969,7 +969,7 @@ class WebSocketActionHandler:
                         )
 
         except Exception:
-            logger.exception(f"Error saving subscription to database")
+            logger.exception("Error saving subscription to database")
 
     async def _save_toast_subscription_to_db(
         self,
@@ -1111,7 +1111,7 @@ class WebSocketActionHandler:
 
         except Exception:
             logger.exception(
-                f"Error saving toast subscription to database"
+                "Error saving toast subscription to database"
             )
 
 

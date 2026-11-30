@@ -364,7 +364,7 @@ class WorkerRegistry:
             )
             return True
         except Exception:
-            logger.exception(f"Failed to register worker")
+            logger.exception("Failed to register worker")
             return False
 
     async def unregister(self) -> bool:
@@ -392,7 +392,7 @@ class WorkerRegistry:
             logger.info(f"Worker {self.worker_id} unregistered successfully")
             return True
         except Exception:
-            logger.exception(f"Failed to unregister worker")
+            logger.exception("Failed to unregister worker")
             return False
 
     async def update_status(
@@ -429,7 +429,7 @@ class WorkerRegistry:
             logger.debug(f"Worker {self.worker_id} status updated: {status.value}")
             return True
         except Exception:
-            logger.exception(f"Failed to update worker status")
+            logger.exception("Failed to update worker status")
             return False
 
     async def _flush_status_later(self) -> None:
@@ -440,7 +440,7 @@ class WorkerRegistry:
                 self._worker_key(), self._get_worker_info().to_json(), ex=self.ttl
             )
         except Exception:
-            logger.exception(f"Failed to update worker status")
+            logger.exception("Failed to update worker status")
 
     def update_metadata(self, values: dict[str, Any]) -> None:
         """Merge runtime telemetry into the next persisted worker snapshot."""
@@ -562,7 +562,7 @@ class WorkerRegistry:
             try:
                 self._sync_redis.close()
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in stop_heartbeat", exc_info=True)
 
         logger.info(f"Worker {self.worker_id} heartbeat stopped")
 
@@ -647,7 +647,7 @@ class WorkerRegistry:
             worker_ids = await redis_manager.smembers(WorkerRegistry.ALL_WORKERS_SET)
             return _decode_members(worker_ids)
         except Exception:
-            logger.exception(f"Failed to list all workers")
+            logger.exception("Failed to list all workers")
             return []
 
     @staticmethod
@@ -721,7 +721,7 @@ class WorkerRegistry:
                 if info:
                     workers[worker_id] = info
         except Exception:
-            logger.exception(f"Failed to get all workers info")
+            logger.exception("Failed to get all workers info")
         return workers
 
     @staticmethod
@@ -761,5 +761,5 @@ class WorkerRegistry:
                     cleanup_count += 1
                     logger.info(f"Cleaned up dead worker: {worker_id}")
         except Exception:
-            logger.exception(f"Failed to cleanup dead workers")
+            logger.exception("Failed to cleanup dead workers")
         return cleanup_count

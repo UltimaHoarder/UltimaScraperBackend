@@ -158,14 +158,14 @@ def _serialise(obj: Any, _seen: set[int] | None = None) -> Any:
         try:
             return obj.model_dump()
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _serialise", exc_info=True)
 
     # Pydantic v1
     if hasattr(obj, "dict"):
         try:
             return obj.dict()
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _serialise", exc_info=True)
 
     # Dataclass
     if hasattr(obj, "__dataclass_fields__"):
@@ -175,7 +175,7 @@ def _serialise(obj: Any, _seen: set[int] | None = None) -> Any:
             data = cast(dict[object, Any], dataclasses.asdict(obj))
             return {str(key): _serialise(value, _seen) for key, value in data.items()}
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _serialise", exc_info=True)
 
     # datetime
     if isinstance(obj, datetime):

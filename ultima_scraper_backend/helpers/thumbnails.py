@@ -136,6 +136,7 @@ def generate_thumbnail(
 
             result = subprocess.run(
                 cmd,
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -245,6 +246,7 @@ def get_or_create_remote_thumbnail(
             ]
             result = subprocess.run(
                 cmd,
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=30,

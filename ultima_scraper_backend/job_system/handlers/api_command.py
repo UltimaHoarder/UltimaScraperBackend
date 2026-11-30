@@ -109,20 +109,20 @@ def _serialize_api_value_inner(value: Any, seen: set[int]) -> Any:
         try:
             return _serialize_api_value_inner(model_dump(), seen)
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _serialize_api_value_inner", exc_info=True)
 
     as_dict = getattr(value, "dict", None)
     if callable(as_dict):
         try:
             return _serialize_api_value_inner(as_dict(), seen)
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _serialize_api_value_inner", exc_info=True)
 
     if dataclasses.is_dataclass(value):
         try:
             return _serialize_api_value_inner(dataclasses.asdict(value), seen)
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _serialize_api_value_inner", exc_info=True)
 
     attributes = getattr(value, "__dict__", None)
     if isinstance(attributes, dict):
@@ -288,10 +288,7 @@ def _validate_worker_request_url(url: Any) -> str:
     else:
         raise ValueError("Worker API request cannot target an IP address")
     if not (
-        hostname == "onlyfans.com"
-        or hostname.endswith(".onlyfans.com")
-        or hostname.endswith(".cloudfront.net")
-        or hostname.endswith(".amazonaws.com")
+        hostname == "onlyfans.com" or hostname.endswith((".onlyfans.com", ".cloudfront.net", ".amazonaws.com"))
     ):
         raise ValueError("Worker API request host is not an approved OnlyFans/CDN host")
     return parsed.geturl()
@@ -1234,7 +1231,7 @@ async def handle_api_command_task(
             await publish_api_command_result(event_dict)
 
         logger.debug(f"[{worker_id}] Published API command result for {command}")
-    except Exception as pub_exc:
+    except Exception:
         logger.exception(f"[{worker_id}] Failed to publish API command result")
 
     return TaskResult(

@@ -292,6 +292,7 @@ class BackendRegistry:
                 s.connect(("8.8.8.8", 80))
                 return s.getsockname()[0]
         except Exception:
+            logger.debug("Ignoring a failure in _get_ip_address", exc_info=True)
             return "127.0.0.1"
 
     async def _refresh_cluster_id(self) -> None:
@@ -335,7 +336,7 @@ class BackendRegistry:
             logger.info(f"Backend {self.backend_id} registered successfully")
             return True
         except Exception:
-            logger.exception(f"Failed to register backend")
+            logger.exception("Failed to register backend")
             return False
 
     async def unregister(self) -> bool:
@@ -355,7 +356,7 @@ class BackendRegistry:
             logger.info(f"Backend {self.backend_id} unregistered successfully")
             return True
         except Exception:
-            logger.exception(f"Failed to unregister backend")
+            logger.exception("Failed to unregister backend")
             return False
 
     async def update_status(
@@ -387,7 +388,7 @@ class BackendRegistry:
             logger.debug(f"Backend {self.backend_id} status updated: {status}")
             return True
         except Exception:
-            logger.exception(f"Failed to update backend status")
+            logger.exception("Failed to update backend status")
             return False
 
     async def update_max_workers(self, max_workers: int) -> bool:
@@ -412,7 +413,7 @@ class BackendRegistry:
             )
             return True
         except Exception:
-            logger.exception(f"Failed to update max workers")
+            logger.exception("Failed to update max workers")
             return False
 
     async def heartbeat(self) -> bool:
@@ -443,7 +444,7 @@ class BackendRegistry:
             logger.debug(f"Backend {self.backend_id} heartbeat sent")
             return True
         except Exception:
-            logger.exception(f"Failed to send heartbeat")
+            logger.exception("Failed to send heartbeat")
             return False
 
     async def start_heartbeat(self) -> None:
@@ -477,7 +478,7 @@ class BackendRegistry:
             except asyncio.CancelledError:
                 break
             except Exception:
-                logger.exception(f"Heartbeat loop error")
+                logger.exception("Heartbeat loop error")
                 await asyncio.sleep(self.heartbeat_interval)
 
     @staticmethod
@@ -494,7 +495,7 @@ class BackendRegistry:
             backend_ids = await redis_manager.smembers(BackendRegistry.BACKENDS_SET)
             return sorted(backend_ids)
         except Exception:
-            logger.exception(f"Failed to list backends")
+            logger.exception("Failed to list backends")
             return []
 
     @staticmethod
@@ -541,7 +542,7 @@ class BackendRegistry:
                 if info:
                     backends[backend_id] = info
         except Exception:
-            logger.exception(f"Failed to get all backends")
+            logger.exception("Failed to get all backends")
         return backends
 
     @staticmethod
@@ -566,5 +567,5 @@ class BackendRegistry:
                     cleanup_count += 1
                     logger.info(f"Cleaned up dead backend: {backend_id}")
         except Exception:
-            logger.exception(f"Failed to cleanup dead backends")
+            logger.exception("Failed to cleanup dead backends")
         return cleanup_count

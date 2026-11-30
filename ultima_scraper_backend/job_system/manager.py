@@ -766,7 +766,7 @@ class JobManager:
                     if is_member:
                         return b_str
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _resolve_backend_assignment", exc_info=True)
         return None
 
     async def _route_pending_job(

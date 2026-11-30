@@ -202,9 +202,8 @@ def mount_of(path: str, mount_points: Iterable[str]) -> str | None:
     """The deepest mount point holding *path*."""
     best: str | None = None
     for point in mount_points:
-        if is_under(path, (point,)) or point == "/":
-            if best is None or len(point) > len(best):
-                best = point
+        if (is_under(path, (point,)) or point == "/") and (best is None or len(point) > len(best)):
+            best = point
     return best
 
 

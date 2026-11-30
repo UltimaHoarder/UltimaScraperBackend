@@ -916,6 +916,7 @@ async def maintain_queue_indexes(ledger: ExecutionLedger, coordination, *, inter
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            logger.debug("Ignoring a failure in maintain_queue_indexes", exc_info=True)
             await retry.failed(error)
             completed += 1
             continue
@@ -979,6 +980,7 @@ async def archive_loop(ledger: ExecutionLedger, coordination, wake, diagnostic_q
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            logger.debug("Ignoring a failure in archive_loop", exc_info=True)
             await retry.failed(error)
 
 
@@ -1030,6 +1032,7 @@ async def service(backend: BackendInstance):
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                logger.debug("Ignoring a failure in service.planner", exc_info=True)
                 await retry.failed(error)
                 continue
             retry.succeeded()
@@ -1060,6 +1063,7 @@ async def service(backend: BackendInstance):
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                logger.debug("Ignoring a failure in service.recovery", exc_info=True)
                 if database_unavailable(error):
                     last_outage = time.monotonic()
                 await retry.failed(error)
@@ -1089,6 +1093,7 @@ async def service(backend: BackendInstance):
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                logger.debug("Ignoring a failure in service.relay", exc_info=True)
                 await retry.failed(error)
             else:
                 retry.succeeded()
@@ -1109,6 +1114,7 @@ async def service(backend: BackendInstance):
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                logger.debug("Ignoring a failure in service.progress", exc_info=True)
                 await retry.failed(error)
                 continue
             retry.succeeded()

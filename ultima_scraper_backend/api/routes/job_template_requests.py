@@ -299,12 +299,11 @@ def _build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
     has_scheduled_for = bool(request.scheduled_for)
     has_start_immediately = bool(request.start_immediately)
 
-    if has_interval and request.interval_seconds is not None:
-        if request.interval_seconds <= 0:
-            raise HTTPException(
-                status_code=400,
-                detail="interval_seconds must be greater than 0",
-            )
+    if has_interval and request.interval_seconds is not None and request.interval_seconds <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="interval_seconds must be greater than 0",
+        )
 
     if has_interval and has_cron:
         raise HTTPException(

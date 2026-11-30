@@ -35,5 +35,4 @@ class FormatAttributes:
         return new_wl
 
     def __iter__(self):
-        for attr, value in self.__dict__.items():
-            yield attr, value
+        yield from self.__dict__.items()

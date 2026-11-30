@@ -303,7 +303,7 @@ class USAPIInitializer:
                                 )
                             except Exception:
                                 logger.exception(
-                                    f"Error processing WebSocket message",
+                                    "Error processing WebSocket message",
                                 )
 
                         # Use new .on() method instead of register_callback()
@@ -363,7 +363,7 @@ class USAPIInitializer:
 
                 return authed
 
-            except Exception as exc:
+            except Exception:
                 logger.exception(
                     f"Failed to initialize USAPI for account {account_id}"
                 )

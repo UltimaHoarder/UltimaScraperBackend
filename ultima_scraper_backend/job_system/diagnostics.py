@@ -30,6 +30,7 @@ def _mask_route_url(raw_url: str | None) -> str:
         port = f":{parsed.port}" if parsed.port else ""
         return f"{parsed.scheme}://{host}{port}"
     except Exception:
+        logger.debug("Ignoring a failure in _mask_route_url", exc_info=True)
         return raw_url
 
 
@@ -180,6 +181,7 @@ class RouteAuditCompiler:
                         c_dt = datetime.fromisoformat(str(completed))
                         dur = max(0.0, (c_dt - s_dt).total_seconds())
                     except Exception:
+                        logger.debug("Ignoring a failure in compile", exc_info=True)
                         dur = None
                 if dur is not None:
                     entry["latency_samples"].append(dur)
@@ -319,7 +321,7 @@ class ThroughputDiagnosticsCompiler:
                         if dur <= 120.0:
                             latencies.append(dur)
                     except Exception:
-                        pass
+                        logger.debug("Ignoring a failure in compile", exc_info=True)
 
         if latencies:
             sorted_lat = sorted(latencies)
@@ -382,7 +384,7 @@ class ThroughputDiagnosticsCompiler:
                     if dur > 0:
                         duration_sec = dur
                 except Exception:
-                    pass
+                    logger.debug("Ignoring a failure in compile", exc_info=True)
 
         # The compiler receives task counters, not aggregate item counters.
         # Keep this rate explicitly task-based so callers cannot mistake it for
@@ -417,7 +419,7 @@ class ThroughputDiagnosticsCompiler:
             if runtime_complete
             else active_concurrency
         )
-        idle_proxy_routes = max(0, proxy_capacity - int(round(active_routes)))
+        idle_proxy_routes = max(0, proxy_capacity - round(active_routes))
         proxy_utilization_percent = round((active_routes / max(1, proxy_capacity)) * 100.0, 1)
         worker_utilization_percent = min(100.0, round((active_concurrency / max(1, worker_concurrency_demand)) * 100.0, 1))
 

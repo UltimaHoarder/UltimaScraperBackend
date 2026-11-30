@@ -327,6 +327,6 @@ class EventLog:
 
             return events
 
-        except Exception as exc:
+        except Exception:
             logger.exception(f"Failed to read events for job {job_id}")
             return []

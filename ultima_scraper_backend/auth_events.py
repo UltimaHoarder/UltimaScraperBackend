@@ -132,7 +132,7 @@ class AuthEventPublisher:
 
             logger.info(f"Published {event_type.value} event for auth {auth_id}")
         except Exception:
-            logger.exception(f"Failed to publish auth event")
+            logger.exception("Failed to publish auth event")
 
 
 class AuthEventHandler:
@@ -281,7 +281,7 @@ class AuthEventHandler:
                 logger.warning(f"Failed to load auth {auth_id}")
 
         except Exception:
-            logger.exception(f"Error handling auth_added event")
+            logger.exception("Error handling auth_added event")
 
     async def _handle_auth_removed(self, auth_id: int) -> None:
         """
@@ -300,7 +300,7 @@ class AuthEventHandler:
                 logger.debug(f"Auth {auth_id} not loaded, nothing to remove")
 
         except Exception:
-            logger.exception(f"Error handling auth_removed event")
+            logger.exception("Error handling auth_removed event")
 
     async def _handle_auth_updated(self, auth_id: int, event: dict[str, Any]) -> None:
         """

@@ -86,9 +86,8 @@ def normalise_files(files: FilesInput) -> list[MediaEntry]:
             media_urls_by_type = cast(dict[str, list[MediaEntry]], media_urls_raw)
 
             # Iterate through content types (posts, messages, etc.)
-            for _content_type, urls in media_urls_by_type.items():
-                for url_entry in urls:
-                    result.append(url_entry)
+            for urls in media_urls_by_type.values():
+                result.extend(urls)
 
         return result
 
@@ -266,6 +265,7 @@ def is_url(value: str) -> bool:
         result = urlparse(value)
         return all([result.scheme, result.netloc])
     except Exception:
+        logger.debug("Ignoring a failure in is_url", exc_info=True)
         return False
 
 

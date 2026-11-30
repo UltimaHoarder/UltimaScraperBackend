@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Protocol, TypeAlias, cast
+from typing import Annotated, Any, Protocol, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
@@ -424,8 +424,8 @@ async def get_content_mention_backfill_job(
     return ContentMentionBackfillJobStatus(**payload)
 
 
-ContentModelType: TypeAlias = (
-    type[PostModel] | type[StoryModel] | type[MessageModel] | type[MassMessageModel]
+type ContentModelType = (
+    type[PostModel | StoryModel | MessageModel | MassMessageModel]
 )
 
 
@@ -846,6 +846,7 @@ def get_database_stats() -> list[DatabaseStats]:
                             or 0
                         )
                     except Exception:
+                        logger.debug("Ignoring a failure in get_database_stats._safe_count", exc_info=True)
                         return 0
 
                 stats.append(
@@ -1456,7 +1457,7 @@ def browse_users(
                         for uid, a_url, h_url in pm_rows:
                             avatar_map[uid] = (a_url, h_url)
                     except Exception:
-                        pass
+                        logger.debug("Ignoring a failure in browse_users", exc_info=True)
 
                 for user, info in results:
                     dl_at = user.downloaded_at or (info.downloaded_at if info else None)
@@ -2510,9 +2511,8 @@ def browse_media(
                 base_query = select(MediaModel)
                 if user_id is not None:
                     base_query = base_query.where(MediaModel.user_id == user_id)
-                if media_type:
-                    if hasattr(MediaModel, "category"):
-                        base_query = base_query.where(MediaModel.category == media_type)
+                if media_type and hasattr(MediaModel, "category"):
+                    base_query = base_query.where(MediaModel.category == media_type)
                 if downloaded_only:
                     base_query = base_query.where(MediaModel.downloaded.is_(True))
 

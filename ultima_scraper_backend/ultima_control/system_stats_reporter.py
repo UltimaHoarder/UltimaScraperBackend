@@ -315,7 +315,7 @@ class SystemStatsReporter:
             stats.network = self._collect_network_stats()
 
         except Exception:
-            logger.exception(f"Error collecting system stats")
+            logger.exception("Error collecting system stats")
 
         return stats
 
@@ -354,7 +354,7 @@ class SystemStatsReporter:
                     )
 
                 except Exception:
-                    logger.exception(f"Error in stats reporting loop")
+                    logger.exception("Error in stats reporting loop")
 
                 # Wait for next interval or stop signal
                 try:

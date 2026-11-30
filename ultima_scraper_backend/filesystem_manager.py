@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -38,8 +39,7 @@ class FilesystemManager:
         self.directory_manager: DirectoryManager | None = None
 
     def __iter__(self):
-        for each in self.__dict__.values():
-            yield each
+        yield from self.__dict__.values()
 
     def check(self):
         for directory in self:
@@ -89,7 +89,7 @@ class DirectoryManager:
         string, status = formats.check_rules()
         if not status:
             print(string)
-            exit(0)
+            sys.exit(0)
         self.formats = formats
 
     def delete_empty_directories(
@@ -172,5 +172,4 @@ class FormatTypes:
         return string, bool_status
 
     def __iter__(self):
-        for attr, value in self.__dict__.items():
-            yield attr, value
+        yield from self.__dict__.items()

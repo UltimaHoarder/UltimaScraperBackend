@@ -142,6 +142,7 @@ def _mask_proxy_url(raw_proxy_url: object) -> str | None:
     try:
         parsed = urlparse(normalized)
     except Exception:
+        logger.debug("Ignoring a failure in _mask_proxy_url", exc_info=True)
         return "<configured>"
     if not parsed.scheme or not parsed.hostname:
         return "<configured>"
@@ -156,6 +157,7 @@ def _summarize_auth_transport(authed: object) -> str:
         try:
             auth_details = details_getter()
         except Exception:
+            logger.debug("Ignoring a failure in _summarize_auth_transport", exc_info=True)
             auth_details = None
     if auth_details is None:
         auth_details = getattr(authed, "auth_details", None)
@@ -169,6 +171,7 @@ def _summarize_auth_transport(authed: object) -> str:
             try:
                 auth_session = requester_getter()
             except Exception:
+                logger.debug("Ignoring a failure in _summarize_auth_transport", exc_info=True)
                 auth_session = None
 
     active_session = getattr(auth_session, "active_session", None)
@@ -182,6 +185,7 @@ def _summarize_auth_transport(authed: object) -> str:
         try:
             proxy_manager = proxy_manager_getter()
         except Exception:
+            logger.debug("Ignoring a failure in _summarize_auth_transport", exc_info=True)
             proxy_manager = None
 
     proxy_pool_size = 0
@@ -202,6 +206,7 @@ def _summarize_auth_transport(authed: object) -> str:
                     else str(current_host)
                 )
         except Exception:
+            logger.debug("Ignoring a failure in _summarize_auth_transport", exc_info=True)
             current_proxy = None
 
     parts = [
@@ -243,6 +248,7 @@ def _collect_media_urls(
         try:
             parsed_url = picker(media)
         except Exception:
+            logger.debug("Ignoring a failure in _collect_media_urls", exc_info=True)
             continue
         if parsed_url is None:
             continue
@@ -1049,7 +1055,7 @@ def _extract_media_urls(
                 )
                 if media_entry:
                     media_urls.append(media_entry)
-            except Exception as exc:
+            except Exception:
                 logger.exception(
                     f"[{worker_id}] ❌ Failed to convert media to metadata for item {item_id}",
                 )

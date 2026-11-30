@@ -341,7 +341,7 @@ class EventSubscriber:
             except asyncio.CancelledError:
                 break
             except Exception:
-                logger.exception(f"EventSubscriber error")
+                logger.exception("EventSubscriber error")
 
             if self._running:
                 logger.info(
@@ -414,8 +414,8 @@ class EventSubscriber:
 
             except TimeoutError:
                 continue
-            except Exception as e:
-                logger.exception(f"Error processing message")
+            except Exception:
+                logger.exception("Error processing message")
                 break  # Break to trigger reconnect
 
     async def _route_event(self, channel: str, event_data: dict[str, Any]) -> None:
@@ -449,7 +449,7 @@ class EventSubscriber:
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
         except Exception:
-            logger.exception(f"Error dispatching event to handlers")
+            logger.exception("Error dispatching event to handlers")
 
     def _parse_event(self, event_data: dict[str, Any]) -> BaseJobEvent:
         """Parse raw event dict into typed Pydantic model.

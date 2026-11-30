@@ -840,7 +840,7 @@ class ContentMetadata:
                     )
                     media_metadata.content_metadata = content_metadata
                     content_metadata.medias.append(media_metadata)
-                except Exception as e:
+                except Exception:
                     logger.exception(
                         f"Failed to convert media for content {content_id}",
                     )

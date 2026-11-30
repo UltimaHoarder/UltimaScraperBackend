@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -28,6 +29,8 @@ from .server_restore_files import (
     make_plan,
     scan,
 )
+
+logger = logging.getLogger(__name__)
 
 EXECUTABLE = {"move", "repair_zero_byte", "remove_duplicate", "finish_move"}
 
@@ -243,9 +246,8 @@ def preflight(
             if not root_path.is_dir() or root_path.is_symlink():
                 raise ValueError(f"Archive root changed or mount unavailable: {name}")
             current = root_path.stat()
-            if {"device": current.st_dev, "inode": current.st_ino} != expected:
-                if current.st_dev != expected.get("device"):
-                    raise ValueError(f"Archive root changed or mount unavailable: {name}")
+            if {"device": current.st_dev, "inode": current.st_ino} != expected and current.st_dev != expected.get("device"):
+                raise ValueError(f"Archive root changed or mount unavailable: {name}")
         checks.append({"name": "Reviewed archive roots", "ok": True, "detail": "Source and destination identities match"})
     except (OSError, ValueError) as exc:
         checks.append({"name": "Reviewed archive roots", "ok": False, "detail": str(exc)})
@@ -362,7 +364,7 @@ def recovery_plan(store: Store, application_id: str, progress: Progress) -> dict
     result = make_plan(fresh, [name for name in selected if name.casefold() in available],
                        isolate_performers=True, progress=progress, **options)
     result["entries"] = [
-        finish[entry["source"]] if entry["source"] in finish else entry
+        finish.get(entry["source"], entry)
         for entry in result["entries"]
     ]
     bad = {item["performer"].casefold() for item in blocked}
@@ -454,6 +456,7 @@ def run(store: Store, identifier: str) -> None:
                         except RestorationStopped:
                             raise
                         except Exception as exc:
+                            logger.debug("Ignoring a failure in run", exc_info=True)
                             outcomes.append({"performer": performer, "status": "failed", "error": str(exc)})
                         else:
                             outcomes.append({"performer": performer, "status": "completed"})
@@ -476,6 +479,7 @@ def run(store: Store, identifier: str) -> None:
     except RestorationStopped as exc:
         job.update(status="interrupted", error=str(exc))
     except Exception as exc:
+        logger.debug("Ignoring a failure in run", exc_info=True)
         job.update(status="failed", error=str(exc))
     finally:
         job["completed_at"] = datetime.now(UTC).isoformat()

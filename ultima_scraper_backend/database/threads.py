@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from functools import partial
 from typing import Any, TypeVar
@@ -11,6 +12,8 @@ from anyio import CancelScope, CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
 from ultima_scraper_core import runtime_env_value
 from ultima_scraper_core.processes import finish_owned
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 _database_limiter: RunVar[CapacityLimiter] = RunVar("interactive_database_limiter")
@@ -51,7 +54,7 @@ def api_command_admission_limiter() -> CapacityLimiter:
     return limiter
 
 
-async def run_database_call(function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+async def run_database_call[T](function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     """Create, use and close SQL sessions inside ``function``, returning plain data.
 
     Waiting requests do not enter the thread pool or open a session. Once admitted,
@@ -62,7 +65,7 @@ async def run_database_call(function: Callable[..., T], *args: Any, **kwargs: An
         return await run_owned_thread_call(function, *args, **kwargs)
 
 
-async def run_owned_thread_call(
+async def run_owned_thread_call[T](
     function: Callable[..., T], *args: Any, **kwargs: Any
 ) -> T:
     """Run one already-admitted call without adding another concurrency ceiling.
@@ -82,5 +85,5 @@ async def run_owned_thread_call(
             try:
                 await finish_owned(owned)
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in run_owned_thread_call", exc_info=True)
         raise

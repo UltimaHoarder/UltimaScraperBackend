@@ -652,6 +652,7 @@ async def update_settings(
                         mode="json"
                     )
                 except Exception:
+                    logger.debug("Ignoring a failure in update_settings", exc_info=True)
                     current_state = {"error": "Stored configuration cannot be decoded"}
 
             conflicting_fields = sorted(
@@ -833,6 +834,7 @@ async def test_redis_connection(request: TestRedisRequest) -> TestRedisResponse:
             message="Connection timeout (5s)",
         )
     except Exception as e:
+        logger.debug("Ignoring a failure in test_redis_connection", exc_info=True)
         error_msg = str(e)
         # Clean up common error messages
         if "Connection refused" in error_msg:
@@ -1557,6 +1559,7 @@ async def get_remote_settings(
                 settings=_config_to_response(config),
             )
         except Exception as e:
+            logger.debug("Ignoring a failure in get_remote_settings", exc_info=True)
             return RemoteSettingsResponse(
                 backend_id=backend_id,
                 error=str(e),
@@ -1668,6 +1671,7 @@ async def update_remote_settings(
                 message=_http_exception_message(e),
             )
         except Exception as e:
+            logger.debug("Ignoring a failure in update_remote_settings", exc_info=True)
             return RemoteUpdateResponse(
                 backend_id=backend_id,
                 success=False,
@@ -1835,8 +1839,8 @@ async def sync_settings_to_all(
             )
         await update_settings(local_update, backend)
         local_updated = True
-    except Exception as e:
-        logger.exception(f"Failed to update local settings")
+    except Exception:
+        logger.exception("Failed to update local settings")
         local_updated = False
 
     backends_updated: list[str] = []

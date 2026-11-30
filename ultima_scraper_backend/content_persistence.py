@@ -336,7 +336,7 @@ class ContentPersistenceMixin:
         if isinstance(value, str):
             try:
                 # Parse ISO format strings
-                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                parsed = datetime.fromisoformat(value)
                 if parsed.tzinfo is None:
                     parsed = parsed.replace(tzinfo=UTC)
                 return parsed
@@ -663,6 +663,7 @@ class ContentPersistenceMixin:
                 except Exception:
                     # The failed group has rolled back. Retry in input order,
                     # retaining the established per-media failure isolation.
+                    logger.debug("Ignoring a failure in _save_media_for_content", exc_info=True)
                     for media in batch:
                         media_count += save_one(media)
         return media_count

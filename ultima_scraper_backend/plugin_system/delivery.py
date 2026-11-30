@@ -358,6 +358,7 @@ class EventDeliveryEngine:
                     attempt.status = "failed"
                     attempt.error = f"HTTP {status_code}"
             except Exception as exc:
+                logger.debug("Ignoring a failure in deliver", exc_info=True)
                 attempt.status = "failed"
                 attempt.error = str(exc)
 

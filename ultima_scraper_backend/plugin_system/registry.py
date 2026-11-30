@@ -262,6 +262,7 @@ class PluginRegistry:
             self._plugins[plugin_id] = record
             return True
         except Exception as exc:
+            logger.debug("Ignoring a failure in reload_plugin", exc_info=True)
             self._mark_invalid(plugin_id, str(exc))
             return False
 

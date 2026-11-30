@@ -250,8 +250,8 @@ async def websocket_events(
         # Starlette raises RuntimeError when sending after close frame
         logger.debug(f"WebSocket closed during send: {e}")
 
-    except Exception as e:
-        logger.exception(f"WebSocket error")
+    except Exception:
+        logger.exception("WebSocket error")
 
     finally:
         active_connections.discard(websocket)
@@ -434,14 +434,14 @@ async def subscribe_to_redis_logs(backend: BackendInstance) -> None:
             except TimeoutError:
                 continue
             except Exception:
-                logger.exception(f"Error processing Redis log message")
+                logger.exception("Error processing Redis log message")
                 await asyncio.sleep(1)
 
     except asyncio.CancelledError:
         logger.info("Redis log subscriber task cancelled")
         raise
     except Exception:
-        logger.exception(f"Redis log subscriber error")
+        logger.exception("Redis log subscriber error")
 
 
 async def subscribe_to_redis_job_events(backend: BackendInstance) -> None:
@@ -511,9 +511,7 @@ async def subscribe_to_redis_job_events(backend: BackendInstance) -> None:
                     if job_id and isinstance(job_id, str):
                         job_id_clean = job_id.lower().strip()
                         if (
-                            job_id_clean == "api"
-                            or job_id_clean.startswith("api-")
-                            or job_id_clean.startswith("test-")
+                            job_id_clean == "api" or job_id_clean.startswith(("api-", "test-"))
                         ):
                             continue
 
@@ -527,13 +525,13 @@ async def subscribe_to_redis_job_events(backend: BackendInstance) -> None:
                     await broadcast_event(event_data)
 
             except Exception:
-                logger.exception(f"Error processing Redis job event")
+                logger.exception("Error processing Redis job event")
 
     except asyncio.CancelledError:
         logger.info("Redis job events subscriber task cancelled")
         raise
     except Exception:
-        logger.exception(f"Redis job events subscriber error")
+        logger.exception("Redis job events subscriber error")
     finally:
         # Clean up pubsub connection
         if pubsub:
@@ -541,7 +539,7 @@ async def subscribe_to_redis_job_events(backend: BackendInstance) -> None:
                 await pubsub.unsubscribe()
                 await pubsub.close()
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in subscribe_to_redis_job_events", exc_info=True)
         logger.info("Redis job events pubsub connection closed")
 
 
@@ -658,6 +656,7 @@ def _collect_drive_usage(paths: list[Path]) -> list[dict[str, JsonValue]]:
         try:
             path = path.resolve()
         except Exception:
+            logger.debug("Ignoring a failure in _collect_drive_usage", exc_info=True)
             path = path.absolute()
         if path.as_posix() in seen:
             continue

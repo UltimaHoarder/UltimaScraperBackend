@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -13,6 +14,8 @@ from ultima_scraper_backend.helpers.json_values import is_json_object
 
 if TYPE_CHECKING:
     from .repository import PluginRepository
+
+logger = logging.getLogger(__name__)
 
 
 def _utcnow() -> datetime:
@@ -293,6 +296,7 @@ class PluginRuntimeStore:
         try:
             raw = json.loads(self._storage_path.read_text(encoding="utf-8"))
         except Exception:
+            logger.debug("Ignoring a failure in _load", exc_info=True)
             return
         for item in raw.get("correlations", []):
             if is_json_object(item):

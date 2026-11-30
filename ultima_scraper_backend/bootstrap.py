@@ -15,12 +15,15 @@ are written only to the file (mode 0600); the output names keys, not values.
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import secrets
 import sys
 from pathlib import Path
 
 from ultima_scraper_core import get_env_path, read_env, update_env
+
+logger = logging.getLogger(__name__)
 
 
 def generated_secrets(*, compose: bool) -> dict[str, str]:
@@ -85,6 +88,7 @@ def check_connections(path: Path) -> list[str]:
             with engine.connect() as connection:
                 connection.execute(text("SELECT 1"))
         except Exception as exc:
+            logger.debug("Ignoring a failure in check_connections", exc_info=True)
             failures.append(f"PostgreSQL: {type(exc).__name__}: {exc}")
         finally:
             engine.dispose()
@@ -101,6 +105,7 @@ def check_connections(path: Path) -> list[str]:
     try:
         client.ping()
     except Exception as exc:
+        logger.debug("Ignoring a failure in check_connections", exc_info=True)
         failures.append(f"Redis: {type(exc).__name__}: {exc}")
     finally:
         client.close()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -22,6 +23,8 @@ from .job_views import (
     _enum_value,
     _optional_enum_value,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _mark_central_jobs_failed_sync(
@@ -279,6 +282,7 @@ def _purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
                 with session.begin_nested():
                     count = session.execute(query, {"job_id": job_id, "limit": batch_size}).rowcount
             except Exception:
+                logger.debug("Ignoring a failure in _purge_job_tasks_sync", exc_info=True)
                 subq = session.execute(
                     sql_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(batch_size)
                 ).scalars().all()

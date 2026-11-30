@@ -309,7 +309,7 @@ class IPGeolocationService:
                     f"{data.get('city')}, {data.get('country')}"
                 )
         except Exception:
-            _logger.exception(f"[Geolocation] Error saving to DB")
+            _logger.exception("[Geolocation] Error saving to DB")
 
     # ------------------------------------------------------------------ #
     # API fetch

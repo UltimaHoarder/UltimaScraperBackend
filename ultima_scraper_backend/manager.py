@@ -1835,6 +1835,7 @@ class BackendManager(ContentPersistenceMixin):
             is_active = bool(subscription.is_active())
         except Exception:  # pragma: no cover - defensive fallback
             # If is_active() fails, try subscribed_is_expired_now attribute
+            logger.debug("Ignoring a failure in _summarise_subscription", exc_info=True)
             is_active = not getattr(subscription, "subscribed_is_expired_now", False)
 
         return {

@@ -35,9 +35,6 @@ from ...boundary_discovery import (
 )
 from ...config import UltimaScraperCollectionConfig
 from ...job_system.mps_tasks import (
-    MPS_MAX_PROXY_ROUTES_PER_PROFILE as MPS_MAX_PROXY_ROUTES_PER_PROFILE,
-)
-from ...job_system.mps_tasks import (
     MPS_MAX_ROUTE_HOPS,
     _build_mps_route_alternatives,
     _group_mps_proxy_countries,
@@ -1875,7 +1872,7 @@ async def _query_missing_ranges_summary(
                     is_postgres = True
                     session.connection().exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in _query_missing_ranges_summary._run", exc_info=True)
 
             if bounded and is_postgres and start_id <= 1:
                 try:
@@ -1890,7 +1887,7 @@ async def _query_missing_ranges_summary(
                         previous = stream_start - 1
                         accumulator.add_range(start_id, stream_start - 1, "existing", is_candidate=include_existing_candidates)
                 except Exception:
-                    pass
+                    logger.debug("Ignoring a failure in _query_missing_ranges_summary._run", exc_info=True)
 
             scan_span = MPS_ANALYSIS_COUNT_ID_SPAN or MPS_ANALYSIS_SCAN_BLOCK_SIZE
             if not bounded:
@@ -2469,21 +2466,21 @@ async def _compute_analysis_summary(
     candidate_summary: dict[str, Any] = {}
     density_summary: dict[str, Any] = {}
     preview_limit = max(request.range_preview_limit, request.missing_preview_limit)
-    missing_summary_kwargs: dict[str, Any] = dict(
-        site_key=scope.site_key,
-        start_id=scope.start_id,
-        end_id=scope.end_id,
-        preview_limit=preview_limit,
-        include_missing=not request.ignore_missing_ids,
-        include_invalid_candidates=request.include_invalid,
-        include_existing_candidates=request.include_existing_users,
-        invalid_cutoff=(datetime.now(UTC) - timedelta(hours=request.invalid_last_checked_older_than_hours)) if request.invalid_last_checked_older_than_hours is not None else None,
-        existing_cutoff=(datetime.now(UTC) - timedelta(hours=request.existing_last_checked_older_than_hours)) if request.existing_last_checked_older_than_hours is not None else None,
-        candidate_summary=candidate_summary,
-        density_summary=density_summary,
-        bounded=request.bounded,
-        density_resolution=request.density_resolution,
-    )
+    missing_summary_kwargs: dict[str, Any] = {
+        "site_key": scope.site_key,
+        "start_id": scope.start_id,
+        "end_id": scope.end_id,
+        "preview_limit": preview_limit,
+        "include_missing": not request.ignore_missing_ids,
+        "include_invalid_candidates": request.include_invalid,
+        "include_existing_candidates": request.include_existing_users,
+        "invalid_cutoff": (datetime.now(UTC) - timedelta(hours=request.invalid_last_checked_older_than_hours)) if request.invalid_last_checked_older_than_hours is not None else None,
+        "existing_cutoff": (datetime.now(UTC) - timedelta(hours=request.existing_last_checked_older_than_hours)) if request.existing_last_checked_older_than_hours is not None else None,
+        "candidate_summary": candidate_summary,
+        "density_summary": density_summary,
+        "bounded": request.bounded,
+        "density_resolution": request.density_resolution,
+    }
 
     if request.bounded:
         (
@@ -2780,6 +2777,7 @@ def _active_assigned_proxy_keys(backend_manager: BackendManager) -> set[str]:
         try:
             db_manager = backend_manager.get_site_db_manager(site_name)
         except Exception:
+            logger.debug("Ignoring a failure in _active_assigned_proxy_keys", exc_info=True)
             continue
         if db_manager is None:
             continue

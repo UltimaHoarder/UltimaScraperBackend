@@ -1279,15 +1279,9 @@ return 1
             "mean_writer_user_row_ms": mean("writer_user_row_sum_ms"),
             "mean_writer_alias_ms": mean("writer_alias_sum_ms"),
             "mean_writer_authority_ms": mean("writer_authority_sum_ms"),
-            "writer_authority_rows_examined": int(
-                round(number("writer_authority_rows_examined"))
-            ),
-            "writer_authority_rows_skipped": int(
-                round(number("writer_authority_rows_skipped"))
-            ),
-            "writer_authority_rows_upserted": int(
-                round(number("writer_authority_rows_upserted"))
-            ),
+            "writer_authority_rows_examined": round(number("writer_authority_rows_examined")),
+            "writer_authority_rows_skipped": round(number("writer_authority_rows_skipped")),
+            "writer_authority_rows_upserted": round(number("writer_authority_rows_upserted")),
             "mean_writer_profile_ms": mean("writer_profile_sum_ms"),
             "mean_writer_social_ms": mean("writer_social_sum_ms"),
             "mean_writer_flush_ms": mean("writer_flush_sum_ms"),

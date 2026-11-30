@@ -41,30 +41,26 @@ from .utils import (
 )
 
 __all__ = [
-    # Main handler
-    "download_task_handler",
-    # Types
     "ContentData",
     "FilesInput",
     "MediaEntry",
     "MediaUrlsByType",
     "ScrapeTaskOutput",
-    # Utils
     "build_filename",
+    "categorize_media_items",
     "coerce_bytes",
+    "create_failed_download_result",
     "detect_media_type",
+    "download_task_handler",
     "ensure_config",
     "entry_size",
     "extract_filename_from_url",
+    "handle_download_http_error",
     "is_url",
     "normalise_files",
     "parse_created_at",
-    "utcnow",
-    # Results
-    "categorize_media_items",
-    "create_failed_download_result",
-    "handle_download_http_error",
     "resolve_content_id",
+    "utcnow",
 ]
 
 # Register the download task handler

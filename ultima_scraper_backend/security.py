@@ -312,6 +312,7 @@ class RedactingLogFilter(logging.Filter):
             record.msg = redact_sensitive_text(str(msg))
             record.args = ()
         except Exception:
+            logger.debug("Ignoring a failure in filter", exc_info=True)
             return True
         return True
 

@@ -309,6 +309,7 @@ async def _test_parsed_auth(
         except TimeoutError:
             return False, "Authentication test timed out"
         except Exception as auth_error:  # pragma: no cover - defensive
+            logger.debug("Ignoring a failure in _test_parsed_auth", exc_info=True)
             return False, f"Test failed: {auth_error}"
 
     try:
@@ -350,6 +351,7 @@ async def _test_parsed_auth(
                 return True, "Authentication is valid"
             return False, "Authentication failed - credentials may be expired"
     except Exception as auth_error:  # pragma: no cover - defensive
+        logger.debug("Ignoring a failure in _test_parsed_auth", exc_info=True)
         return False, f"Test failed: {auth_error}"
     finally:
         # Ensure all websocket connections are closed

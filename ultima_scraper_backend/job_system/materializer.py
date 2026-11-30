@@ -217,7 +217,7 @@ async def _release_mps_materialization_lock(
     except Exception:
         # Lightweight Redis implementations may not support Lua. Preserve the
         # same atomic ownership check with WATCH/MULTI instead.
-        pass
+        logger.debug("Ignoring a failure in _release_mps_materialization_lock", exc_info=True)
 
     while True:
         pipe = client.pipeline(transaction=True)

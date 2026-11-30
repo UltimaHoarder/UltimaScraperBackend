@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 
 # Import BackendRegistry at runtime for auto-registration in distributed mode
-_BackendRegistry: type[Any] | None = None
+_BackendRegistry: type[BackendRegistryType] | None = None
 try:
     from ultima_scraper_backend.ultima_control.backend_registry import (
         BackendRegistry as _BackendRegistryImport,
@@ -227,12 +227,13 @@ class BackendInstance:
                 if resolved:
                     return resolved
         except Exception:
-            pass
+            logger.debug("Ignoring a failure in _resolve_local_ip", exc_info=True)
 
         try:
             resolved = socket.gethostbyname(socket.gethostname())
             return resolved or None
         except Exception:
+            logger.debug("Ignoring a failure in _resolve_local_ip", exc_info=True)
             return None
 
     async def _sync_backend_inventory(self) -> None:
@@ -368,12 +369,12 @@ class BackendInstance:
                 except json.JSONDecodeError:
                     logger.warning("Invalid JSON in config event")
                 except Exception:
-                    logger.exception(f"Error handling config event")
+                    logger.exception("Error handling config event")
 
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception(f"Config subscriber error")
+            logger.exception("Config subscriber error")
 
     def _get_local_settings_scope(self) -> str:
         from ..config import UltimaScraperCollectionConfig
@@ -391,6 +392,7 @@ class BackendInstance:
         try:
             local_scope = self._get_local_settings_scope()
         except Exception:
+            logger.debug("Ignoring a failure in _handle_settings_updated_event", exc_info=True)
             return
         if scope != local_scope:
             return
@@ -534,7 +536,7 @@ class BackendInstance:
                     "settings_scope": target_scope,
                     "version": persisted_version,
                     "updated_at": persisted_updated_at,
-                    "changed_fields": sorted(str(key) for key in updates.keys()),
+                    "changed_fields": sorted(str(key) for key in updates),
                     "actor_backend_id": None,
                     "request_id": event.get("request_id"),
                 }
@@ -555,7 +557,7 @@ class BackendInstance:
                 await self.redis.publish(CONFIG_EVENTS_CHANNEL, json.dumps(response))
 
         except Exception as e:
-            logger.exception(f"Failed to apply config update")
+            logger.exception("Failed to apply config update")
             # Publish error response
             if self.redis:
                 from ..redis_channels import CONFIG_EVENTS_CHANNEL
@@ -594,7 +596,7 @@ class BackendInstance:
             logger.debug(f"Published config to Redis: {key}")
 
         except Exception:
-            logger.exception(f"Failed to publish config to Redis")
+            logger.exception("Failed to publish config to Redis")
 
     async def _setup_registry(self) -> None:
         """Set up and register with the backend registry."""
@@ -604,20 +606,16 @@ class BackendInstance:
         from ..config import UltimaScraperCollectionConfig
 
         config = UltimaScraperCollectionConfig.load_or_create_default_config()
-        registry_class = cast(Any, _BackendRegistry)
-        registry = cast(
-            BackendRegistryType,
-            registry_class(
-                redis_manager=self.redis,
-                backend_id=self.instance_id,
-                max_workers=config.settings.worker_pool.size,
-                version=package_version("ultima-scraper-backend"),
-                capabilities=["scraping", "downloading"],
-                status="online",
-                heartbeat_interval=10.0,
-                ttl=60,
-                status_provider=self._get_registry_status,
-            ),
+        registry = _BackendRegistry(
+            redis_manager=self.redis,
+            backend_id=self.instance_id,
+            max_workers=config.settings.worker_pool.size,
+            version=package_version("ultima-scraper-backend"),
+            capabilities=["scraping", "downloading"],
+            status="online",
+            heartbeat_interval=10,
+            ttl=60,
+            status_provider=self._get_registry_status,
         )
         self._registry = registry
 
@@ -712,7 +710,7 @@ class BackendInstance:
                         }
                     )
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in _get_registry_status", exc_info=True)
         except Exception as e:
             logger.warning(f"Failed to get drive status: {e}", exc_info=True)
 
@@ -867,7 +865,7 @@ class BackendInstance:
 
                 unclaimed_size = await self.redis.llen(BackendRouter.UNCLAIMED_JOBS_KEY)
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in get_queue_stats", exc_info=True)
 
         # Read recovery countdown from Redis
         recovery_interval = 30  # must match RECOVERY_CHECK_INTERVAL in worker_pool
@@ -889,7 +887,7 @@ class BackendInstance:
                     next_recovery_seconds = remaining
                     last_recovery_at = ts_str
             except Exception:
-                pass
+                logger.debug("Ignoring a failure in get_queue_stats", exc_info=True)
 
         return {
             "instance_id": self.instance_id,

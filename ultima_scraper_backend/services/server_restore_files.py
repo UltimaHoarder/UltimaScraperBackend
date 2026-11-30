@@ -59,10 +59,7 @@ def verify_snapshot(path: Path, expected: dict[str, Any], cached_stat: os.stat_r
     if s.st_size != expected.get("size"):
         return False
     exp_mtime = expected.get("mtime_ns")
-    if exp_mtime is not None:
-        if s.st_mtime_ns != exp_mtime and s.st_mtime_ns // 1_000_000_000 != exp_mtime // 1_000_000_000:
-            return False
-    return True
+    return not (exp_mtime is not None and s.st_mtime_ns != exp_mtime and s.st_mtime_ns // 1000000000 != exp_mtime // 1000000000)
 
 
 def copy_matches(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
@@ -440,9 +437,8 @@ def apply_plan(plan: dict[str, Any], journal: Path, *, validate_only: bool = Fal
         if not root.is_dir() or root.is_symlink():
             raise ValueError(f"Archive root unavailable: {root}")
         current = root.stat()
-        if {"device": current.st_dev, "inode": current.st_ino} != expected:
-            if current.st_dev != expected.get("device"):
-                raise ValueError(f"Archive root changed since review: {root}")
+        if {"device": current.st_dev, "inode": current.st_ino} != expected and current.st_dev != expected.get("device"):
+            raise ValueError(f"Archive root changed since review: {root}")
     for name, expected in plan.get("cleanup_directories", {}).items():
         directory = Path(name)
         source_root = Path(expected["source_root"])

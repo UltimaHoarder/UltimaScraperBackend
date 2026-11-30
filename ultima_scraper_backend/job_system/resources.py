@@ -5,6 +5,7 @@ their resource scope explicitly; old definitions resolve their historical scope
 here, rather than teaching dispatch, attempts and checkpoints producer names.
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +14,8 @@ from ultima_scraper_core.environment import runtime_env_value
 
 from ..database.write_queue import DatabaseWriteClient, _positive_int_env
 from . import mps_state
+
+logger = logging.getLogger(__name__)
 
 
 def _persisted_job_execution_setting(name: str, *, db_session: Session | None = None) -> int | None:
@@ -32,6 +35,7 @@ def _persisted_job_execution_setting(name: str, *, db_session: Session | None = 
         )
         return int(value) if value is not None else None
     except Exception:
+        logger.debug("Ignoring a failure in _persisted_job_execution_setting", exc_info=True)
         return None
 
 

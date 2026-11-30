@@ -1422,6 +1422,7 @@ async def test_database_connection(
             finally:
                 await conn.close()
         except Exception as create_exc:
+            logger.debug("Ignoring a failure in test_database_connection", exc_info=True)
             return DatabaseConnectionResponse(
                 success=False,
                 message=f"Database '{db_name}' does not exist and could not be created: {create_exc}",
@@ -1437,6 +1438,7 @@ async def test_database_connection(
             msg = f"Connection refused — is Postgres running on {request.host}:{request.port}?"
         return DatabaseConnectionResponse(success=False, message=msg)
     except Exception as exc:
+        logger.debug("Ignoring a failure in test_database_connection", exc_info=True)
         return DatabaseConnectionResponse(success=False, message=str(exc))
 
 
@@ -1540,6 +1542,7 @@ async def test_redis_connection(
             latency_ms=round(latency_ms, 2),
         )
     except Exception as exc:
+        logger.debug("Ignoring a failure in test_redis_connection", exc_info=True)
         return RedisConnectionResponse(
             success=False,
             message=f"Failed to connect to Redis: {exc}",

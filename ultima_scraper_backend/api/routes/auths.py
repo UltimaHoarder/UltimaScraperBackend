@@ -266,6 +266,7 @@ def _get_worker_shard(auth_id: int) -> int:
             worker_count = 1
         return auth_id % worker_count
     except Exception:
+        logger.debug("Ignoring a failure in _get_worker_shard", exc_info=True)
         return 0
 
 
@@ -283,6 +284,7 @@ def _test_proxy_connectivity(
             latency_ms = int((time.perf_counter() - start) * 1000)
             return True, "TCP connection succeeded", latency_ms
     except Exception as exc:
+        logger.debug("Ignoring a failure in _test_proxy_connectivity", exc_info=True)
         return False, str(exc), None
 
 
@@ -299,6 +301,7 @@ async def _fetch_return_ip(proxy_url: str | None) -> str | None:
             ip_value = payload.get("ip")
             return str(ip_value) if ip_value else None
     except Exception:
+        logger.debug("Ignoring a failure in _fetch_return_ip", exc_info=True)
         return None
 
 
@@ -579,6 +582,7 @@ async def get_auth_balance(
                 get_me = getattr(auth, "get_me", None)
                 me = await cast(Any, get_me)() if callable(get_me) else None
             except Exception:
+                logger.debug("Ignoring a failure in get_auth_balance", exc_info=True)
                 me = None
             balance = _extract_balance(me)
 
@@ -972,6 +976,7 @@ async def test_auth(
                 status = "timeout"
                 message = "Auth test timed out"
             except Exception as auth_error:
+                logger.debug("Ignoring a failure in test_auth", exc_info=True)
                 status = "invalid"
                 message = f"Authentication failed: {auth_error}"
 
@@ -1096,6 +1101,7 @@ async def test_auth(
             )
 
         except Exception as auth_error:
+            logger.debug("Ignoring a failure in test_auth", exc_info=True)
             with site_db.get_session() as session:
                 auth = session.exec(
                     select(UserAuthModel).where(UserAuthModel.id == auth_id)
@@ -1236,6 +1242,7 @@ async def get_age_verification_url(
             )
 
         except Exception as auth_error:
+            logger.debug("Ignoring a failure in get_age_verification_url", exc_info=True)
             return AgeVerificationResponse(
                 success=False,
                 error=f"Failed to get verification URL: {auth_error!s}",
@@ -1319,6 +1326,7 @@ async def get_identity_verification_url(
             )
 
         except Exception as auth_error:
+            logger.debug("Ignoring a failure in get_identity_verification_url", exc_info=True)
             return AgeVerificationResponse(
                 success=False,
                 error=f"Failed to get identity verification URL: {auth_error!s}",

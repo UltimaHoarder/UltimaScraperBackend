@@ -50,7 +50,7 @@ class WebhookDestination(BaseModel):
     def validate_url(cls, value: str) -> str:
         try:
             parsed = urlsplit(value)
-            parsed.port
+            _ = parsed.port  # raises ValueError for an invalid port
         except ValueError as exc:
             raise ValueError("Enter a valid HTTP or HTTPS destination URL.") from exc
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:

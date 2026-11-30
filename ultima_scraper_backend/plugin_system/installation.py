@@ -231,7 +231,7 @@ class PluginInstallations(PlatformCore):
         except yaml.YAMLError as error:
             raise ValueError("Plugin manifest contains invalid YAML") from error
         if not is_json_object(data):
-            raise ValueError("Plugin manifest must be a mapping")  # noqa: TRY004 - operator validation error
+            raise ValueError("Plugin manifest must be a mapping")
         return load_manifest_from_dict(data), declaration, raw.decode("utf-8")
 
     def _validate_install_package(

@@ -194,6 +194,7 @@ def _get_auth_proxy_url(authed: Any) -> str | None:
             if details is not None:
                 return _normalize_proxy_url(getattr(details, "proxy_url", None))
         except Exception:
+            logger.debug("Ignoring a failure in _get_auth_proxy_url", exc_info=True)
             return None
     return None
 

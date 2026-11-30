@@ -162,10 +162,9 @@ def _build_directory_candidates(
     format_attrs.content_id = ""
     format_attrs.authed_username = ""
 
-    roots: list[Path] = []
-    for drive in download_setup.drives:
-        for directory in drive.directories:
-            roots.append(directory)
+    roots: list[Path] = [
+        directory for drive in download_setup.drives for directory in drive.directories
+    ]
 
     candidates: list[Path] = []
     seen: set[Path] = set()

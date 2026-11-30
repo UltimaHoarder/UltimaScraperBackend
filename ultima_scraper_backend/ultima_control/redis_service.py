@@ -304,6 +304,7 @@ class RedisService:
                 "db": self.redis.config.db,
             }
         except Exception as e:
+            logger.debug("Ignoring a failure in health_check", exc_info=True)
             return {
                 "connected": False,
                 "error": str(e),

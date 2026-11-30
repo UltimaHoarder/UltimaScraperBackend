@@ -165,7 +165,7 @@ async def toggle_distributed_mode(
         )
 
     except Exception as e:
-        logger.exception(f"Failed to toggle distributed mode")
+        logger.exception("Failed to toggle distributed mode")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
