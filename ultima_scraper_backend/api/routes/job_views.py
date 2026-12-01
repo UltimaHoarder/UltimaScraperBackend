@@ -434,7 +434,7 @@ def central_task_row_to_detail(
     )
 
 
-def durable_task_stats(header: dict[str, Any]) -> TaskStats:
+def durable_task_stats(header: Mapping[str, Any]) -> TaskStats:
     if header.get("execution_stats"):
         return TaskStats(**header["execution_stats"])
     return TaskStats(total=header["total"], completed=header["completed"], failed=header["failed"],

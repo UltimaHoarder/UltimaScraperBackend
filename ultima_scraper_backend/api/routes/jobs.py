@@ -16,6 +16,7 @@ import logging
 import mimetypes
 from collections.abc import AsyncIterable, Iterable, Mapping, Sequence
 from contextlib import aclosing, asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Annotated, Any, cast
@@ -88,9 +89,11 @@ from .job_schemas import (
     JobListResponse,
     JobResponse,
     JobRuntimeSamplesPage,
+    JobRuntimeTelemetry,
     JobTemplateCreateBase,
     JobTemplateResponse,
     JsonValue,
+    MPSRefillTraceEvent,
     RetryJobRequest,
     TaskDetail,
     TaskPageResponse,
@@ -143,6 +146,8 @@ from .job_views import (
 )
 
 if TYPE_CHECKING:
+    from ultima_scraper_db_archive.global_db import CentralJobModel
+
     from ultima_scraper_backend.models.backend import BackendInstance
 
 
@@ -2185,6 +2190,682 @@ async def resume_execution(job_id: str):
     return await _execution_control(job_id, "resume")
 
 
+@dataclass(frozen=True)
+class _JobListQuery:
+    """The filters of one job list request, already trimmed."""
+
+    status: JobStatus | None
+    search_pattern: str | None
+    job_type: str | None
+    owner: str | None
+    schedule: str | None
+    site: str | None
+    include_api_commands: bool
+
+
+def _apply_job_list_filters(query_obj: Any, query: _JobListQuery) -> Any:
+    from sqlmodel import select as sql_select
+    from ultima_scraper_db_archive.global_db import CentralJobModel, CentralTaskModel
+
+    # Internal API command jobs use the api- namespace assigned by
+    # BackendManager; apply this before both counting and pagination.
+    if query.include_api_commands is False:
+        query_obj = query_obj.where(~CentralJobModel.job_id.like("api-%"))
+    raw_job_type = query.job_type
+    if raw_job_type and raw_job_type.lower() != "all":
+        norm_type = raw_job_type.lower().replace(" ", "_")
+        query_obj = query_obj.where(
+            or_(
+                CentralJobModel.job_type.ilike(raw_job_type),
+                CentralJobModel.job_type.ilike(norm_type),
+            )
+        )
+    if query.owner and query.owner.lower() != "all":
+        query_obj = query_obj.where(
+            CentralJobModel.args_json.ilike(f'%"created_by": "{query.owner}"%')
+        )
+    if query.site and query.site.lower() != "all":
+        query_obj = query_obj.where(CentralJobModel.site == query.site)
+    if query.schedule and query.schedule != "all":
+        is_sched_condition = or_(
+            CentralJobModel.args_json.ilike('%"interval_seconds":%'),
+            CentralJobModel.args_json.ilike('%"cron":%'),
+            CentralJobModel.args_json.ilike('%"scheduled_for":%'),
+            CentralJobModel.args_json.ilike('%"is_scheduled": true%'),
+        )
+        if query.schedule == "scheduled":
+            query_obj = query_obj.where(is_sched_condition)
+        elif query.schedule == "manual":
+            query_obj = query_obj.where(~is_sched_condition)
+    search_pattern = query.search_pattern
+    if not search_pattern:
+        return query_obj
+    task_username_match = (
+        sql_select(CentralTaskModel.job_id)
+        .where(
+            CentralTaskModel.job_id == CentralJobModel.job_id,
+            CentralTaskModel.username.is_not(None),
+            CentralTaskModel.username.ilike(search_pattern),
+        )
+        .exists()
+    )
+    return query_obj.where(
+        or_(
+            CentralJobModel.job_id.ilike(search_pattern),
+            CentralJobModel.job_type.ilike(search_pattern),
+            CentralJobModel.args_json.ilike(search_pattern),
+            task_username_match,
+        )
+    )
+
+
+def _fetch_job_list_page(
+    query: _JobListQuery, start: int, page_size: int
+) -> tuple[list[CentralJobModel], int, list[str]]:
+    from sqlalchemy import func as sa_func
+    from sqlalchemy import text as sa_text
+    from sqlmodel import select as sql_select
+    from ultima_scraper_db_archive.global_db import CentralJobModel, global_session
+
+    with global_session() as session:
+        if query.search_pattern:
+            # The browser can abandon a search while its SQL keeps
+            # scanning retained task history. Bound both statements
+            # on this transaction so searches cannot consume database
+            # I/O for hours alongside active scraping.
+            session.execute(
+                sa_text("SELECT set_config('statement_timeout', '15000', true)")
+            )
+
+        count_q = sql_select(sa_func.count()).select_from(CentralJobModel)
+        if query.status is not None:
+            count_q = count_q.where(CentralJobModel.status == query.status.value)
+        count_q = _apply_job_list_filters(count_q, query)
+        total = int(cast(Any, session.exec(count_q)).one())
+
+        # Data query with LIMIT/OFFSET
+        page_query = sql_select(CentralJobModel)
+        if query.status is not None:
+            page_query = page_query.where(CentralJobModel.status == query.status.value)
+        page_query = _apply_job_list_filters(page_query, query)
+        page_query = (
+            page_query.order_by(CentralJobModel.created_at.desc())
+            .offset(start)
+            .limit(page_size)
+        )
+        rows = cast(
+            list[CentralJobModel],
+            cast(Any, session.exec(page_query)).all(),
+        )
+        raw_types = sorted({job.job_type for job in rows if job.job_type})
+        return rows, total, raw_types
+
+
+@dataclass
+class _RedisJobSnapshots:
+    """What Redis holds for a page of jobs: state hashes, configs, task indexes."""
+
+    states: dict[str, dict[str, str]] = field(default_factory=dict[str, dict[str, str]])
+    configs: dict[str, JobConfig] = field(default_factory=dict[str, JobConfig])
+    config_present: dict[str, bool] = field(default_factory=dict[str, bool])
+    has_task_records: dict[str, bool] = field(default_factory=dict[str, bool])
+
+
+async def _read_redis_job_snapshots(
+    redis: object | None, job_ids: list[str]
+) -> _RedisJobSnapshots:
+    from ...job_system.storage import JobStorage
+
+    snapshots = _RedisJobSnapshots()
+    if redis is None or not job_ids:
+        return snapshots
+    results = await _redis_pipeline_execute(
+        redis,
+        hgetall_keys=[JobStorage.JOB_STATE_KEY.format(job_id=job_id) for job_id in job_ids],
+        get_keys=[JobStorage.JOB_CONFIG_KEY.format(job_id=job_id) for job_id in job_ids],
+        zrange_specs=[
+            (JobStorage.TASK_INDEX_KEY.format(job_id=job_id), 0, 0) for job_id in job_ids
+        ],
+    )
+    state_results = results[: len(job_ids)]
+    config_results = results[len(job_ids) : len(job_ids) * 2]
+    task_index_results = results[len(job_ids) * 2 :]
+
+    for job_id, raw_state in zip(job_ids, state_results, strict=True):
+        if raw_state:
+            snapshots.states[job_id] = dict(cast(dict[str, str], raw_state))
+
+    for job_id, raw_config in zip(job_ids, config_results, strict=True):
+        snapshots.config_present[job_id] = bool(raw_config)
+        if not raw_config:
+            continue
+        try:
+            if not isinstance(raw_config, (str, bytes, bytearray)):
+                continue
+            config_blob = json.loads(raw_config)
+            snapshots.configs[job_id] = JobConfig.from_dict(config_blob)
+        except Exception:
+            logger.debug("Ignoring a failure in list_jobs", exc_info=True)
+            continue
+
+    for job_id, raw_task_index in zip(job_ids, task_index_results, strict=True):
+        snapshots.has_task_records[job_id] = _redis_zrange_has_members(raw_task_index)
+    return snapshots
+
+
+def _needs_durable_header(job: CentralJobModel, snapshots: _RedisJobSnapshots) -> bool:
+    config_json: str | None = getattr(job, "job_config_json", None)
+    return bool(
+        job.job_id not in snapshots.states
+        or job.job_id not in snapshots.configs
+        or job.job_type == "mass_profile_scrape"
+        or (job.args_json and '"mps_manifest"' in job.args_json)
+        or (job.args_json and '"execution_engine"' in job.args_json)
+        or bool(config_json and '"execution_engine"' in config_json)
+    )
+
+
+def _parse_job_args(args_json: str | None) -> dict[str, Any] | None:
+    if not args_json:
+        return None
+    try:
+        parsed_args = json.loads(args_json)
+    except json.JSONDecodeError:
+        return None
+    return cast(dict[str, Any], parsed_args) if is_dict(parsed_args) else None
+
+
+def _listed_job_status(
+    job: CentralJobModel,
+    redis_state: Mapping[str, str] | None,
+    durable_header: Mapping[str, Any] | None,
+) -> str:
+    # Update status from Redis if different (don't sync to DB in list - too slow)
+    effective_status = job.status
+    if redis_state is not None:
+        redis_status = redis_state.get("status")
+        if redis_status:
+            effective_status = redis_status
+    if durable_header is not None and durable_header.get("execution_stats") is not None:
+        # SQL owns ledger status; a Redis projection can lag while
+        # cancellation is committed and history is being purged.
+        effective_status = str(durable_header["status"])
+    return effective_status
+
+
+def _listed_job_times(
+    job: CentralJobModel,
+    metadata: Mapping[str, Any] | None,
+    redis_state: Mapping[str, str] | None,
+) -> tuple[str | None, str | None]:
+    """When the job last ran, and when anything last happened to it."""
+    last_ran_at = (
+        str(metadata.get("last_ran_at"))
+        if metadata and metadata.get("last_ran_at") is not None
+        else None
+    )
+    if last_ran_at is None and redis_state is not None:
+        last_ran_at = redis_state.get("completed_at") or redis_state.get("started_at")
+    last_activity_at = None
+    if redis_state is not None:
+        last_activity_at = (
+            redis_state.get("updated_at")
+            or redis_state.get("completed_at")
+            or redis_state.get("started_at")
+            or redis_state.get("created_at")
+        )
+    if last_activity_at is None:
+        last_activity_at = coerce_iso_datetime(
+            getattr(job, "last_event_at", None) or job.completed_at or job.started_at
+        )
+    return last_ran_at, last_activity_at
+
+
+def _parse_redis_int(value: str | None, fallback: int) -> int:
+    if not value:
+        return fallback
+    try:
+        return int(value)
+    except (ValueError, TypeError):
+        return fallback
+
+
+def _listed_job_task_counts(
+    job: CentralJobModel,
+    *,
+    args_data: Mapping[str, Any] | None,
+    metadata: Mapping[str, Any] | None,
+    config: JobConfig | None,
+    redis_state: Mapping[str, str] | None,
+    durable_header: Mapping[str, Any] | None,
+) -> tuple[int, int, int, TaskStats]:
+    """Task total, completed and failed counts, and the stats shown for them."""
+    task_count = extract_int(args_data.get("task_count")) if args_data else None
+    if task_count is None and metadata:
+        task_count = extract_int(metadata.get("total_tasks_count_override"))
+    if task_count is None and config and getattr(config, "total_tasks", 0) > 0:
+        task_count = getattr(config, "total_tasks", 0)
+    if task_count is None:
+        task_count = 1
+    completed_tasks = 0
+    failed_tasks = 0
+
+    is_ledger_or_durable = bool(
+        (durable_header and durable_header.get("execution_stats"))
+        or (metadata and metadata.get("execution_engine") == "ledger")
+        or (args_data and args_data.get("mps_manifest"))
+        or getattr(job, "job_type", None) == "mass_profile_scrape"
+    )
+
+    if durable_header is not None and is_ledger_or_durable:
+        task_stats = durable_task_stats(durable_header)
+        return task_stats.total, task_stats.completed, task_stats.failed, task_stats
+    if redis_state is not None:
+        task_count = _parse_redis_int(redis_state.get("task_count"), task_count)
+        # Also check total_tasks which might be more accurate
+        task_count = _parse_redis_int(redis_state.get("total_tasks"), task_count)
+        completed_tasks = _parse_redis_int(redis_state.get("completed_tasks", "0"), 0)
+        failed_tasks = _parse_redis_int(redis_state.get("failed_tasks", "0"), 0)
+        task_stats = build_task_stats_model(
+            {
+                "total": redis_state.get("total_tasks", task_count),
+                "ready": redis_state.get("ready_tasks", 0),
+                "blocked": redis_state.get("blocked_tasks", 0),
+                "inflight": redis_state.get("inflight_tasks", 0),
+                "deferred": redis_state.get("deferred_tasks", 0),
+                "completed": redis_state.get("completed_tasks", completed_tasks),
+                "failed": redis_state.get("failed_tasks", failed_tasks),
+                "task_type_counts": (
+                    json.loads(redis_state.get("task_type_counts", "{}"))
+                    if redis_state.get("task_type_counts")
+                    else {}
+                ),
+            }
+        )
+        return task_count, completed_tasks, failed_tasks, task_stats
+    if durable_header is not None:
+        task_stats = durable_task_stats(durable_header)
+        return task_stats.total, task_stats.completed, task_stats.failed, task_stats
+    return (
+        task_count,
+        completed_tasks,
+        failed_tasks,
+        TaskStats(total=task_count, completed=completed_tasks, failed=failed_tasks),
+    )
+
+
+@dataclass(frozen=True)
+class _Materialization:
+    status: str | None
+    materialized_tasks: int | None
+    total: int | None
+    error: str | None
+
+
+def _listed_job_materialization(
+    redis_state: Mapping[str, str] | None, metadata: Mapping[str, Any] | None
+) -> _Materialization:
+    materialization_status = (
+        redis_state.get("materialization_status") if redis_state is not None else None
+    ) or (
+        str(metadata.get("materialization_status"))
+        if metadata and metadata.get("materialization_status") is not None
+        else None
+    )
+    materialized_tasks = extract_int(
+        redis_state.get("materialized_tasks") if redis_state is not None else None
+    )
+    if materialized_tasks is None and metadata:
+        materialized_tasks = extract_int(metadata.get("materialized_tasks"))
+    materialization_total = extract_int(
+        redis_state.get("materialization_total") if redis_state is not None else None
+    )
+    if materialization_total is None and metadata:
+        materialization_total = extract_int(metadata.get("materialization_total"))
+    materialization_error = (
+        redis_state.get("materialization_error") if redis_state is not None else None
+    ) or (
+        str(metadata.get("materialization_error"))
+        if metadata and metadata.get("materialization_error") is not None
+        else None
+    )
+    return _Materialization(
+        materialization_status, materialized_tasks, materialization_total, materialization_error
+    )
+
+
+@dataclass(frozen=True)
+class _ListedJob:
+    """One central job row turned into a list entry.
+
+    ``response`` is None when a ghost job is dropped from an active-status
+    listing; ``ghost`` marks it for failing in SQL either way.
+    """
+
+    response: JobResponse | None
+    ghost: bool = False
+    recovered_status: str | None = None
+
+
+def _list_job_entry(
+    job: CentralJobModel,
+    *,
+    status_filter: JobStatus | None,
+    redis_state: Mapping[str, str] | None,
+    durable_header: Mapping[str, Any] | None,
+    config: JobConfig | None,
+    config_present: bool,
+    has_task_records: bool,
+) -> _ListedJob:
+    args_data = _parse_job_args(job.args_json)
+    effective_status = _listed_job_status(job, redis_state, durable_header)
+
+    # Parse job name from args_json
+    job_name = job.job_type
+    if args_data:
+        job_name = str(args_data.get("job_name") or job.job_type)
+
+    schedule = config.schedule if config else None
+    metadata = config.metadata if config else None
+    is_scheduled = bool(
+        schedule and (schedule.scheduled_for or schedule.interval_seconds or schedule.cron)
+    )
+
+    run_count_value = extract_int(metadata.get("run_count")) if metadata else None
+    run_count = run_count_value if run_count_value is not None else 0
+    last_ran_at, last_activity_at = _listed_job_times(job, metadata, redis_state)
+    task_count, completed_tasks, failed_tasks, task_stats = _listed_job_task_counts(
+        job,
+        args_data=args_data,
+        metadata=metadata,
+        config=config,
+        redis_state=redis_state,
+        durable_header=durable_header,
+    )
+
+    # Resolve created_by from config or args
+    created_by: str | None = None
+    if config:
+        created_by = config.created_by
+    if not created_by and args_data:
+        created_by = cast(str | None, args_data.get("created_by"))
+
+    configured_priority = extract_int(metadata.get("priority")) if metadata else None
+    effective_priority = (
+        configured_priority
+        if configured_priority is not None
+        else (extract_int(getattr(job, "priority", 0)) or 0)
+    )
+
+    materialization = _listed_job_materialization(redis_state, metadata)
+    materialization_status = materialization.status
+    materialization_error = materialization.error
+
+    has_redis_artifact = redis_state is not None or config_present or has_task_records
+    has_canonical_artifacts = has_task_records and (config_present or redis_state is not None)
+    ghost = False
+    recovered_status: str | None = None
+    is_stale_incomplete = durable_header is None and is_stale_incomplete_active_job(
+        status=effective_status,
+        created_at=(
+            redis_state.get("created_at") if redis_state is not None else job.created_at
+        ),
+        has_redis_artifact=has_redis_artifact,
+        has_canonical_artifacts=has_canonical_artifacts,
+        expected_task_count=task_count,
+        materialization_status=materialization_status,
+        last_activity_at=job.last_event_at,
+    )
+    if is_stale_incomplete:
+        logger.warning(
+            "Reclassifying incomplete active job %s as failed; canonical Redis artifacts are missing",
+            job.job_id,
+        )
+        ghost = True
+        if status_filter in {JobStatus.PENDING, JobStatus.RUNNING}:
+            return _ListedJob(None, ghost=True)
+        effective_status = JobStatus.FAILED.value
+        materialization_status = "failed"
+        materialization_error = GHOST_JOB_ERROR
+    elif (
+        getattr(job, "result_error", None) == GHOST_JOB_ERROR
+        and enum_value(effective_status).lower() in ACTIVE_LIVE_JOB_STATUSES
+        and (
+            has_canonical_artifacts
+            or enum_value(materialization_status).lower() in ACTIVE_MATERIALIZATION_STATUSES
+        )
+    ):
+        recovered_status = enum_value(effective_status).lower()
+
+    response = JobResponse(
+        job_id=job.job_id,
+        deletion_progress=durable_header["config"].get("metadata", {}).get("deletion_progress", {}) if durable_header and durable_header["config"].get("metadata", {}).get("deletion_pending") else None,
+        execution_engine=metadata.get("execution_engine") if metadata else None,
+        job_name=job_name,
+        job_type=str(getattr(job, "job_type", "") or "") or None,
+        site=str(getattr(job, "site", "") or "") or None,
+        status=(
+            JobStatus(effective_status)
+            if effective_status in [s.value for s in JobStatus]
+            else JobStatus.PENDING
+        ),
+        priority=effective_priority,
+        worker_id=(str(getattr(job, "worker_id", "") or "") or None),
+        created_at=(job.created_at.isoformat() if job.created_at else ""),
+        updated_at=(job.started_at.isoformat() if job.started_at else None),
+        started_at=(
+            job.started_at.isoformat()
+            if job.started_at
+            else (redis_state.get("started_at") if redis_state else None)
+        ),
+        completed_at=(
+            (job.completed_at.isoformat() if job.completed_at else None)
+            or (redis_state.get("completed_at") if redis_state else None)
+            or (
+                last_ran_at
+                if effective_status in ("completed", "failed", "cancelled")
+                else None
+            )
+        ),
+        task_count=task_count,
+        completed_tasks=completed_tasks,
+        failed_tasks=failed_tasks,
+        tasks=[],
+        task_stats=task_stats,
+        error_stats=JobErrorStats(total=failed_tasks, groups={}),
+        created_by=created_by,
+        is_scheduled=is_scheduled,
+        scheduled_for=schedule.scheduled_for if schedule else None,
+        interval_seconds=schedule.interval_seconds if schedule else None,
+        cron=schedule.cron if schedule else None,
+        run_count=run_count,
+        last_ran_at=last_ran_at,
+        last_activity_at=last_activity_at,
+        materialization_status=materialization_status,
+        materialized_tasks=materialization.materialized_tasks,
+        materialization_total=materialization.total,
+        materialization_error=materialization_error,
+    )
+    return _ListedJob(response, ghost=ghost, recovered_status=recovered_status)
+
+
+def _redis_fallback_job(
+    job_id: str,
+    state: Mapping[str, str],
+    raw_cfg: object,
+    raw_task_index: object,
+    status: JobStatus | None,
+) -> tuple[JobResponse, tuple[str, str, str, str]] | None:
+    """A list entry for an active Redis job the central DB lacks, if it qualifies,
+    with the row to backfill: (job_id, name, status, site)."""
+    redis_status = state.get("status", "")
+    # Only apply status filter if one was requested
+    if status is not None and redis_status != status.value:
+        return None
+    # Only include active jobs (or honour the requested filter)
+    if status is None and redis_status not in set(ACTIVE_LIVE_JOB_STATUSES):
+        return None
+
+    materialization_status = state.get("materialization_status")
+    materialization_active = materialization_status in ACTIVE_MATERIALIZATION_STATUSES
+    if not raw_cfg or (
+        not _redis_zrange_has_members(raw_task_index) and not materialization_active
+    ):
+        logger.debug(
+            "Skipping Redis fallback for incomplete job %s; missing config or task index",
+            job_id,
+        )
+        return None
+
+    cfg_obj: JobConfig | None = None
+    try:
+        if isinstance(raw_cfg, (str, bytes, bytearray)):
+            cfg_obj = JobConfig.from_dict(json.loads(raw_cfg))
+    except Exception:
+        logger.debug("Ignoring a failure in list_jobs", exc_info=True)
+        cfg_obj = None
+    if cfg_obj is None:
+        return None
+
+    job_name_val = cfg_obj.name
+    task_count_val = _parse_redis_int(state.get("task_count", "1"), 1)
+    task_count_val = _parse_redis_int(state.get("total_tasks"), task_count_val)
+    completed_val = _parse_redis_int(state.get("completed_tasks", "0"), 0)
+    failed_val = _parse_redis_int(state.get("failed_tasks", "0"), 0)
+    schedule_val = cfg_obj.schedule
+    is_sched = bool(
+        schedule_val
+        and (schedule_val.scheduled_for or schedule_val.interval_seconds or schedule_val.cron)
+    )
+    # Site determination logic can be improved later
+    site_val = "onlyfans"
+    response = JobResponse(
+        job_id=job_id,
+        job_name=job_name_val,
+        job_type=job_name_val,
+        site=site_val,
+        status=(
+            JobStatus(redis_status)
+            if redis_status in [s.value for s in JobStatus]
+            else JobStatus.PENDING
+        ),
+        priority=(extract_int(cfg_obj.metadata.get("priority")) if cfg_obj.metadata else 0)
+        or 0,
+        worker_id=state.get("worker_id") or None,
+        created_at=state.get("created_at", ""),
+        updated_at=None,
+        started_at=state.get("started_at") or None,
+        completed_at=state.get("completed_at") or None,
+        task_count=task_count_val,
+        completed_tasks=completed_val,
+        failed_tasks=failed_val,
+        tasks=[],
+        task_stats=TaskStats(total=task_count_val, completed=completed_val, failed=failed_val),
+        error_stats=JobErrorStats(total=failed_val, groups={}),
+        created_by=cfg_obj.created_by,
+        is_scheduled=is_sched,
+        scheduled_for=schedule_val.scheduled_for if schedule_val else None,
+        interval_seconds=schedule_val.interval_seconds if schedule_val else None,
+        cron=schedule_val.cron if schedule_val else None,
+        run_count=0,
+        last_ran_at=None,
+        last_activity_at=state.get("updated_at")
+        or state.get("completed_at")
+        or state.get("started_at")
+        or state.get("created_at"),
+        materialization_status=materialization_status,
+        materialized_tasks=extract_int(state.get("materialized_tasks")),
+        materialization_total=extract_int(state.get("materialization_total")),
+        materialization_error=state.get("materialization_error"),
+    )
+    return response, (job_id, job_name_val, redis_status, site_val)
+
+
+def _backfill_central_jobs(rows: Sequence[tuple[str, str, str, str]]) -> None:
+    """Best-effort: record Redis-only jobs in the central DB."""
+    from ultima_scraper_db_archive.global_db import CentralJobModel, global_session
+
+    try:
+        with global_session() as sess:
+            for b_id, b_name, b_status, b_site in rows:
+                existing = sess.get(CentralJobModel, b_id)
+                if existing is None:
+                    sess.add(
+                        CentralJobModel(
+                            job_id=b_id,
+                            job_type=b_name,
+                            status=b_status,
+                            site=b_site,
+                            args_json=json.dumps({"job_name": b_name}),
+                        )
+                    )
+            sess.commit()
+    except Exception as bf_err:
+        logger.debug(
+            "Backfill of Redis jobs to central DB failed: %s",
+            bf_err,
+            exc_info=True,
+        )
+
+
+async def _redis_fallback_jobs(
+    redis: object, known_ids: set[str], status: JobStatus | None
+) -> list[JobResponse]:
+    """Active Redis jobs missing from the central DB, which are then backfilled.
+
+    If a job is in Redis (active) but not in the central DB (e.g. the persist
+    failed silently), the dashboard would never show it under "Active Jobs"
+    and its tasks would appear as standalone orphans.
+    """
+    from ...job_system.storage import JobStorage
+
+    all_redis_ids_raw = await _redis_zrevrange(redis, JobStorage.JOB_INDEX_KEY, 0, 499)
+    all_redis_ids = [
+        str(rid[0]) if isinstance(rid, tuple) else str(rid) for rid in all_redis_ids_raw
+    ]
+    # Filter to IDs not already in response and not internal
+    missing_ids = [
+        rid
+        for rid in all_redis_ids
+        if rid not in known_ids
+        and not rid.lower().startswith("api-")
+        and not rid.lower().startswith("test-")
+        and rid.lower() != "api"
+    ]
+    if not missing_ids:
+        return []
+    m_results = await _redis_pipeline_execute(
+        redis,
+        hgetall_keys=[JobStorage.JOB_STATE_KEY.format(job_id=mid) for mid in missing_ids],
+        get_keys=[JobStorage.JOB_CONFIG_KEY.format(job_id=mid) for mid in missing_ids],
+        zrange_specs=[
+            (JobStorage.TASK_INDEX_KEY.format(job_id=mid), 0, 0) for mid in missing_ids
+        ],
+    )
+    m_state_results = m_results[: len(missing_ids)]
+    m_config_results = m_results[len(missing_ids) : len(missing_ids) * 2]
+    m_task_index_results = m_results[len(missing_ids) * 2 :]
+
+    jobs: list[JobResponse] = []
+    backfill_rows: list[tuple[str, str, str, str]] = []  # (job_id, name, status, site)
+    for mid, raw_st, raw_cfg, raw_task_index in zip(
+        missing_ids, m_state_results, m_config_results, m_task_index_results, strict=True
+    ):
+        if not raw_st:
+            continue
+        entry = _redis_fallback_job(
+            mid, dict(cast(dict[str, str], raw_st)), raw_cfg, raw_task_index, status
+        )
+        if entry is None:
+            continue
+        response, backfill_row = entry
+        jobs.append(response)
+        backfill_rows.append(backfill_row)
+    if backfill_rows:
+        asyncio.get_event_loop().run_in_executor(None, _backfill_central_jobs, backfill_rows)
+    return jobs
+
+
 @router.get("", response_model=JobListResponse)
 async def list_jobs(
     backend: Annotated[BackendInstance, Depends(get_backend_instance)],
@@ -2214,724 +2895,72 @@ async def list_jobs(
         Optimized to batch Redis calls using pipelines instead of N+1 queries.
         Task summaries are only fetched for the paginated subset of jobs.
     """
-    import json
-
-    from sqlmodel import select as sql_select
-    from ultima_scraper_db_archive.global_db import (
-        CentralJobModel,
-        CentralTaskModel,
-        global_session,
-    )
-
-    from ...job_system.storage import JobStorage
-
     try:
-        trimmed_search = search.strip() if search and isinstance(search, str) else ""
-        search_pattern = f"%{trimmed_search}%" if trimmed_search else None
-        raw_job_type = job_type.strip() if job_type and isinstance(job_type, str) else None
-        raw_owner = owner.strip() if owner and isinstance(owner, str) else None
-        raw_schedule = schedule.strip().lower() if schedule and isinstance(schedule, str) else None
-        raw_site = site.strip() if site and isinstance(site, str) else None
+        trimmed_search = search.strip() if search else ""
+        query = _JobListQuery(
+            status=status,
+            search_pattern=f"%{trimmed_search}%" if trimmed_search else None,
+            job_type=job_type.strip() if job_type else None,
+            owner=owner.strip() if owner else None,
+            schedule=schedule.strip().lower() if schedule else None,
+            site=site.strip() if site else None,
+            include_api_commands=include_api_commands,
+        )
 
         # Step 1: Fetch paginated jobs from central database using SQL
         # LIMIT/OFFSET instead of loading every row into Python.
-        resolved_page = page if isinstance(page, int) else 1
-        resolved_page_size = page_size if isinstance(page_size, int) else 50
-        start = (resolved_page - 1) * resolved_page_size
-
-        def _apply_search_filter(query_obj: Any) -> Any:
-            # Internal API command jobs use the api- namespace assigned by
-            # BackendManager; apply this before both counting and pagination.
-            if include_api_commands is False:
-                query_obj = query_obj.where(~CentralJobModel.job_id.like("api-%"))
-            if raw_job_type and raw_job_type.lower() != "all":
-                norm_type = raw_job_type.lower().replace(" ", "_")
-                query_obj = query_obj.where(
-                    or_(
-                        CentralJobModel.job_type.ilike(raw_job_type),
-                        CentralJobModel.job_type.ilike(norm_type),
-                    )
-                )
-            if raw_owner and raw_owner.lower() != "all":
-                query_obj = query_obj.where(
-                    CentralJobModel.args_json.ilike(f'%"created_by": "{raw_owner}"%')
-                )
-            if raw_site and raw_site.lower() != "all":
-                query_obj = query_obj.where(CentralJobModel.site == raw_site)
-            if raw_schedule and raw_schedule != "all":
-                is_sched_condition = or_(
-                    CentralJobModel.args_json.ilike('%"interval_seconds":%'),
-                    CentralJobModel.args_json.ilike('%"cron":%'),
-                    CentralJobModel.args_json.ilike('%"scheduled_for":%'),
-                    CentralJobModel.args_json.ilike('%"is_scheduled": true%'),
-                )
-                if raw_schedule == "scheduled":
-                    query_obj = query_obj.where(is_sched_condition)
-                elif raw_schedule == "manual":
-                    query_obj = query_obj.where(~is_sched_condition)
-            if not search_pattern:
-                return query_obj
-            task_username_match = (
-                sql_select(CentralTaskModel.job_id)
-                .where(
-                    CentralTaskModel.job_id == CentralJobModel.job_id,
-                    CentralTaskModel.username.is_not(None),
-                    CentralTaskModel.username.ilike(search_pattern),
-                )
-                .exists()
-            )
-            return query_obj.where(
-                or_(
-                    CentralJobModel.job_id.ilike(search_pattern),
-                    CentralJobModel.job_type.ilike(search_pattern),
-                    CentralJobModel.args_json.ilike(search_pattern),
-                    task_username_match,
-                )
-            )
-
-        def _fetch_paginated_db_jobs() -> tuple[list[CentralJobModel], int, list[str]]:
-            with global_session() as session:
-                # Count query
-                from sqlalchemy import func as sa_func
-                from sqlalchemy import text as sa_text
-
-                if search_pattern:
-                    # The browser can abandon a search while its SQL keeps
-                    # scanning retained task history. Bound both statements
-                    # on this transaction so searches cannot consume database
-                    # I/O for hours alongside active scraping.
-                    session.execute(
-                        sa_text("SELECT set_config('statement_timeout', '15000', true)")
-                    )
-
-                count_q = sql_select(sa_func.count()).select_from(CentralJobModel)
-                if status is not None:
-                    count_q = count_q.where(CentralJobModel.status == status.value)
-                count_q = _apply_search_filter(count_q)
-                total = int(cast(Any, session.exec(count_q)).one())
-
-                # Data query with LIMIT/OFFSET
-                query = sql_select(CentralJobModel)
-                if status is not None:
-                    query = query.where(CentralJobModel.status == status.value)
-                query = _apply_search_filter(query)
-                query = (
-                    query.order_by(CentralJobModel.created_at.desc())
-                    .offset(start)
-                    .limit(resolved_page_size)
-                )
-                rows = cast(
-                    list[CentralJobModel],
-                    cast(Any, session.exec(query)).all(),
-                )
-                raw_types = sorted({job.job_type for job in rows if job.job_type})
-                return rows, total, raw_types
-
-        paginated_jobs, total, available_types = await run_database_call(_fetch_paginated_db_jobs)
+        start = (page - 1) * page_size
+        paginated_jobs, total, available_types = await run_database_call(
+            _fetch_job_list_page, query, start, page_size
+        )
 
         # Step 2: Batch fetch Redis states for paginated jobs only
-        job_ids = [job.job_id for job in paginated_jobs]
-        redis_states: dict[str, dict[str, str]] = {}
-        redis_configs: dict[str, JobConfig] = {}
-        redis_config_present: dict[str, bool] = {}
-        redis_has_task_records: dict[str, bool] = {}
-
-        if backend.redis is not None and job_ids:
-            results = await _redis_pipeline_execute(
-                backend.redis,
-                hgetall_keys=[
-                    JobStorage.JOB_STATE_KEY.format(job_id=job_id) for job_id in job_ids
-                ],
-                get_keys=[
-                    JobStorage.JOB_CONFIG_KEY.format(job_id=job_id)
-                    for job_id in job_ids
-                ],
-                zrange_specs=[
-                    (JobStorage.TASK_INDEX_KEY.format(job_id=job_id), 0, 0)
-                    for job_id in job_ids
-                ],
-            )
-            state_results = results[: len(job_ids)]
-            config_results = results[len(job_ids) : len(job_ids) * 2]
-            task_index_results = results[len(job_ids) * 2 :]
-
-            # Parse results
-            for job_id, raw_state in zip(job_ids, state_results, strict=True):
-                if raw_state:
-                    redis_states[job_id] = dict(cast(dict[str, str], raw_state))
-
-            for job_id, raw_config in zip(job_ids, config_results, strict=True):
-                redis_config_present[job_id] = bool(raw_config)
-                if not raw_config:
-                    continue
-                try:
-                    if not isinstance(raw_config, (str, bytes, bytearray)):
-                        continue
-                    config_blob = json.loads(raw_config)
-                    redis_configs[job_id] = JobConfig.from_dict(config_blob)
-                except Exception:
-                    logger.debug("Ignoring a failure in list_jobs", exc_info=True)
-                    continue
-
-            for job_id, raw_task_index in zip(job_ids, task_index_results, strict=True):
-                redis_has_task_records[job_id] = _redis_zrange_has_members(
-                    raw_task_index
-                )
-
-        durable_header_job_ids = [
-            job.job_id
-            for job in paginated_jobs
-            if job.job_id not in redis_states
-            or job.job_id not in redis_configs
-            or job.job_type == "mass_profile_scrape"
-            or (job.args_json and '"mps_manifest"' in job.args_json)
-            or (job.args_json and '"execution_engine"' in job.args_json)
-            or (getattr(job, "job_config_json", None) and '"execution_engine"' in job.job_config_json)
-        ]
+        snapshots = await _read_redis_job_snapshots(
+            backend.redis, [job.job_id for job in paginated_jobs]
+        )
         durable_headers = await run_database_call(
-            _fetch_durable_headers_sync, durable_header_job_ids
+            _fetch_durable_headers_sync,
+            [job.job_id for job in paginated_jobs if _needs_durable_header(job, snapshots)],
         )
         for job_id, durable in durable_headers.items():
-            redis_configs.setdefault(job_id, JobConfig.from_dict(durable["config"]))
+            snapshots.configs.setdefault(job_id, JobConfig.from_dict(durable["config"]))
 
         # Step 3: Build responses using cached states
         all_jobs: list[JobResponse] = []
         ghost_job_ids: list[str] = []
         recovered_ghost_jobs: dict[str, str] = {}
-
         for job in paginated_jobs:
-            redis_state = redis_states.get(job.job_id)
-            durable_header = durable_headers.get(job.job_id)
-            args_data: dict[str, Any] | None = None
-            if job.args_json:
-                try:
-                    parsed_args = json.loads(job.args_json)
-                    if is_dict(parsed_args):
-                        args_data = cast(dict[str, Any], parsed_args)
-                except json.JSONDecodeError:
-                    args_data = None
-
-            # Update status from Redis if different (don't sync to DB in list - too slow)
-            effective_status = job.status
-            if redis_state is not None:
-                redis_status = redis_state.get("status")
-                if redis_status:
-                    effective_status = redis_status
-            if durable_header is not None and durable_header.get("execution_stats") is not None:
-                # SQL owns ledger status; a Redis projection can lag while
-                # cancellation is committed and history is being purged.
-                effective_status = str(durable_header["status"])
-
-            # Parse job name from args_json
-            job_name = job.job_type
-            if args_data:
-                job_name = str(args_data.get("job_name") or job.job_type)
-
-            config = redis_configs.get(job.job_id)
-            schedule = config.schedule if config else None
-            metadata = config.metadata if config else None
-            is_scheduled = bool(
-                schedule
-                and (
-                    schedule.scheduled_for or schedule.interval_seconds or schedule.cron
-                )
+            listed = _list_job_entry(
+                job,
+                status_filter=status,
+                redis_state=snapshots.states.get(job.job_id),
+                durable_header=durable_headers.get(job.job_id),
+                config=snapshots.configs.get(job.job_id),
+                config_present=snapshots.config_present.get(job.job_id, False),
+                has_task_records=snapshots.has_task_records.get(job.job_id, False),
             )
-
-            run_count_value = (
-                extract_int(metadata.get("run_count")) if metadata else None
-            )
-            run_count = run_count_value if run_count_value is not None else 0
-            last_ran_at = (
-                str(metadata.get("last_ran_at"))
-                if metadata and metadata.get("last_ran_at") is not None
-                else None
-            )
-            if last_ran_at is None and redis_state is not None:
-                last_ran_at = redis_state.get("completed_at") or redis_state.get(
-                    "started_at"
-                )
-            last_activity_at = None
-            if redis_state is not None:
-                last_activity_at = (
-                    redis_state.get("updated_at")
-                    or redis_state.get("completed_at")
-                    or redis_state.get("started_at")
-                    or redis_state.get("created_at")
-                )
-            if last_activity_at is None:
-                last_activity_at = coerce_iso_datetime(
-                    getattr(job, "last_event_at", None)
-                    or job.completed_at
-                    or job.started_at
-                )
-
-            # Get task count and completion counters
-            task_count = (
-                extract_int(args_data.get("task_count")) if args_data else None
-            )
-            if task_count is None and metadata:
-                task_count = extract_int(metadata.get("total_tasks_count_override"))
-            if task_count is None and config and getattr(config, "total_tasks", 0) > 0:
-                task_count = getattr(config, "total_tasks", 0)
-            if task_count is None:
-                task_count = 1
-            completed_tasks = 0
-            failed_tasks = 0
-
-            is_ledger_or_durable = bool(
-                (durable_header and durable_header.get("execution_stats"))
-                or (metadata and metadata.get("execution_engine") == "ledger")
-                or (args_data and args_data.get("mps_manifest"))
-                or getattr(job, "job_type", None) == "mass_profile_scrape"
-            )
-
-            if durable_header is not None and is_ledger_or_durable:
-                task_stats = durable_task_stats(durable_header)
-                task_count, completed_tasks, failed_tasks = (
-                    task_stats.total,
-                    task_stats.completed,
-                    task_stats.failed,
-                )
-            elif redis_state is not None:
-                task_count_str = redis_state.get("task_count")
-                if task_count_str:
-                    try:
-                        task_count = int(task_count_str)
-                    except (ValueError, TypeError):
-                        pass
-                # Also check total_tasks which might be more accurate
-                total_tasks_str = redis_state.get("total_tasks")
-                if total_tasks_str:
-                    try:
-                        task_count = int(total_tasks_str)
-                    except (ValueError, TypeError):
-                        pass
-                try:
-                    completed_tasks = int(redis_state.get("completed_tasks", "0"))
-                except (ValueError, TypeError):
-                    pass
-                try:
-                    failed_tasks = int(redis_state.get("failed_tasks", "0"))
-                except (ValueError, TypeError):
-                    pass
-                task_stats = build_task_stats_model(
-                    {
-                        "total": redis_state.get("total_tasks", task_count),
-                        "ready": redis_state.get("ready_tasks", 0),
-                        "blocked": redis_state.get("blocked_tasks", 0),
-                        "inflight": redis_state.get("inflight_tasks", 0),
-                        "deferred": redis_state.get("deferred_tasks", 0),
-                        "completed": redis_state.get(
-                            "completed_tasks", completed_tasks
-                        ),
-                        "failed": redis_state.get("failed_tasks", failed_tasks),
-                        "task_type_counts": (
-                            json.loads(redis_state.get("task_type_counts", "{}"))
-                            if redis_state.get("task_type_counts")
-                            else {}
-                        ),
-                    }
-                )
-            elif durable_header is not None:
-                task_stats = durable_task_stats(durable_header)
-                task_count, completed_tasks, failed_tasks = (
-                    task_stats.total,
-                    task_stats.completed,
-                    task_stats.failed,
-                )
-            else:
-                task_stats = TaskStats(
-                    total=task_count, completed=completed_tasks, failed=failed_tasks
-                )
-
-            # Resolve created_by from config or args
-            created_by: str | None = None
-            if config:
-                created_by = config.created_by
-            if not created_by and args_data:
-                created_by = cast(str | None, args_data.get("created_by"))
-
-            configured_priority = (
-                extract_int(metadata.get("priority")) if metadata else None
-            )
-            effective_priority = (
-                configured_priority
-                if configured_priority is not None
-                else (extract_int(getattr(job, "priority", 0)) or 0)
-            )
-
-            materialization_status = (
-                redis_state.get("materialization_status")
-                if redis_state is not None
-                else None
-            ) or (
-                str(metadata.get("materialization_status"))
-                if metadata and metadata.get("materialization_status") is not None
-                else None
-            )
-            materialized_tasks = extract_int(
-                redis_state.get("materialized_tasks")
-                if redis_state is not None
-                else None
-            )
-            if materialized_tasks is None and metadata:
-                materialized_tasks = extract_int(metadata.get("materialized_tasks"))
-            materialization_total = extract_int(
-                redis_state.get("materialization_total")
-                if redis_state is not None
-                else None
-            )
-            if materialization_total is None and metadata:
-                materialization_total = extract_int(
-                    metadata.get("materialization_total")
-                )
-            materialization_error = (
-                redis_state.get("materialization_error")
-                if redis_state is not None
-                else None
-            ) or (
-                str(metadata.get("materialization_error"))
-                if metadata and metadata.get("materialization_error") is not None
-                else None
-            )
-
-            has_redis_artifact = (
-                redis_state is not None
-                or redis_config_present.get(job.job_id, False)
-                or redis_has_task_records.get(job.job_id, False)
-            )
-            has_canonical_artifacts = redis_has_task_records.get(
-                job.job_id, False
-            ) and (
-                redis_config_present.get(job.job_id, False)
-                or redis_state is not None
-            )
-            is_stale_incomplete = durable_header is None and is_stale_incomplete_active_job(
-                status=effective_status,
-                created_at=(
-                    redis_state.get("created_at")
-                    if redis_state is not None
-                    else job.created_at
-                ),
-                has_redis_artifact=has_redis_artifact,
-                has_canonical_artifacts=has_canonical_artifacts,
-                expected_task_count=task_count,
-                materialization_status=materialization_status,
-                last_activity_at=job.last_event_at,
-            )
-            if is_stale_incomplete:
-                logger.warning(
-                    "Reclassifying incomplete active job %s as failed; canonical Redis artifacts are missing",
-                    job.job_id,
-                )
+            if listed.ghost:
                 ghost_job_ids.append(job.job_id)
-                if status in {
-                    JobStatus.PENDING,
-                    JobStatus.RUNNING,
-                }:
-                    total = max(total - 1, 0)
-                    continue
-                effective_status = JobStatus.FAILED.value
-                materialization_status = "failed"
-                materialization_error = GHOST_JOB_ERROR
-            elif (
-                getattr(job, "result_error", None) == GHOST_JOB_ERROR
-                and enum_value(effective_status).lower() in ACTIVE_LIVE_JOB_STATUSES
-                and (
-                    has_canonical_artifacts
-                    or enum_value(materialization_status).lower()
-                    in ACTIVE_MATERIALIZATION_STATUSES
-                )
-            ):
-                recovered_ghost_jobs[job.job_id] = enum_value(
-                    effective_status
-                ).lower()
-
-            all_jobs.append(
-                JobResponse(
-                    job_id=job.job_id,
-                    deletion_progress=durable_header["config"].get("metadata", {}).get("deletion_progress", {}) if durable_header and durable_header["config"].get("metadata", {}).get("deletion_pending") else None,
-                    execution_engine=metadata.get("execution_engine") if metadata else None,
-                    job_name=job_name,
-                    job_type=str(getattr(job, "job_type", "") or "") or None,
-                    site=str(getattr(job, "site", "") or "") or None,
-                    status=(
-                        JobStatus(effective_status)
-                        if effective_status in [s.value for s in JobStatus]
-                        else JobStatus.PENDING
-                    ),
-                    priority=effective_priority,
-                    worker_id=(str(getattr(job, "worker_id", "") or "") or None),
-                    created_at=(job.created_at.isoformat() if job.created_at else ""),
-                    updated_at=(job.started_at.isoformat() if job.started_at else None),
-                    started_at=(
-                        job.started_at.isoformat()
-                        if job.started_at
-                        else (redis_state.get("started_at") if redis_state else None)
-                    ),
-                    completed_at=(
-                        (job.completed_at.isoformat() if job.completed_at else None)
-                        or (redis_state.get("completed_at") if redis_state else None)
-                        or (
-                            last_ran_at
-                            if effective_status in ("completed", "failed", "cancelled")
-                            else None
-                        )
-                    ),
-                    task_count=task_count,
-                    completed_tasks=completed_tasks,
-                    failed_tasks=failed_tasks,
-                    tasks=[],
-                    task_stats=task_stats,
-                    error_stats=JobErrorStats(total=failed_tasks, groups={}),
-                    created_by=created_by,
-                    is_scheduled=is_scheduled,
-                    scheduled_for=schedule.scheduled_for if schedule else None,
-                    interval_seconds=schedule.interval_seconds if schedule else None,
-                    cron=schedule.cron if schedule else None,
-                    run_count=run_count,
-                    last_ran_at=last_ran_at,
-                    last_activity_at=last_activity_at,
-                    materialization_status=materialization_status,
-                    materialized_tasks=materialized_tasks,
-                    materialization_total=materialization_total,
-                    materialization_error=materialization_error,
-                )
-            )
+            if listed.recovered_status is not None:
+                recovered_ghost_jobs[job.job_id] = listed.recovered_status
+            if listed.response is None:
+                total = max(total - 1, 0)
+                continue
+            all_jobs.append(listed.response)
 
         if ghost_job_ids:
             await _mark_central_jobs_failed(ghost_job_ids)
         if recovered_ghost_jobs:
             await _restore_central_ghost_jobs(recovered_ghost_jobs)
 
-        # ── Redis fallback: surface active jobs missing from central DB ──
-        # If a job is in Redis (active) but not in the central DB (e.g. the
-        # persist failed silently), the dashboard would never show it under
-        # "Active Jobs" and its tasks would appear as standalone orphans.
-        # We scan Redis for active jobs not already in the response and
-        # synthesize JobResponse entries, then backfill the central DB.
+        # Redis fallback: surface active jobs missing from central DB.
         if backend.redis is not None and page == 1:
             try:
-                known_ids = {j.job_id for j in all_jobs}
-                all_redis_ids_raw = await _redis_zrevrange(
-                    backend.redis, JobStorage.JOB_INDEX_KEY, 0, 499
+                fallback = await _redis_fallback_jobs(
+                    backend.redis, {j.job_id for j in all_jobs}, status
                 )
-                all_redis_ids = [
-                    str(rid[0]) if isinstance(rid, tuple) else str(rid)
-                    for rid in all_redis_ids_raw
-                ]
-                # Filter to IDs not already in response and not internal
-                missing_ids = [
-                    rid
-                    for rid in all_redis_ids
-                    if rid not in known_ids
-                    and not rid.lower().startswith("api-")
-                    and not rid.lower().startswith("test-")
-                    and rid.lower() != "api"
-                ]
-                if missing_ids:
-                    m_results = await _redis_pipeline_execute(
-                        backend.redis,
-                        hgetall_keys=[
-                            JobStorage.JOB_STATE_KEY.format(job_id=mid)
-                            for mid in missing_ids
-                        ],
-                        get_keys=[
-                            JobStorage.JOB_CONFIG_KEY.format(job_id=mid)
-                            for mid in missing_ids
-                        ],
-                        zrange_specs=[
-                            (JobStorage.TASK_INDEX_KEY.format(job_id=mid), 0, 0)
-                            for mid in missing_ids
-                        ],
-                    )
-                    m_state_results = m_results[: len(missing_ids)]
-                    m_config_results = m_results[
-                        len(missing_ids) : len(missing_ids) * 2
-                    ]
-                    m_task_index_results = m_results[len(missing_ids) * 2 :]
-
-                    active_statuses = set(ACTIVE_LIVE_JOB_STATUSES)
-                    backfill_rows: list[
-                        tuple[str, str, str, str]
-                    ] = []  # (job_id, name, status, site)
-
-                    for mid, raw_st, raw_cfg, raw_task_index in zip(
-                        missing_ids,
-                        m_state_results,
-                        m_config_results,
-                        m_task_index_results,
-                        strict=True,
-                    ):
-                        if not raw_st:
-                            continue
-                        st = dict(cast(dict[str, str], raw_st))
-                        redis_status = st.get("status", "")
-                        # Only apply status filter if one was requested
-                        if status is not None and redis_status != status.value:
-                            continue
-                        # Only include active jobs (or honour the requested filter)
-                        if status is None and redis_status not in active_statuses:
-                            continue
-
-                        materialization_status = st.get("materialization_status")
-                        materialization_active = (
-                            materialization_status in ACTIVE_MATERIALIZATION_STATUSES
-                        )
-                        if not raw_cfg or (
-                            not _redis_zrange_has_members(raw_task_index)
-                            and not materialization_active
-                        ):
-                            logger.debug(
-                                "Skipping Redis fallback for incomplete job %s; missing config or task index",
-                                mid,
-                            )
-                            continue
-
-                        cfg_obj: JobConfig | None = None
-                        try:
-                            if isinstance(raw_cfg, (str, bytes, bytearray)):
-                                cfg_obj = JobConfig.from_dict(json.loads(raw_cfg))
-                        except Exception:
-                            logger.debug("Ignoring a failure in list_jobs", exc_info=True)
-                            cfg_obj = None
-                        if cfg_obj is None:
-                            continue
-
-                        job_name_val = cfg_obj.name if cfg_obj else mid
-                        task_count_val = 1
-                        try:
-                            task_count_val = int(st.get("task_count", "1"))
-                        except (ValueError, TypeError):
-                            pass
-                        total_tasks_str = st.get("total_tasks")
-                        if total_tasks_str:
-                            try:
-                                task_count_val = int(total_tasks_str)
-                            except (ValueError, TypeError):
-                                pass
-                        completed_val, failed_val = 0, 0
-                        try:
-                            completed_val = int(st.get("completed_tasks", "0"))
-                        except (ValueError, TypeError):
-                            pass
-                        try:
-                            failed_val = int(st.get("failed_tasks", "0"))
-                        except (ValueError, TypeError):
-                            pass
-
-                        created_by_val = cfg_obj.created_by if cfg_obj else None
-                        schedule_val = cfg_obj.schedule if cfg_obj else None
-                        is_sched = bool(
-                            schedule_val
-                            and (
-                                schedule_val.scheduled_for
-                                or schedule_val.interval_seconds
-                                or schedule_val.cron
-                            )
-                        )
-                        created_at_val = st.get("created_at", "")
-                        site_val = "onlyfans"
-                        if cfg_obj:
-                            # Site determination logic can be improved later
-                            pass
-
-                        all_jobs.append(
-                            JobResponse(
-                                job_id=mid,
-                                job_name=job_name_val,
-                                job_type=job_name_val,
-                                site=site_val,
-                                status=(
-                                    JobStatus(redis_status)
-                                    if redis_status in [s.value for s in JobStatus]
-                                    else JobStatus.PENDING
-                                ),
-                                priority=(
-                                    extract_int(cfg_obj.metadata.get("priority"))
-                                    if cfg_obj and cfg_obj.metadata
-                                    else 0
-                                )
-                                or 0,
-                                worker_id=st.get("worker_id") or None,
-                                created_at=created_at_val,
-                                updated_at=None,
-                                started_at=st.get("started_at") or None,
-                                completed_at=st.get("completed_at") or None,
-                                task_count=task_count_val,
-                                completed_tasks=completed_val,
-                                failed_tasks=failed_val,
-                                tasks=[],
-                                task_stats=TaskStats(
-                                    total=task_count_val,
-                                    completed=completed_val,
-                                    failed=failed_val,
-                                ),
-                                error_stats=JobErrorStats(total=failed_val, groups={}),
-                                created_by=created_by_val,
-                                is_scheduled=is_sched,
-                                scheduled_for=(
-                                    schedule_val.scheduled_for if schedule_val else None
-                                ),
-                                interval_seconds=(
-                                    schedule_val.interval_seconds
-                                    if schedule_val
-                                    else None
-                                ),
-                                cron=schedule_val.cron if schedule_val else None,
-                                run_count=0,
-                                last_ran_at=None,
-                                last_activity_at=st.get("updated_at")
-                                or st.get("completed_at")
-                                or st.get("started_at")
-                                or st.get("created_at"),
-                                materialization_status=materialization_status,
-                                materialized_tasks=extract_int(
-                                    st.get("materialized_tasks")
-                                ),
-                                materialization_total=extract_int(
-                                    st.get("materialization_total")
-                                ),
-                                materialization_error=st.get("materialization_error"),
-                            )
-                        )
-                        total += 1
-                        backfill_rows.append(
-                            (mid, job_name_val, redis_status, site_val)
-                        )
-
-                    # Backfill missing jobs into central DB (best-effort)
-                    if backfill_rows:
-
-                        def _backfill_central_db() -> None:
-                            try:
-                                with global_session() as sess:
-                                    for b_id, b_name, b_status, b_site in backfill_rows:
-                                        existing = sess.get(CentralJobModel, b_id)
-                                        if existing is None:
-                                            sess.add(
-                                                CentralJobModel(
-                                                    job_id=b_id,
-                                                    job_type=b_name,
-                                                    status=b_status,
-                                                    site=b_site,
-                                                    args_json=json.dumps(
-                                                        {"job_name": b_name}
-                                                    ),
-                                                )
-                                            )
-                                    sess.commit()
-                            except Exception as bf_err:
-                                logger.debug(
-                                    "Backfill of Redis jobs to central DB failed: %s",
-                                    bf_err,
-                                    exc_info=True,
-                                )
-
-                        asyncio.get_event_loop().run_in_executor(
-                            None, _backfill_central_db
-                        )
-
+                all_jobs.extend(fallback)
+                total += len(fallback)
             except Exception as rf_err:
                 logger.debug("Redis fallback scan for missing jobs failed: %s", rf_err, exc_info=True)
 
@@ -3001,6 +3030,200 @@ async def get_job_runtime_samples(
     return JobRuntimeSamplesPage(**page)
 
 
+def _find_central_job_sync(job_id: str) -> CentralJobModel | None:
+    from sqlmodel import select as sql_select
+    from ultima_scraper_db_archive.global_db import CentralJobModel, global_session
+
+    with global_session() as session:
+        return session.exec(
+            sql_select(CentralJobModel).where(CentralJobModel.job_id == job_id)
+        ).first()
+
+
+@dataclass
+class _JobDetailState:
+    """What a job detail view gathers from Redis and the durable header."""
+
+    effective_status: str
+    last_activity_at: str | None
+    redis_job: Job | None = None
+    storage: JobStorage | None = None
+    redis_state: dict[str, str] = field(default_factory=dict[str, str])
+    redis_config_present: bool = False
+    redis_has_task_records: bool = False
+    task_stats: TaskStats = field(default_factory=TaskStats)
+    task_stats_observed_at_ms: int | None = None
+    runtime_telemetry: dict[str, Any] | None = None
+
+
+async def _load_redis_job_detail(
+    detail: _JobDetailState, redis: Any, job_id: str, *, include_tasks: bool
+) -> None:
+    try:
+        artifact_results = await _redis_pipeline_execute(
+            redis,
+            hgetall_keys=[JobStorage.JOB_STATE_KEY.format(job_id=job_id)],
+            get_keys=[JobStorage.JOB_CONFIG_KEY.format(job_id=job_id)],
+            zrange_specs=[(JobStorage.TASK_INDEX_KEY.format(job_id=job_id), 0, 0)],
+        )
+        raw_state = artifact_results[0] if len(artifact_results) > 0 else None
+        raw_config = artifact_results[1] if len(artifact_results) > 1 else None
+        raw_task_index = artifact_results[2] if len(artifact_results) > 2 else None
+        if raw_state:
+            detail.redis_state = dict(cast(dict[str, str], raw_state))
+            redis_status = detail.redis_state.get("status")
+            if redis_status:
+                detail.effective_status = redis_status
+        detail.redis_config_present = bool(raw_config)
+        detail.redis_has_task_records = _redis_zrange_has_members(raw_task_index)
+
+        storage = detail.storage = JobStorage(redis)
+        detail.runtime_telemetry = await storage.get_job_runtime_telemetry(job_id)
+        redis_job = detail.redis_job = await storage.fetch_job_with_tasks(
+            job_id,
+            include_tasks=include_tasks,
+            max_include_tasks=MAX_INLINE_TASK_LOAD,
+        )
+        detail.task_stats = build_task_stats_model(await storage.get_job_task_stats(job_id))
+        detail.task_stats_observed_at_ms = int(datetime.now(UTC).timestamp() * 1000)
+        if redis_job is not None:
+            detail.last_activity_at = (
+                redis_job.updated_at
+                or redis_job.completed_at
+                or redis_job.started_at
+                or redis_job.created_at
+                or detail.last_activity_at
+            )
+    except TaskLoadLimitExceeded as limit_error:
+        raise HTTPException(status_code=413, detail=str(limit_error)) from limit_error
+    except Exception as redis_error:
+        logger.debug(
+            "Failed to load Redis job %s: %s",
+            job_id,
+            redis_error,
+            exc_info=True,
+        )
+
+
+async def _apply_durable_job_header(
+    detail: _JobDetailState, job_id: str
+) -> dict[str, Any] | None:
+    """Ledger jobs, and jobs Redis no longer holds, read their SQL header."""
+    redis_job = detail.redis_job
+    if redis_job is not None and redis_job.metadata.get("execution_engine") != "ledger":
+        return None
+    durable_header = (await run_database_call(_fetch_durable_headers_sync, [job_id])).get(job_id)
+    if durable_header is not None:
+        detail.redis_job = Job.from_dict(durable_header["config"])
+        detail.task_stats = durable_task_stats(durable_header)
+        detail.effective_status = detail.redis_job.state.value
+    return durable_header
+
+
+async def _job_refill_trace(detail: _JobDetailState, job_id: str) -> list[dict[str, Any]]:
+    storage = detail.storage
+    if storage is None or not (
+        detail.redis_state.get("mps_manifest") == "1"
+        or (
+            detail.redis_job is not None
+            and detail.redis_job.metadata.get("execution_engine") == "ledger"
+        )
+    ):
+        return []
+    try:
+        return await mps_state.get_refill_trace(storage.redis_client(), job_id, limit=64)
+    except Exception as trace_error:
+        logger.debug("Failed to load MPS refill trace for job %s: %s", job_id, trace_error, exc_info=True)
+        return []
+
+
+def _fetch_inline_central_tasks_sync(job_id: str) -> list[TaskDetail]:
+    from sqlalchemy import func as sa_func
+    from sqlmodel import select as sql_select
+    from ultima_scraper_db_archive.global_db import CentralTaskModel, global_session
+
+    with global_session() as session:
+        task_total = session.exec(
+            sql_select(sa_func.count())
+            .select_from(CentralTaskModel)
+            .where(CentralTaskModel.job_id == job_id)
+        ).one()
+        if task_total > MAX_INLINE_TASK_LOAD:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"Refusing to load {task_total} tasks for job {job_id} "
+                    f"(max allowed: {MAX_INLINE_TASK_LOAD}). "
+                    "Use /jobs/{job_id}/tasks pagination or /tasks/stream."
+                ),
+            )
+    return fetch_central_task_details_sync(job_id)
+
+
+async def _inline_task_details(
+    job_id: str,
+    redis_job: Job | None,
+    plan: dict[str, Any] | None,
+    storage: JobStorage | None,
+) -> list[TaskDetail]:
+    """The job's tasks for the compatibility include_tasks flag, if they fit."""
+    if redis_job is not None and redis_job.metadata.get("execution_engine") == "ledger":
+        from ...job_system.ledger import ExecutionLedger
+        if redis_job.total_tasks > MAX_INLINE_TASK_LOAD:
+            raise HTTPException(413, "Use task pagination for this job")
+        page = await run_database_call(ExecutionLedger().task_page, job_id, limit=MAX_INLINE_TASK_LOAD)
+        if page["has_more"]:
+            raise HTTPException(413, "Inline task history exceeds the byte allowance; use task pagination")
+        return [task_to_detail(Task.from_dict(payload)) for payload in page["tasks"]]
+    if plan is not None:
+        from .mps_history import task_page
+
+        if plan["total"] > MAX_INLINE_TASK_LOAD:
+            raise HTTPException(413, "Use /jobs/{job_id}/tasks pagination for this job's task history")
+        history = await task_page(storage, job_id, offset=0, limit=max(1, plan["total"]), plan=plan)
+        if history.has_more:
+            raise HTTPException(413, "Inline task history exceeds the history byte allowance; use task pagination")
+        return history.tasks
+    redis_tasks: list[TaskDetail] = []
+    if redis_job:
+        redis_tasks = [task_to_detail(task) for task in redis_job.tasks or []]
+    if not redis_tasks:
+        redis_tasks = await run_database_call(_fetch_inline_central_tasks_sync, job_id)
+    return redis_tasks
+
+
+def _inline_result_text(
+    result_error: str | None,
+    result_message: str | None,
+    tasks: Sequence[TaskDetail],
+    redis_job: Job | None,
+) -> tuple[str | None, str | None]:
+    """Fill a missing job error and message from its tasks and metadata."""
+    if result_error is None:
+        error_messages = [detail.error for detail in tasks if detail.error]
+        if error_messages:
+            result_error = error_messages[0]
+        elif redis_job is not None and redis_job.metadata.get("last_error"):
+            result_error = str(redis_job.metadata.get("last_error"))
+    if (
+        result_message is None
+        and redis_job is not None
+        and redis_job.metadata.get("result_message")
+    ):
+        result_message = str(redis_job.metadata.get("result_message"))
+    return result_error, result_message
+
+
+async def _job_detail_error_stats(job_id: str, tasks: Sequence[TaskDetail]) -> JobErrorStats:
+    if tasks:
+        return build_error_stats_from_task_details(tasks)
+    try:
+        return await asyncio.to_thread(_fetch_central_error_stats_sync, job_id)
+    except Exception:
+        logger.debug("Ignoring a failure in get_job", exc_info=True)
+        return JobErrorStats(total=0, groups={})
+
+
 @router.get("/{job_id}", response_model=JobDetailResponse)
 async def get_job(
     job_id: str,
@@ -3016,198 +3239,46 @@ async def get_job(
     Returns:
         Detailed job information including tasks
     """
-    import json
-
-    from sqlmodel import select as sql_select
-    from ultima_scraper_db_archive.global_db import (
-        CentralJobModel,
-        CentralTaskModel,
-        global_session,
-    )
-
     try:
         # Run sync SQLite lookup in thread to avoid blocking the event loop
-        def _find_job_in_db() -> CentralJobModel | None:
-            with global_session() as session:
-                return session.exec(
-                    sql_select(CentralJobModel).where(CentralJobModel.job_id == job_id)
-                ).first()
-
-        db_result = await run_database_call(_find_job_in_db)
-        if db_result is None:
+        job = await run_database_call(_find_central_job_sync, job_id)
+        if job is None:
             raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
-
-        job = db_result
         task_plan = await run_database_call(_read_task_plan_sync, job_id) if include_tasks else None
 
-        redis_job = None
-        storage: JobStorage | None = None
-        redis_tasks: list[TaskDetail] = []
-        redis_state: dict[str, str] = {}
-        redis_config_present = False
-        redis_has_task_records = False
-        effective_status = job.status
+        detail = _JobDetailState(
+            effective_status=job.status,
+            last_activity_at=coerce_iso_datetime(
+                getattr(job, "last_event_at", None) or job.completed_at or job.started_at
+            ),
+        )
+        if backend.redis is not None:
+            await _load_redis_job_detail(
+                detail,
+                backend.redis,
+                job_id,
+                include_tasks=include_tasks and task_plan is None,
+            )
+        durable_header = await _apply_durable_job_header(detail, job_id)
+        redis_job = detail.redis_job
+        if detail.runtime_telemetry is None and redis_job is not None:
+            stored_telemetry = redis_job.metadata.get("runtime_telemetry")
+            if is_dict(stored_telemetry):
+                detail.runtime_telemetry = stored_telemetry
+        mps_refill_trace = await _job_refill_trace(detail, job_id)
+
         result_success = job.result_success
         result_error = job.result_error
         result_message = job.result_message
-        task_stats = TaskStats()
-        task_stats_observed_at_ms: int | None = None
-        mps_refill_trace: list[dict[str, Any]] = []
-        error_stats = JobErrorStats()
-        last_activity_at = coerce_iso_datetime(
-            getattr(job, "last_event_at", None) or job.completed_at or job.started_at
-        )
-        completed_at_value = coerce_iso_datetime(job.completed_at)
-        runtime_telemetry: dict[str, Any] | None = None
-
-        if backend.redis is not None:
-            try:
-                artifact_results = await _redis_pipeline_execute(
-                    backend.redis,
-                    hgetall_keys=[JobStorage.JOB_STATE_KEY.format(job_id=job_id)],
-                    get_keys=[JobStorage.JOB_CONFIG_KEY.format(job_id=job_id)],
-                    zrange_specs=[
-                        (JobStorage.TASK_INDEX_KEY.format(job_id=job_id), 0, 0)
-                    ],
-                )
-                raw_state = artifact_results[0] if len(artifact_results) > 0 else {}
-                raw_config = artifact_results[1] if len(artifact_results) > 1 else None
-                raw_task_index = (
-                    artifact_results[2] if len(artifact_results) > 2 else []
-                )
-                if raw_state:
-                    redis_state = dict(cast(dict[str, str], raw_state))
-                    redis_status = redis_state.get("status")
-                    if redis_status:
-                        effective_status = redis_status
-                redis_config_present = bool(raw_config)
-                redis_has_task_records = _redis_zrange_has_members(raw_task_index)
-
-                storage = JobStorage(cast(Any, backend.redis))
-                runtime_telemetry = await storage.get_job_runtime_telemetry(job_id)
-                redis_job = await storage.fetch_job_with_tasks(
-                    job_id,
-                    include_tasks=include_tasks and task_plan is None,
-                    max_include_tasks=MAX_INLINE_TASK_LOAD,
-                )
-                task_stats = build_task_stats_model(
-                    await storage.get_job_task_stats(job_id)
-                )
-                task_stats_observed_at_ms = int(datetime.now(UTC).timestamp() * 1000)
-                last_activity_at = (
-                    redis_job.updated_at
-                    or redis_job.completed_at
-                    or redis_job.started_at
-                    or redis_job.created_at
-                    or last_activity_at
-                )
-            except TaskLoadLimitExceeded as limit_error:
-                raise HTTPException(
-                    status_code=413, detail=str(limit_error)
-                ) from limit_error
-            except Exception as redis_error:
-                logger.debug(
-                    "Failed to load Redis job %s: %s",
-                    job_id,
-                    redis_error,
-                    exc_info=True,
-                )
-
-        durable_header = None
-        if redis_job is None or redis_job.metadata.get("execution_engine") == "ledger":
-            durable_header = (await run_database_call(_fetch_durable_headers_sync, [job_id])).get(job_id)
-            if durable_header is not None:
-                redis_job = Job.from_dict(durable_header["config"])
-                task_stats = durable_task_stats(durable_header)
-                effective_status = redis_job.state.value
-
-        if runtime_telemetry is None and redis_job is not None:
-            stored_telemetry = redis_job.metadata.get("runtime_telemetry")
-            if is_dict(stored_telemetry):
-                runtime_telemetry = stored_telemetry
-
-        if storage is not None and (
-            redis_state.get("mps_manifest") == "1"
-            or (redis_job is not None and redis_job.metadata.get("execution_engine") == "ledger")
-        ):
-            try:
-                mps_refill_trace = await mps_state.get_refill_trace(
-                    storage.redis_client(), job_id, limit=64
-                )
-            except Exception as trace_error:
-                logger.debug("Failed to load MPS refill trace for job %s: %s", job_id, trace_error, exc_info=True)
-
-        def _fetch_db_tasks() -> list[TaskDetail]:
-            from sqlalchemy import func as sa_func
-
-            with global_session() as session:
-                task_total: int = session.exec(
-                    sql_select(sa_func.count())
-                    .select_from(CentralTaskModel)
-                    .where(CentralTaskModel.job_id == job_id)
-                ).one()  # type: ignore[arg-type, assignment]
-                if task_total > MAX_INLINE_TASK_LOAD:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=(
-                            f"Refusing to load {task_total} tasks for job {job_id} "
-                            f"(max allowed: {MAX_INLINE_TASK_LOAD}). "
-                            "Use /jobs/{job_id}/tasks pagination or /tasks/stream."
-                        ),
-                    )
-            return fetch_central_task_details_sync(job_id)
-
+        redis_tasks: list[TaskDetail] = []
         if include_tasks:
-            plan = task_plan
-            if redis_job is not None and redis_job.metadata.get("execution_engine") == "ledger":
-                from ...job_system.ledger import ExecutionLedger
-                if redis_job.total_tasks > MAX_INLINE_TASK_LOAD:
-                    raise HTTPException(413, "Use task pagination for this job")
-                page = await run_database_call(ExecutionLedger().task_page, job_id, limit=MAX_INLINE_TASK_LOAD)
-                if page["has_more"]:
-                    raise HTTPException(413, "Inline task history exceeds the byte allowance; use task pagination")
-                redis_tasks = [task_to_detail(Task.from_dict(payload)) for payload in page["tasks"]]
-            elif plan is not None:
-                from .mps_history import task_page
-
-                if plan["total"] > MAX_INLINE_TASK_LOAD:
-                    raise HTTPException(413, "Use /jobs/{job_id}/tasks pagination for this job's task history")
-                history = await task_page(storage, job_id, offset=0, limit=max(1, plan["total"]), plan=plan)
-                if history.has_more:
-                    raise HTTPException(413, "Inline task history exceeds the history byte allowance; use task pagination")
-                redis_tasks = history.tasks
-            else:
-                if redis_job:
-                    redis_tasks = [task_to_detail(task) for task in redis_job.tasks or []]
-                if not redis_tasks:
-                    redis_tasks = await run_database_call(_fetch_db_tasks)
-
-            if result_error is None:
-                error_messages = [
-                    detail.error for detail in redis_tasks if detail.error
-                ]
-                if error_messages:
-                    result_error = error_messages[0]
-                elif redis_job is not None and redis_job.metadata.get("last_error"):
-                    result_error = str(redis_job.metadata.get("last_error"))
-
-            if (
-                result_message is None
-                and redis_job is not None
-                and redis_job.metadata.get("result_message")
-            ):
-                result_message = str(redis_job.metadata.get("result_message"))
-
-        if redis_tasks:
-            error_stats = build_error_stats_from_task_details(redis_tasks)
-        else:
-            try:
-                error_stats = await asyncio.to_thread(
-                    _fetch_central_error_stats_sync, job_id
-                )
-            except Exception:
-                logger.debug("Ignoring a failure in get_job", exc_info=True)
-                error_stats = JobErrorStats(total=0, groups={})
+            redis_tasks = await _inline_task_details(
+                job_id, redis_job, task_plan, detail.storage
+            )
+            result_error, result_message = _inline_result_text(
+                result_error, result_message, redis_tasks, redis_job
+            )
+        error_stats = await _job_detail_error_stats(job_id, redis_tasks)
 
         # Parse args JSON
         args_data: dict[str, Any] | None = None
@@ -3217,6 +3288,7 @@ async def get_job(
             except json.JSONDecodeError:
                 pass
 
+        task_stats = detail.task_stats
         run_count_value = None
         last_ran_at_value: str | None = None
         if redis_job is not None:
@@ -3233,38 +3305,25 @@ async def get_job(
                     failed=redis_job.failed_tasks,
                 )
 
-        materialization_status = redis_state.get("materialization_status") or (
-            str(redis_job.metadata.get("materialization_status"))
-            if redis_job is not None
-            and redis_job.metadata.get("materialization_status") is not None
-            else None
+        materialization = _listed_job_materialization(
+            detail.redis_state, redis_job.metadata if redis_job is not None else None
         )
-        materialized_tasks = extract_int(redis_state.get("materialized_tasks"))
-        if materialized_tasks is None and redis_job is not None:
-            materialized_tasks = extract_int(
-                redis_job.metadata.get("materialized_tasks")
-            )
-        materialization_total = extract_int(redis_state.get("materialization_total"))
-        if materialization_total is None and redis_job is not None:
-            materialization_total = extract_int(
-                redis_job.metadata.get("materialization_total")
-            )
-        materialization_error = redis_state.get("materialization_error") or (
-            str(redis_job.metadata.get("materialization_error"))
-            if redis_job is not None
-            and redis_job.metadata.get("materialization_error") is not None
-            else None
-        )
+        materialization_status = materialization.status
+        materialization_error = materialization.error
 
         expected_task_count = task_stats.total
         if expected_task_count <= 0 and args_data:
             expected_task_count = extract_int(args_data.get("task_count")) or 0
 
+        effective_status = detail.effective_status
+        completed_at_value = coerce_iso_datetime(job.completed_at)
+        last_activity_at = detail.last_activity_at
+        redis_state = detail.redis_state
         has_redis_artifact = (
-            bool(redis_state) or redis_config_present or redis_has_task_records
+            bool(redis_state) or detail.redis_config_present or detail.redis_has_task_records
         )
-        has_canonical_artifacts = redis_has_task_records and (
-            redis_config_present or bool(redis_state)
+        has_canonical_artifacts = detail.redis_has_task_records and (
+            detail.redis_config_present or bool(redis_state)
         )
         is_stale_incomplete = durable_header is None and is_stale_incomplete_active_job(
             status=effective_status,
@@ -3336,17 +3395,23 @@ async def get_job(
             args=args_data,
             tasks=redis_tasks,
             task_stats=task_stats,
-            task_stats_observed_at_ms=task_stats_observed_at_ms,
-            mps_refill_trace=mps_refill_trace,
+            task_stats_observed_at_ms=detail.task_stats_observed_at_ms,
+            mps_refill_trace=[
+                MPSRefillTraceEvent.model_validate(event) for event in mps_refill_trace
+            ],
             error_stats=error_stats,
             run_count=run_count_value if run_count_value is not None else 0,
             last_ran_at=last_ran_at_value,
             last_activity_at=last_activity_at,
             materialization_status=materialization_status,
-            materialized_tasks=materialized_tasks,
-            materialization_total=materialization_total,
+            materialized_tasks=materialization.materialized_tasks,
+            materialization_total=materialization.total,
             materialization_error=materialization_error,
-            runtime_telemetry=runtime_telemetry,
+            runtime_telemetry=(
+                JobRuntimeTelemetry.model_validate(detail.runtime_telemetry)
+                if detail.runtime_telemetry is not None
+                else None
+            ),
         )
 
     except HTTPException:
