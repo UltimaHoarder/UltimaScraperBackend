@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import math
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, NamedTuple, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -52,6 +53,7 @@ from ...job_system import (
 from ...manager import BackendManager
 from ...models.backend import BackendInstance
 from ...redis.client import RedisManager
+from ...services import order_size_estimates
 from ..dependencies import get_backend_instance, get_backend_manager
 
 logger = logging.getLogger(__name__)
@@ -283,6 +285,10 @@ class OrderSummary(BaseModel):
     item_count: int = 0
     remaining_price: float | None = None
     spent_price: float | None = None
+    # Bytes the items would download, from sizes the archive knows. Null
+    # status: not estimated in this response.
+    estimated_size: int | None = None
+    size_status: order_size_estimates.SizeStatus | None = None
 
 
 class OrderItemInfo(BaseModel):
@@ -296,6 +302,8 @@ class OrderItemInfo(BaseModel):
     spender_user_id: int | None = None
     spender_username: str | None = None
     error_message: str | None = None
+    estimated_size: int | None = None
+    size_status: order_size_estimates.SizeStatus | None = None
 
 
 class OrderListResponse(BaseModel):
@@ -516,6 +524,107 @@ def _build_order_items(
         )
         for item in items
     ]
+
+
+class _OrderItemRef(NamedTuple):
+    """What a size estimate needs of an item, read while its session is open."""
+
+    id: int
+    order_id: int
+    user_id: int
+    post_id: int | None
+    content_type: str | None
+
+
+def _order_item_ref(item: OrderedPerformerModel) -> _OrderItemRef:
+    return _OrderItemRef(item.id, item.order_id, item.user_id, item.post_id, item.content_type)
+
+
+async def _estimate_order_sizes(
+    order_sites: dict[int, int | None],
+    items: list[Any],
+) -> tuple[
+    dict[int, order_size_estimates.SizeEstimate],
+    dict[int, order_size_estimates.SizeEstimate],
+]:
+    """Size estimates by order id and by item id. Never raises: an order it
+    can't estimate is left out."""
+    try:
+        site_ids = {site_id for site_id in order_sites.values() if site_id is not None}
+        if not site_ids:
+            return {}, {}
+        with create_orders_session() as session:
+            site_names = {
+                int(site_id): _normalise_site(str(name))
+                for site_id, name in session.execute(
+                    sa_select(SiteModel.id, SiteModel.name).where(
+                        SiteModel.id.in_(site_ids)
+                    )
+                ).all()
+            }
+
+        def site_of(order_id: int) -> str | None:
+            site_id = order_sites.get(order_id)
+            return site_names.get(site_id) if site_id is not None else None
+
+        targets_by_site: dict[str, list[order_size_estimates.EstimateTarget]] = {}
+        for item in items:
+            site_name = site_of(item.order_id)
+            if site_name:
+                targets_by_site.setdefault(site_name, []).append(
+                    order_size_estimates.target_for(item)
+                )
+        by_target: dict[
+            tuple[str, order_size_estimates.EstimateTarget],
+            order_size_estimates.SizeEstimate,
+        ] = {}
+        for site_name, targets in targets_by_site.items():
+            snapshot = await order_size_estimates.load_snapshot(site_name)
+            estimates = await asyncio.to_thread(
+                order_size_estimates.estimate_targets, site_name, targets, snapshot
+            )
+            for target, estimate in estimates.items():
+                by_target[(site_name, target)] = estimate
+
+        item_estimates: dict[int, order_size_estimates.SizeEstimate] = {}
+        per_order: dict[int, list[order_size_estimates.SizeEstimate]] = {
+            order_id: [] for order_id in order_sites if site_of(order_id)
+        }
+        for item in items:
+            site_name = site_of(item.order_id)
+            if site_name is None:
+                continue
+            estimate = by_target.get((site_name, order_size_estimates.target_for(item)))
+            if estimate is None:
+                continue
+            item_estimates[int(item.id)] = estimate
+            per_order[item.order_id].append(estimate)
+        order_estimates = {
+            order_id: order_size_estimates.combine(estimates)
+            for order_id, estimates in per_order.items()
+        }
+        return order_estimates, item_estimates
+    except Exception:
+        logger.warning("Could not estimate order sizes", exc_info=True)
+        return {}, {}
+
+
+def _apply_size_estimates(
+    summaries: list[OrderSummary],
+    items: list[OrderItemInfo],
+    order_estimates: dict[int, order_size_estimates.SizeEstimate],
+    item_estimates: dict[int, order_size_estimates.SizeEstimate],
+) -> None:
+    for summary in summaries:
+        estimate = order_estimates.get(summary.id)
+        if estimate is not None:
+            summary.estimated_size = estimate.estimated_size
+            summary.size_status = estimate.size_status
+    for info in items:
+        estimate = item_estimates.get(info.id)
+        if estimate is not None:
+            info.estimated_size = estimate.estimated_size
+            info.size_status = estimate.size_status
 
 
 def _resolve_spender_usernames(site: str, auth_ids: set[int]) -> dict[int, str | None]:
@@ -1684,9 +1793,11 @@ async def list_orders(
             rows = session.execute(orders_query).all()
 
             summaries: list[OrderSummary] = []
+            order_sites: dict[int, int | None] = {}
             for order, item_count, rem_p, spent_p in rows:
                 rem = float(rem_p) if rem_p is not None else None
                 sp = float(spent_p) if spent_p is not None else None
+                order_sites[order.id] = order.site_id
                 summaries.append(
                     _build_order_summary(
                         order,
@@ -1695,8 +1806,26 @@ async def list_orders(
                         spent_price=sp,
                     )
                 )
+            page_items: list[Any] = (
+                list(
+                    session.execute(
+                        sa_select(
+                            OrderedPerformerModel.id,
+                            OrderedPerformerModel.order_id,
+                            OrderedPerformerModel.user_id,
+                            OrderedPerformerModel.post_id,
+                            OrderedPerformerModel.content_type,
+                        ).where(OrderedPerformerModel.order_id.in_(list(order_sites)))
+                    ).all()
+                )
+                if order_sites
+                else []
+            )
 
-            return OrderListResponse(success=True, orders=summaries, total=total)
+        # Outside the session: the estimate reads the site's archive.
+        order_estimates, _ = await _estimate_order_sizes(order_sites, page_items)
+        _apply_size_estimates(summaries, [], order_estimates, {})
+        return OrderListResponse(success=True, orders=summaries, total=total)
     except Exception as exc:
         logger.exception("Failed to list orders")
         return OrderListResponse(success=False, error=str(exc), orders=[], total=0)
@@ -1733,11 +1862,14 @@ async def get_order_details(order_id: int) -> OrderDetailResponse:
             summary = _build_order_summary(
                 order, len(items_list), remaining_price=rem_price, spent_price=spent_price
             )
-            return OrderDetailResponse(
-                success=True,
-                order=summary,
-                items=_build_order_items(items_list),
-            )
+            item_infos = _build_order_items(items_list)
+            order_sites = {order.id: order.site_id}
+            item_refs = [_order_item_ref(item) for item in items_list]
+
+        # Outside the session: the estimate reads the site's archive.
+        order_estimates, item_estimates = await _estimate_order_sizes(order_sites, item_refs)
+        _apply_size_estimates([summary], item_infos, order_estimates, item_estimates)
+        return OrderDetailResponse(success=True, order=summary, items=item_infos)
     except Exception as exc:
         logger.exception("Failed to get order details")
         return OrderDetailResponse(success=False, error=str(exc))
