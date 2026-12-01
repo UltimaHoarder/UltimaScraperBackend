@@ -29,7 +29,16 @@ from ..database.write_queue import (
 from ..helpers.json_values import is_dict
 from ..redis.client import RedisManager
 from . import mps_attempt, ordinary_edit, recovery_scripts, retention
-from .models import Job, JobConfig, JobRuntimeState, JobState, Task, TaskState, TaskType
+from .models import (
+    Job,
+    JobConfig,
+    JobRuntimeState,
+    JobState,
+    Task,
+    TaskState,
+    TaskType,
+    task_state_filter,
+)
 from .mps_state import (
     DEFERRED_RETENTION_MEMBER,
     remove_deferred,
@@ -1324,8 +1333,8 @@ return count
         task_type: str | None = None,
         error_only: bool = False,
     ) -> bool:
-        normalized_state = state.lower() if state else None
-        if normalized_state and task.state.value.lower() != normalized_state:
+        states = task_state_filter(state)
+        if states and task.state.value.lower() not in states:
             return False
 
         normalized_task_type = task_type.lower() if task_type else None
@@ -1369,11 +1378,23 @@ return count
         ledger = ExecutionLedger()
         if await run_database_call(ledger.job, job_id) is not None:
             after = cursor.removeprefix("ledger:") if cursor and cursor.startswith("ledger:") else ""
-            page = await run_database_call(ledger.task_page, job_id, after=after,
-                offset=0 if after else self._parse_task_cursor(cursor), limit=limit, max_bytes=max_bytes)
-            tasks = [Task.from_dict(payload) for payload in page["tasks"]]
-            return TaskPageResult(**{**page, "tasks": [task for task in tasks if self._task_matches_filters(
-                task, state=state, task_type=task_type, error_only=error_only)]})
+            offset = 0 if after else self._parse_task_cursor(cursor)
+            if state or task_type or error_only:
+                page = await run_database_call(
+                    ledger.filtered_task_page,
+                    job_id,
+                    lambda payload: self._task_matches_filters(
+                        Task.from_dict(payload), state=state, task_type=task_type, error_only=error_only),
+                    after=after,
+                    offset=offset,
+                    limit=limit,
+                    max_bytes=max_bytes,
+                    scan_budget=limit * self.TASK_PAGE_SCAN_MULTIPLIER,
+                )
+            else:
+                page = await run_database_call(ledger.task_page, job_id, after=after,
+                    offset=offset, limit=limit, max_bytes=max_bytes)
+            return TaskPageResult(**{**page, "tasks": [Task.from_dict(payload) for payload in page["tasks"]]})
         read_bytes = 0
         total_tasks = await self.get_total_task_count(job_id)
         scan_offset = self._parse_task_cursor(cursor)

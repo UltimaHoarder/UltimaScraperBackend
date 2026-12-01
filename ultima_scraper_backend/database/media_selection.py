@@ -265,6 +265,18 @@ class MediaSelectionStore:
                     }
                 )
         cls.upsert_rows(session, rows)
+        if spec.get("record_access") and spec.get("auth_id") is not None:
+            # A hosted front end's job: what the account was shown outlives
+            # the job until read. Written just before commit (job_media_access).
+            from .job_media_access import access_rows, stage_access
+
+            stage_access(
+                session,
+                job_id=spec["job_id"],
+                site=spec["site"],
+                auth_user_id=int(spec["auth_id"]),
+                rows=access_rows(items, content_type),
+            )
 
     @staticmethod
     def put_evidence(

@@ -1000,6 +1000,11 @@ class Worker:
                             self.redis.client,
                             config.settings.network.proxies,
                         )
+                        from ..job_system import tunnel_permits
+
+                        # Downloads through a proxy share its tunnel fairly
+                        # across every task, worker and backend.
+                        tunnel_permits.configure(self.redis.client if self.redis is not None else None)
                         from ..job_system.guest_route_rate_pool import (
                             configure_route_rate_pool,
                         )

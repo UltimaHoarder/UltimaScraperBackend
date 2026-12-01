@@ -332,6 +332,8 @@ def should_create_download_task(scrape_task: Task) -> bool:
         isinstance(payload, ScrapeTaskPayload)
         and payload.download_media
         and not payload.paid_content_feed
+        # Its download_media is for the message scrapes it queues.
+        and not payload.paid_subscription_messages
     )
 
 

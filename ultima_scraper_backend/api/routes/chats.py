@@ -61,9 +61,14 @@ _last_chat_sync: dict[str, float] = {}
 _last_message_sync: dict[str, float] = {}
 _SYNC_COOLDOWN_SECONDS = 60.0  # Minimum seconds between syncs for the same key
 
+# Unread counts from the site's chat list, keyed by (site, auth user id, partner id).
+# The archive has no read state, so these come from each background sync and
+# are empty after a restart until the first one finishes.
+_unread_counts: dict[tuple[str, int, int], int] = {}
+
 ContentMediaAssociationRow = tuple[int, int | None, int | None, int | None]
 PaidMessageRow = tuple[int, float | None, bool | None]
-ChatSummaryRow = tuple[int, datetime | None, int | None, int]
+ChatSummaryRow = tuple[int, int, datetime | None, int | None, int]
 
 
 def _stringify_mapping(value: Mapping[Any, Any] | None) -> dict[str, object]:
@@ -107,6 +112,8 @@ class ChatInfo(BaseModel):
 
     id: int  # User ID of the chat partner
     user: ChatUserInfo
+    # Which of our accounts this conversation belongs to (its site user id).
+    auth_user_id: int | None = None
     last_message_text: str | None = None
     last_message_at: str | None = None
     unread_count: int = 0
@@ -123,6 +130,8 @@ class ChatListResponse(BaseModel):
     source: Literal["db", "api"] = "db"
     syncing: bool = False
     error: str | None = None
+    # Unread messages per auth user id, over every listed auth.
+    unread_by_auth: dict[int, int] = {}
 
 
 class MediaItemInfo(BaseModel):
@@ -559,11 +568,13 @@ def _get_chats_from_db(
     engine: Any,
     auth_ids: list[int],
     limit: int = 100,
+    site: str = "",
 ) -> list[ChatInfo]:
     """Build a chat list from the local database.
 
-    Finds all distinct users who have exchanged messages with any of the
-    given *auth_ids* and returns them sorted by most recent message.
+    Returns one row per conversation between one of *auth_ids* and another
+    user, so two of our accounts chatting with the same user give two rows,
+    sorted by most recent message.
     """
     chats: list[ChatInfo] = []
     try:
@@ -579,11 +590,16 @@ def _get_chats_from_db(
                 (MessageModel.user_id.in_(auth_ids), MessageModel.receiver_id),
                 else_=MessageModel.user_id,
             ).label("partner_id")
+            own_col = case(
+                (MessageModel.user_id.in_(auth_ids), MessageModel.user_id),
+                else_=MessageModel.receiver_id,
+            ).label("own_id")
 
             # Get the latest message per partner
             subq = (
                 select(
                     partner_col,
+                    own_col,
                     sa_func.max(MessageModel.created_at).label("last_msg_at"),
                     sa_func.max(MessageModel.id).label("last_msg_id"),
                     sa_func.count(MessageModel.id).label("msg_count"),
@@ -594,7 +610,7 @@ def _get_chats_from_db(
                         MessageModel.receiver_id.in_(auth_ids),
                     )
                 )
-                .group_by(literal_column("partner_id"))
+                .group_by(literal_column("partner_id"), literal_column("own_id"))
                 .order_by(sa_func.max(MessageModel.created_at).desc())
                 .limit(limit)
                 .subquery()
@@ -605,6 +621,7 @@ def _get_chats_from_db(
                 session.exec(
                     select(
                         subq.c.partner_id,
+                        subq.c.own_id,
                         subq.c.last_msg_at,
                         subq.c.last_msg_id,
                         subq.c.msg_count,
@@ -615,7 +632,7 @@ def _get_chats_from_db(
             if not rows:
                 return chats
 
-            partner_ids = [partner_id for partner_id, _, _, _ in rows if partner_id]
+            partner_ids = list({partner_id for partner_id, _, _, _, _ in rows if partner_id})
 
             # Batch-load user info
             users_map: dict[int, UserModel] = {}
@@ -663,18 +680,15 @@ def _get_chats_from_db(
                     avatar_map[uid] = avatar_url
 
             # Batch-load last message text
-            last_msg_map: dict[int, MessageModel | None] = {}
-            last_msg_ids = [last_msg_id for _, _, last_msg_id, _ in rows if last_msg_id]
+            id_to_msg: dict[int, MessageModel] = {}
+            last_msg_ids = [last_msg_id for _, _, _, last_msg_id, _ in rows if last_msg_id]
             if last_msg_ids:
                 msg_rows = session.exec(
                     select(MessageModel).where(MessageModel.id.in_(last_msg_ids))
                 ).all()
                 id_to_msg = {m.id: m for m in msg_rows}
-                for partner_id, _, last_msg_id, _ in rows:
-                    if partner_id and last_msg_id and last_msg_id in id_to_msg:
-                        last_msg_map[partner_id] = id_to_msg[last_msg_id]
 
-            for pid, _, _, _ in rows:
+            for pid, own_id, _, last_msg_id, _ in rows:
                 if not pid:
                     continue
                 user = users_map.get(pid)
@@ -683,7 +697,7 @@ def _get_chats_from_db(
                 name = info.name if info else None
                 avatar_url = avatar_map.get(pid)
 
-                last_msg = last_msg_map.get(pid)
+                last_msg = id_to_msg.get(last_msg_id) if last_msg_id else None
                 last_text = (last_msg.text or "")[:100] if last_msg else None
                 last_at = (
                     last_msg.created_at.isoformat()
@@ -702,6 +716,8 @@ def _get_chats_from_db(
                         ),
                         last_message_text=last_text,
                         last_message_at=last_at,
+                        auth_user_id=own_id,
+                        unread_count=_unread_counts.get((site.lower(), own_id, pid), 0),
                     )
                 )
 
@@ -928,6 +944,29 @@ def _get_messages_from_db(
     return messages, has_more, next_offset_id
 
 
+def _unread_totals(site: str, auth_ids: list[int]) -> dict[int, int]:
+    """Sum the cached unread counts per auth user id."""
+    totals = dict.fromkeys(auth_ids, 0)
+    site_key = site.lower()
+    for (count_site, auth_user_id, _), count in _unread_counts.items():
+        if count_site == site_key and auth_user_id in totals:
+            totals[auth_user_id] += count
+    return totals
+
+
+def _remember_unread_counts(site: str, auth_user_id: int, chats: list[Any]) -> None:
+    """Replace one auth's cached unread counts with the page just fetched."""
+    site_key = site.lower()
+    for key in [key for key in _unread_counts if key[0] == site_key and key[1] == auth_user_id]:
+        del _unread_counts[key]
+    for chat in chats:
+        raw = cast(dict[str, Any], getattr(chat, "__raw__", None) or {})
+        count = raw.get("unreadMessagesCount")
+        user_id = getattr(getattr(chat, "user", None), "id", None)
+        if isinstance(count, int) and count > 0 and isinstance(user_id, int):
+            _unread_counts[(site_key, auth_user_id, user_id)] = count
+
+
 def _get_auth_ids_for_site(engine: object, site: str, auth_id: int | None) -> list[int]:
     """Return auth user-IDs from the database for *site*.
 
@@ -1119,6 +1158,9 @@ async def _background_sync_chats(
                     len(chats),
                     getattr(auth, "id", "?"),
                 )
+                auth_user_id = getattr(auth, "id", None)
+                if isinstance(auth_user_id, int):
+                    _remember_unread_counts(site, auth_user_id, chats)
 
                 for chat in chats:
                     user = chat.user  # type: ignore[union-attr]
@@ -1314,7 +1356,7 @@ async def list_chats(
 
         # 1. Return DB data immediately
         chats_list = await asyncio.to_thread(
-            _get_chats_from_db, db_engine, auth_ids, limit=limit
+            _get_chats_from_db, db_engine, auth_ids, limit=limit, site=site
         )
 
         # 2. Schedule background API sync (non-blocking)
@@ -1338,6 +1380,7 @@ async def list_chats(
             total=len(chats_list),
             source="db",
             syncing=already_syncing,
+            unread_by_auth=_unread_totals(site, auth_ids),
         )
 
     except Exception as exc:

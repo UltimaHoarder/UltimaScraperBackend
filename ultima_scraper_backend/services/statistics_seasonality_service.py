@@ -44,6 +44,9 @@ class SeasonalityStatistics:
     calculated_at: str
     exposures: list[float]
     sites: list[SeasonalSite]
+    # "snapshot" when read from a saved chart, with the UTC day it was saved for.
+    source: str = "live"
+    snapshot_date: str | None = None
 
 
 class StatisticsSeasonalityService:

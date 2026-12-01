@@ -175,6 +175,22 @@ class TaskState(str, Enum):
     RECOVERED = "recovered"
 
 
+# A worker holds the task in each of these; job stats count them as inflight.
+INFLIGHT_TASK_STATES = frozenset(
+    {TaskState.CLAIMED.value, TaskState.RUNNING.value, TaskState.SAVING_DB.value}
+)
+
+
+def task_state_filter(state: str | None) -> frozenset[str] | None:
+    """Return the task states a ``state`` filter selects; ``running`` means inflight."""
+    normalized = state.strip().lower() if state else ""
+    if not normalized:
+        return None
+    if normalized == TaskState.RUNNING.value:
+        return INFLIGHT_TASK_STATES
+    return frozenset({normalized})
+
+
 class JobState(str, Enum):
     """Lifecycle states for a job."""
 

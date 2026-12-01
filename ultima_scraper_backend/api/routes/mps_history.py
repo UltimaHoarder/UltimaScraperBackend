@@ -124,6 +124,7 @@ async def task_page(
     error_only: bool = False,
     plan: dict[str, Any] | None = None,
 ) -> Any:
+    from ...job_system.models import task_state_filter
     from .job_schemas import TaskPageResponse
     from .job_views import normalize_task_type_filter
     from .jobs import task_to_detail
@@ -154,6 +155,7 @@ async def task_page(
     definition_count = plan["total"] if manifest_id else plan["total"] - candidate_total
     visible = prefix_visible + definition_count
     normalized_state = state.strip().lower() if state else None
+    states = task_state_filter(state)
     normalized_type = normalize_task_type_filter(task_type)
     if offset >= visible or (
         not definition_id and normalized_type not in (None, "scrape")
@@ -281,7 +283,7 @@ async def task_page(
             and normalize_task_type_filter(detail.task_type) != normalized_type
         ):
             continue
-        if normalized_state and detail.status.lower() != normalized_state:
+        if states and detail.status.lower() not in states:
             continue
         if error_only and not (
             detail.error or detail.status in {"failed", "cancelled"}

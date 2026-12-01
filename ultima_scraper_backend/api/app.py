@@ -96,6 +96,7 @@ from .routes import (
     subscriptions,
     system,
     tasks,
+    tenancy,
     users,
     watch,
     webhooks,
@@ -694,6 +695,7 @@ app.include_router(consolidation.router, prefix="/api/v1")
 app.include_router(media_dedupe.router, prefix="/api/v1")
 app.include_router(webhooks.router, prefix="/api/v1")
 app.include_router(watch.router, prefix="/api/v1")
+app.include_router(tenancy.router, prefix="/api/v1")
 app.include_router(websocket.router)
 
 # Plugin system routes

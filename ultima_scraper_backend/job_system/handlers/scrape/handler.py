@@ -1173,6 +1173,8 @@ async def _run_paid_content_feed(run: _ScrapeRun) -> TaskResult:
             "site": run.site_key,
             "auth_id": auth_id,
         }
+        if getattr(task.payload, "record_media_access", False):
+            media_selection["record_access"] = True
         (
             items_fetched,
             items_scraped,
@@ -2283,6 +2285,9 @@ async def _scrape_listing_content(
     media_selection: dict[str, Any] = {"selection_id": uuid4().hex,
         "job_id": context.job.job_id, "task_id": task.task_id,
         "site": site_key, "auth_id": None if is_guest_auth(run.authed) else run.auth_id}
+    if getattr(task.payload, "record_media_access", False):
+        # A hosted front end's job keeps what the account was shown.
+        media_selection["record_access"] = True
     (
         items_scraped,
         items_saved,

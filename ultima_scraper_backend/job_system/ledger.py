@@ -3216,6 +3216,62 @@ class ExecutionLedger:
             "scanned_count": len(payloads),
         }
 
+    def filtered_task_page(
+        self,
+        run_id: str,
+        matches: Callable[[dict[str, Any]], bool],
+        *,
+        after: str = "",
+        limit: int = 100,
+        offset: int = 0,
+        max_bytes: int | None = None,
+        scan_budget: int = 500,
+    ):
+        """Page the tasks ``matches`` accepts, reading on past pages without a match.
+
+        Filtering a single ``task_page`` returns an empty page whenever the
+        first ``limit`` tasks hold no match, even though later ones do.
+        """
+        limit = max(1, min(limit, 500))
+        budget = min(self.limits.result_bytes, max_bytes or self.limits.result_bytes)
+        kept: list[dict[str, Any]] = []
+        occupied = scanned = 0
+        has_more = True
+        while has_more and len(kept) < limit and scanned < scan_budget:
+            page = self.task_page(
+                run_id,
+                after=after,
+                offset=offset,
+                limit=min(500, scan_budget - scanned),
+                max_bytes=max_bytes,
+            )
+            offset = 0
+            for task in page["tasks"]:
+                scanned += 1
+                if not matches(task):
+                    continue
+                size = len(_dump(task))
+                if len(kept) >= limit or (kept and occupied + size > budget):
+                    # Task ids are ordered, so the next page resumes at this match.
+                    return {
+                        "tasks": kept,
+                        "next_cursor": "ledger:" + kept[-1]["task_id"],
+                        "has_more": True,
+                        "scanned_count": scanned,
+                    }
+                occupied += size
+                kept.append(task)
+            has_more = page["has_more"]
+            if not page["tasks"]:
+                break
+            after = page["tasks"][-1]["task_id"]
+        return {
+            "tasks": kept,
+            "next_cursor": "ledger:" + after if has_more and after else None,
+            "has_more": has_more and bool(after),
+            "scanned_count": scanned,
+        }
+
     def attempts(
         self,
         run_id: str,

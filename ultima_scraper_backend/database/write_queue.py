@@ -121,6 +121,7 @@ class DatabaseWriteOperation(str, Enum):
     UPSERT_SUBSCRIPTIONS = "upsert_subscriptions"
     UPSERT_INVALID_USER = "upsert_invalid_user"
     FINALIZE_DOWNLOAD = "finalize_download"
+    DOWNLOAD_BYTE_BUDGET = "download_byte_budget"
     UPDATE_DRM_STREAMS = "update_drm_streams"
     SYNC_JOB_STATUS = "sync_job_status"
     SYNC_TASK_STATUS = "sync_task_status"

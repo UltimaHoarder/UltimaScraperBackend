@@ -154,6 +154,10 @@ def filters(site: str | None, entity_type: str | None, search: str, advanced: di
                 if options.get("subscribed"):
                     negate = "NOT " if options["subscribed"] == "exclude" else ""
                     tests.append(f"{negate}EXISTS (SELECT 1 FROM {s}.subscriptions sub WHERE sub.user_id={author}.id AND sub.active IS TRUE OFFSET 0)")
+                if options.get("downloaded") == "include":
+                    tests.append(f"({author}.downloaded_at IS NOT NULL OR i.downloaded_at IS NOT NULL)")
+                elif options.get("downloaded") == "exclude":
+                    tests.append(f"({author}.downloaded_at IS NULL AND i.downloaded_at IS NULL)")
                 for name in ("sex", "gender", "profile_type", "sexual_content"):
                     values = options.get(name)
                     if not values: continue
@@ -280,7 +284,7 @@ def resolve_metadata(session: Session, rows: Sequence[Mapping[Any, Any]], *, fav
                   'price',coalesce(i.price,0),'post_count',coalesce(i.post_count,0),'media_count',coalesce(i.media_count,0),
                   'image_count',coalesce(i.image_count,0),'video_count',coalesce(i.video_count,0),
                   'is_active',u.active,'favorite',{favourite_sql},'is_subscribed',false,'is_pending_order',false,
-                  'avatar_url',pm.avatar_url,'header_url',pm.header_url,'downloaded_at',u.downloaded_at,'last_checked_at',u.last_checked_at) AS entity
+                  'avatar_url',pm.avatar_url,'header_url',pm.header_url,'downloaded_at',coalesce(u.downloaded_at,i.downloaded_at),'last_checked_at',u.last_checked_at) AS entity
                 FROM keys k JOIN {site}.users u ON u.id=k.entity_id
                 LEFT JOIN {site}.user_infos i ON i.user_id=u.id
                 LEFT JOIN LATERAL (SELECT avatar_url,header_url FROM {site}.user_profile_media WHERE user_id=u.id ORDER BY created_at DESC,id DESC LIMIT 1) pm ON true

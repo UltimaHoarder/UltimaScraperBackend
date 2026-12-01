@@ -66,6 +66,9 @@ class ActivityStatistics:
     bucket_count: int = 0
     bucket_offset: int = 0
     completed_bucket_count: int = 0
+    # "snapshot" when read from a saved chart, with the UTC day it was saved for.
+    source: str = "live"
+    snapshot_date: str | None = None
 
 
 class StatisticsActivityService:
@@ -153,12 +156,24 @@ class StatisticsActivityService:
         )
 
     @staticmethod
+    def _for_user(statement: Any, user_id: int | None) -> Any:
+        """Limit a post statement to one author; None keeps the whole site."""
+        return (
+            statement
+            if user_id is None
+            else statement.where(PostModel.user_id == user_id)
+        )
+
+    @staticmethod
     def first_timestamp_statement(
-        metric: ActivityMetric, account_date: AccountDateField, cutoff: datetime
+        metric: ActivityMetric,
+        account_date: AccountDateField,
+        cutoff: datetime,
+        user_id: int | None = None,
     ):
         model = UserModel if metric == "accounts" else PostModel
         timestamp = model.join_date if metric == "accounts" else model.created_at
-        return (
+        statement = (
             select(func.min(timestamp))
             .select_from(model)
             .where(
@@ -166,6 +181,7 @@ class StatisticsActivityService:
                 timestamp < cutoff,
             )
         )
+        return StatisticsActivityService._for_user(statement, user_id)
 
     @classmethod
     def _first_timestamp(
@@ -174,6 +190,7 @@ class StatisticsActivityService:
         metric: ActivityMetric,
         account_date: AccountDateField,
         cutoff: datetime,
+        user_id: int | None = None,
     ) -> datetime | None:
         with (
             MultiSiteDatabaseManager()
@@ -203,7 +220,7 @@ class StatisticsActivityService:
                 first = session.execute(fast_stmt).scalar_one_or_none()
             if first is None:
                 first = session.execute(
-                    cls.first_timestamp_statement(metric, account_date, cutoff)
+                    cls.first_timestamp_statement(metric, account_date, cutoff, user_id)
                 ).scalar_one_or_none()
         return first.astimezone(UTC) if first else None
 
@@ -214,6 +231,7 @@ class StatisticsActivityService:
         account_date: AccountDateField,
         start: datetime | None,
         now: datetime,
+        user_id: int | None = None,
     ):
         if metric == "accounts" and account_date != "join_date":
             raise ValueError("Account creation uses join_date.")
@@ -234,6 +252,7 @@ class StatisticsActivityService:
         )
         if start is not None:
             statement = statement.where(timestamp >= start)
+        statement = StatisticsActivityService._for_user(statement, user_id)
         return (
             statement.group_by(bucket)
             .order_by(bucket)
@@ -253,13 +272,14 @@ class StatisticsActivityService:
         coverage_start: datetime | None = None,
         coverage_end: datetime | None = None,
         complete_start: datetime | None = None,
+        user_id: int | None = None,
     ) -> ActivitySiteSeries:
         manager = MultiSiteDatabaseManager().get_or_create_manager(site)
         with manager.get_session() as session:
             session.execute(text("SET TRANSACTION READ ONLY"))
             session.execute(text("SET LOCAL statement_timeout = '60s'"))
             rows = session.execute(
-                cls.count_statement(metric, interval, account_date, start, now)
+                cls.count_statement(metric, interval, account_date, start, now, user_id)
             ).all()
             span = len(rows)
             if start is None and rows:
@@ -280,9 +300,14 @@ class StatisticsActivityService:
             timestamp = model.join_date if metric == "accounts" else model.created_at
             undated = int(
                 session.execute(
-                    select(func.count())
-                    .select_from(model)
-                    .where(or_(timestamp.is_(None), timestamp <= cls.UNDATED_TIMESTAMP))
+                    cls._for_user(
+                        select(func.count())
+                        .select_from(model)
+                        .where(
+                            or_(timestamp.is_(None), timestamp <= cls.UNDATED_TIMESTAMP)
+                        ),
+                        user_id,
+                    )
                 ).scalar_one()
             )
             totals = (None, None, None)
@@ -302,6 +327,7 @@ class StatisticsActivityService:
                 )
                 if coverage_start is not None:
                     statement = statement.where(timestamp >= coverage_start)
+                statement = cls._for_user(statement, user_id)
                 totals = tuple(int(value) for value in session.execute(statement).one())
         return ActivitySiteSeries(
             site=site,
@@ -329,11 +355,14 @@ class StatisticsActivityService:
         start_date: date | None = None,
         end_date: date | None = None,
         bucket_offset: int | None = None,
+        user_id: int | None = None,
     ) -> ActivityStatistics:
         if metric == "accounts" and interval not in ("day", "month", "year"):
             raise ValueError("Accounts support day, month, and year buckets.")
         if metric == "accounts" and account_date != "join_date":
             raise ValueError("Account creation uses join_date.")
+        if user_id is not None and (metric != "posts" or len(sites) != 1):
+            raise ValueError("A user filter needs the posts metric and one site.")
         if bucket_offset is not None and bucket_offset < 0:
             raise ValueError("Bucket offset must be nonnegative.")
         now = datetime.now(UTC)
@@ -366,6 +395,7 @@ class StatisticsActivityService:
             start_date,
             end_date,
             bucket_offset,
+            user_id,
         )
         cached = cls._cache.get(key)
         if not refresh and cached and cached[0] > time.monotonic():
@@ -389,6 +419,7 @@ class StatisticsActivityService:
                                         metric,
                                         account_date,
                                         cutoff,
+                                        user_id,
                                     )
                             except Exception:
                                 logger.exception(
@@ -457,6 +488,7 @@ class StatisticsActivityService:
                                     coverage_start=full_coverage_start,
                                     coverage_end=cutoff,
                                     complete_start=complete_start,
+                                    user_id=user_id,
                                 )
                         except Exception:
                             logger.exception(

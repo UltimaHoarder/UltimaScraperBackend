@@ -33,6 +33,12 @@ from ...services.statistics_service import (
     StatisticsHistoryRange,
     StatisticsService,
 )
+from ...services.statistics_snapshots import (
+    StatisticsMode,
+    StatisticsSnapshots,
+    activity_params,
+    seasonality_params,
+)
 from ..dependencies import get_backend_instance
 
 logger = logging.getLogger(__name__)
@@ -251,59 +257,91 @@ async def get_statistics_history(
 
 @router.get("/activity", response_model=ActivityStatistics)
 async def get_statistics_activity(
-    metric: ActivityMetric = Query("accounts"),
-    interval: ActivityInterval = Query("day"),
-    range_key: ActivityRange = Query("all", alias="range"),
-    account_date: AccountDateField = Query("join_date"),
-    site: str | None = Query(None),
-    refresh: bool = Query(False),
-    start_date: date | None = Query(None),
-    end_date: date | None = Query(None),
+    metric: Annotated[ActivityMetric, Query()] = "accounts",
+    interval: Annotated[ActivityInterval, Query()] = "day",
+    range_key: Annotated[ActivityRange, Query(alias="range")] = "all",
+    account_date: Annotated[AccountDateField, Query()] = "join_date",
+    site: Annotated[str | None, Query()] = None,
+    refresh: Annotated[bool, Query()] = False,
+    start_date: Annotated[date | None, Query()] = None,
+    end_date: Annotated[date | None, Query()] = None,
     bucket_offset: Annotated[int | None, Query(ge=0)] = None,
+    user_id: Annotated[int | None, Query(ge=1)] = None,
+    mode: Annotated[StatisticsMode, Query(description="snapshot reads the saved chart; live recalculates and saves it")] = "snapshot",
 ) -> ActivityStatistics:
-    """Count archived accounts by join_date and posts by publication date."""
+    """Count archived accounts by join_date and posts by publication date.
+
+    ``user_id`` narrows posts to one author and requires ``site``.
+    ``refresh`` is the older name for ``mode=live``.
+    """
     supported_sites = _supported_sites()
     selected_site = site.strip().lower() if site else None
     if selected_site is not None and selected_site not in supported_sites:
         raise HTTPException(status_code=404, detail=f"Unsupported site '{site}'")
+    sites = [selected_site] if selected_site else supported_sites
+    effective_mode: StatisticsMode = (
+        "live" if refresh is True or mode == "live" else "snapshot"
+    )
+    params = activity_params(
+        sites, metric, interval, range_key, account_date,
+        start_date, end_date, bucket_offset, user_id,
+    )
     try:
-        return await StatisticsActivityService.get_activity(
-            [selected_site] if selected_site else supported_sites,
-            metric,
-            interval,
-            range_key,
-            account_date,
-            refresh,
-            start_date,
-            end_date,
-            bucket_offset,
+        result = await StatisticsSnapshots.serve(
+            "activity",
+            params,
+            effective_mode,
+            lambda: StatisticsActivityService.get_activity(
+                sites,
+                metric,
+                interval,
+                range_key,
+                account_date,
+                effective_mode == "live",
+                start_date,
+                end_date,
+                bucket_offset,
+                user_id,
+            ),
         )
+        assert isinstance(result, ActivityStatistics)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/seasonality", response_model=SeasonalityStatistics)
 async def get_statistics_seasonality(
-    metric: ActivityMetric = Query("posts"),
-    cycle: SeasonalityCycle = Query("weekday"),
-    account_date: AccountDateField = Query("join_date"),
-    site: str | None = Query(None),
-    start_date: date | None = Query(None),
-    end_date: date | None = Query(None),
+    metric: Annotated[ActivityMetric, Query()] = "posts",
+    cycle: Annotated[SeasonalityCycle, Query()] = "weekday",
+    account_date: Annotated[AccountDateField, Query()] = "join_date",
+    site: Annotated[str | None, Query()] = None,
+    start_date: Annotated[date | None, Query()] = None,
+    end_date: Annotated[date | None, Query()] = None,
+    mode: Annotated[StatisticsMode, Query(description="snapshot reads the saved chart; live recalculates and saves it")] = "snapshot",
 ) -> SeasonalityStatistics:
     selected = site.strip().lower() if site else None
     supported = _supported_sites()
     if selected is not None and selected not in supported:
         raise HTTPException(status_code=404, detail=f"Unsupported site '{site}'")
+    sites = [selected] if selected else supported
+    params = seasonality_params(sites, metric, cycle, account_date, start_date, end_date)
     try:
-        return await StatisticsSeasonalityService.get_seasonality(
-            [selected] if selected else supported,
-            metric,
-            cycle,
-            account_date,
-            start_date,
-            end_date,
+        result = await StatisticsSnapshots.serve(
+            "seasonality",
+            params,
+            "live" if mode == "live" else "snapshot",
+            lambda: StatisticsSeasonalityService.get_seasonality(
+                sites,
+                metric,
+                cycle,
+                account_date,
+                start_date,
+                end_date,
+            ),
         )
+        assert isinstance(result, SeasonalityStatistics)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

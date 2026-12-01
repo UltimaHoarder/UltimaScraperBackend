@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel
@@ -17,6 +17,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import select
 from sqlmodel.sql.expression import Select as SQLModelSelect
 from ultima_scraper_db_archive import (
+    HistoUserInfoModel,
     SubscriptionModel,
     UserAuthModel,
     UserInfoModel,
@@ -28,6 +29,7 @@ from ...database.factory import MultiSiteDatabaseManager
 from ...services import favourites_service
 from ...services.profile_refresh import queue_cached_profile_refresh
 from ...sites import ENABLED_SITE_KEYS
+from .users import extract_description_terms
 
 if TYPE_CHECKING:
     from ...database.base_manager import BaseDatabaseManager
@@ -139,25 +141,26 @@ async def get_subscription_sites() -> list[str]:
 @router.get("/", response_model=SubscriptionListResponse)
 def list_subscriptions(
     background_tasks: BackgroundTasks,
-    site: str | None = Query(None, description="Filter by site"),
-    search: str | None = Query(
-        None, description="Search by identifier (username or user ID) or name"
-    ),
-    active_only: bool = Query(False, description="Only show active subscriptions"),
-    auth_id: int | None = Query(None, description="Filter by auth ID"),
-    sex: list[int] | None = Query(
-        None,
-        description="Filter by sex (repeatable): 0=female, 1=male, 2=other",
-    ),
-    order_by: str = Query(
-        "id",
-        description="Order by field: id, created_at, username, expires_at, price, post_count",
-    ),
-    order_dir: str = Query("desc", description="Order direction: asc or desc"),
-    limit: int = Query(100, ge=1, le=500, description="Max results to return"),
-    offset: int = Query(0, ge=0, description="Offset for pagination"),
+    site: Annotated[str | None, Query(description="Filter by site")] = None,
+    search: Annotated[str | None, Query(description="Search by identifier (username or user ID) or name")] = None,
+    search_description: Annotated[str | None, Query(description="Search the bio, current or past; every word or quoted phrase must match")] = None,
+    active_only: Annotated[bool, Query(description="Only show active subscriptions")] = False,
+    active: Annotated[Literal["include", "exclude", "none"] | None, Query(description="include: active only; exclude: expired or inactive only; none: both. "
+            "Unset keeps the unexpired-only list, narrowed by active_only.")] = None,
+    downloaded: Annotated[Literal["include", "exclude", "none"] | None, Query(description="include: downloaded only; exclude: not downloaded only; none: both.")] = None,
+    auth_id: Annotated[int | None, Query(description="Filter by auth ID")] = None,
+    sex: Annotated[list[int] | None, Query(description="Filter by sex (repeatable): 0=female, 1=male, 2=other")] = None,
+    order_by: Annotated[str, Query(description="Order by field: id, created_at, username, expires_at, price, post_count")] = "id",
+    order_dir: Annotated[str, Query(description="Order direction: asc or desc")] = "desc",
+    limit: Annotated[int, Query(ge=1, le=500, description="Max results to return")] = 100,
+    offset: Annotated[int, Query(ge=0, description="Offset for pagination")] = 0,
 ) -> SubscriptionListResponse:
     """List all subscriptions/performers across sites."""
+    # Direct calls leave the FastAPI Query default in place.
+    active_filter = active if active in ("include", "exclude", "none") else None
+    downloaded_filter = (
+        downloaded if downloaded in ("include", "exclude", "none") else None
+    )
     try:
         if sex is not None:
             invalid_sex = [v for v in sex if v not in (0, 1, 2)]
@@ -176,6 +179,12 @@ def list_subscriptions(
         trimmed_search = search.strip() if search else ""
         search_pattern = f"%{trimmed_search}%" if trimmed_search else None
         search_id = int(trimmed_search) if trimmed_search.isdigit() else None
+        # Direct calls leave the FastAPI Query default in place.
+        description_terms = (
+            extract_description_terms(search_description)
+            if isinstance(search_description, str)
+            else []
+        )
 
         def _apply_order(
             stmt: SQLModelSelect[Any], query_source: Subquery
@@ -207,6 +216,23 @@ def list_subscriptions(
                 continue
 
             with site_db.get_session() as session:
+                now_naive = _utc_now().replace(tzinfo=None)
+                unexpired = SubscriptionModel.expires_at.is_(None) | (
+                    SubscriptionModel.expires_at > now_naive
+                )
+                # Matches SubscriptionInfo.is_active, so the row a user is shown
+                # with is the one the active filter judged.
+                current_rank = case(
+                    (
+                        and_(
+                            SubscriptionModel.active.is_(True),
+                            UserAuthModel.active.is_(True),
+                            unexpired,
+                        ),
+                        1,
+                    ),
+                    else_=0,
+                )
                 active_rank = case((SubscriptionModel.active.is_(True), 1), else_=0)
                 no_expiry_rank = case(
                     (SubscriptionModel.expires_at.is_(None), 1), else_=0
@@ -239,10 +265,12 @@ def list_subscriptions(
                         SubscriptionModel.active.label("subscription_active"),
                         SubscriptionModel.expires_at.label("expires_at"),
                         UserAuthModel.active.label("auth_active"),
+                        current_rank.label("is_current"),
                         func.row_number()
                         .over(
                             partition_by=UserModel.id,
                             order_by=(
+                                current_rank.desc(),
                                 active_rank.desc(),
                                 no_expiry_rank.desc(),
                                 SubscriptionModel.expires_at.desc().nullslast(),
@@ -269,17 +297,32 @@ def list_subscriptions(
                         conditions.append(UserModel.id == search_id)
                     query = query.where(or_(*conditions))
 
-                now_naive = _utc_now().replace(tzinfo=None)
-                query = query.where(
-                    (SubscriptionModel.expires_at.is_(None))
-                    | (SubscriptionModel.expires_at > now_naive)
-                )
-
-                if active_only:
-                    query = query.where(
-                        SubscriptionModel.active.is_(True),
-                        UserAuthModel.active.is_(True),
+                if description_terms:
+                    # Same match as the users page: the current bio or any earlier one.
+                    current_matches = select(UserInfoModel.user_id).where(
+                        UserInfoModel.description.isnot(None),
+                        UserInfoModel.description != "",
+                        *[UserInfoModel.description.ilike(f"%{term}%") for term in description_terms],
                     )
+                    historical_matches = select(HistoUserInfoModel.user_id).where(
+                        HistoUserInfoModel.description.isnot(None),
+                        HistoUserInfoModel.description != "",
+                        *[
+                            HistoUserInfoModel.description.ilike(f"%{term}%")
+                            for term in description_terms
+                        ],
+                    )
+                    query = query.where(
+                        UserModel.id.in_(current_matches.union_all(historical_matches))
+                    )
+
+                if active_filter is None:
+                    query = query.where(unexpired)
+                    if active_only:
+                        query = query.where(
+                            SubscriptionModel.active.is_(True),
+                            UserAuthModel.active.is_(True),
+                        )
 
                 if auth_id is not None:
                     query = query.where(UserAuthModel.id == auth_id)
@@ -290,12 +333,29 @@ def list_subscriptions(
                             UserInfoModel.partner_sex.in_(sex),
                         )
                     )
+                if downloaded_filter == "include":
+                    query = query.where(
+                        or_(
+                            UserModel.downloaded_at.is_not(None),
+                            UserInfoModel.downloaded_at.is_not(None),
+                        )
+                    )
+                elif downloaded_filter == "exclude":
+                    query = query.where(
+                        and_(
+                            UserModel.downloaded_at.is_(None),
+                            UserInfoModel.downloaded_at.is_(None),
+                        )
+                    )
 
                 ranked_query = query.subquery()
+                deduped_filter = [ranked_query.c.subscription_rank == 1]
+                if active_filter == "include":
+                    deduped_filter.append(ranked_query.c.is_current == 1)
+                elif active_filter == "exclude":
+                    deduped_filter.append(ranked_query.c.is_current == 0)
                 deduped_query = (
-                    sa_select(ranked_query)
-                    .where(ranked_query.c.subscription_rank == 1)
-                    .subquery()
+                    sa_select(ranked_query).where(*deduped_filter).subquery()
                 )
 
                 site_total = int(

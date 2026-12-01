@@ -19,11 +19,11 @@ import logging
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from sqlmodel import select
 from ultima_scraper_api.apis.onlyfans.classes.auth_model import OnlyFansAuthModel
@@ -47,7 +47,7 @@ from ....offload.client import OffloadError
 from ...download_manager import (
     DownloadItem,
     DownloadManager,
-    _build_temp_merge_path,
+    build_temp_merge_path,
     file_has_content,
 )
 from ...metadata_models import ContentMetadata
@@ -59,6 +59,7 @@ from ...models import (
 )
 from ...payloads import DownloadTaskPayload
 from ..scrape.events import publish_hook_event
+from .link_refresh import refresh_links, refreshable
 from .planner import plan_downloads
 from .results import resolve_content_id, use_kept_copies
 from .types import MediaEntry
@@ -68,10 +69,17 @@ from .utils import (
     utcnow,
 )
 
+if TYPE_CHECKING:
+    from ultima_scraper_backend.config import UltimaScraperCollectionConfig
+
+    from ...drive_selection import UserDirectorySelection
+
 __all__ = ["download_task_handler"]
 
 logger = logging.getLogger(__name__)
-_CREATE_DOWNLOAD_PROGRESS_EVENT = importlib.import_module("ultima_scraper_api.job_events").create_download_progress_event
+_CREATE_DOWNLOAD_PROGRESS_EVENT = importlib.import_module(
+    "ultima_scraper_api.job_events"
+).create_download_progress_event
 DRMProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 
@@ -97,13 +105,17 @@ def db_user_alias_usernames(db_user: Any) -> list[str]:
     different drive.
     """
 
-    aliases = getattr(db_user, "aliases", None) or []
+    aliases: list[Any] = getattr(db_user, "aliases", None) or []
     names: list[str] = []
     for alias in aliases:
         alias_username = getattr(alias, "username", None)
         if alias_username:
             names.append(str(alias_username))
     return names
+
+
+def _empty_str_list() -> list[str]:
+    return []
 
 
 @dataclass
@@ -113,13 +125,13 @@ class DatabaseBackedUser:
     id: int
     authed: Any
     site_name: str
-    _usernames: list[str] = field(default_factory=list)
+    _usernames: list[str] = field(default_factory=_empty_str_list)
 
     @property
     def username(self) -> str | None:
         return self._usernames[0] if self._usernames else None
 
-    def add_aliases(self, aliases: list[str | None]) -> None:
+    def add_aliases(self, aliases: Sequence[str | None]) -> None:
         for alias in aliases:
             cleaned = str(alias or "").strip()
             if cleaned and cleaned not in self._usernames:
@@ -296,9 +308,16 @@ async def download_task_handler(
         )
 
     db_username = getattr(db_user, "username", None)
-    user.add_aliases(
-        [db_username, task.user_username, *db_user_alias_usernames(db_user)]
-    )
+    aliases: list[str] = [
+        alias
+        for alias in (
+            str(db_username) if db_username is not None else None,
+            task.user_username,
+            *db_user_alias_usernames(db_user),
+        )
+        if alias
+    ]
+    user.add_aliases(aliases)
 
     # Determine content type - Highlights are stored as Stories
     content_type_value = _content_type_name(content_type)
@@ -338,32 +357,32 @@ async def download_task_handler(
     )
 
 
-async def _download_content_batch(
+async def download_content_batch(
     *,
-    task,
-    context,
-    user,
-    db_user,
-    authed,
-    config,
-    content_metadatas,
-    content_type,
-    destination_selection,
-    download_manager,
-    aggregate,
-    evidence_spec,
-    remote_store=None,
-    proxy_url=None,
-):
+    task: Task,
+    context: TaskRunContext,
+    user: Any,
+    db_user: Any,
+    authed: Any,
+    config: UltimaScraperCollectionConfig,
+    content_metadatas: list[ContentMetadata],
+    content_type: str,
+    destination_selection: UserDirectorySelection,
+    download_manager: DownloadManager,
+    aggregate: dict[str, Any],
+    evidence_spec: dict[str, Any] | None,
+    remote_store: Any = None,
+    proxy_url: str | None = None,
+) -> TaskResult:
     """Process one bounded metadata batch using the existing file/DRM pipeline.
 
     With ``remote_store``, files are built under its local mirror and handed to
     the backend that keeps them once each is finished.
     """
     user_id, site_name = int(user.id), task.site_name
-    written = []
+    written: list[dict[str, Any]] = []
     bytes_written = 0
-    dependent_media_entries = []  # The SQL reader already applied task-scoped signatures.
+    dependent_media_entries: list[MediaEntry] = []  # The SQL reader already applied task-scoped signatures.
     selected_drive_root = destination_selection.root
     base_destination = (
         selected_drive_root
@@ -385,6 +404,12 @@ async def _download_content_batch(
         download_setup=config.settings.download_setup,
         shared_copies=shared_copies if isinstance(shared_copies, SharedMediaCopies) else None,
     )
+
+    # Expired links get fresh ones from the account, rather than being skipped.
+    expired = [item for item in plan.expired_items if refreshable(item)]
+    if expired:
+        await refresh_links(authed, performer_id=user_id, content_type=content_type, items=expired)
+        plan.replan(expired)
 
     download_items = plan.items
     construction_failures = plan.construction_failures
@@ -579,7 +604,7 @@ async def _download_content_batch(
                 publish_event(event),
                 "download task_progress event",
             )
-        except Exception as progress_err:
+        except Exception as progress_err:  # noqa: BLE001
             logger.debug(f"Failed to publish DRM task progress: {progress_err}")
 
     await persist_download_task_progress(
@@ -646,7 +671,7 @@ async def _download_content_batch(
                 speed_bps=speed_bps,
                 avg_speed_bps=avg_speed_bps,
             )
-        except Exception as progress_err:
+        except Exception as progress_err:  # noqa: BLE001
             logger.debug(f"Failed to process download progress: {progress_err}")
 
     download_manager.on_progress.append(emit_progress)
@@ -736,6 +761,21 @@ async def _download_content_batch(
         remote_store=remote_store,
     )
 
+    # Links the CDN refused (expired meanwhile, or signed for another IP) get one
+    # more try with fresh links from the account.
+    refused = [item for item in valid_items if item.http_status in (401, 403) and refreshable(item)]
+    if refused and await refresh_links(authed, performer_id=user_id, content_type=content_type, items=refused):
+        retry = [item for item in refused if item.http_status is None]
+        for item in retry:
+            item.failure_message = None
+        logger.info(f"Retrying {len(retry)} refused files with fresh links")
+        await _run_download_pipeline(
+            download_manager,
+            retry,
+            on_drm_progress=emit_drm_progress,
+            remote_store=remote_store,
+        )
+
     # Clean up progress callbacks
     download_manager.on_progress.clear()
     download_manager.on_status.clear()
@@ -747,7 +787,7 @@ async def _download_content_batch(
 
     download_results = list(skipped_items)
 
-    async def finalize_item(item):
+    async def finalize_item(item: DownloadItem) -> DownloadResultItem:
         if item.offloaded_path is not None:
             # Decrypted and kept by the owner: nothing of it is here to check.
             written.append({"path": item.offloaded_path, "bytes": item.size or 0, "skipped": False})
@@ -817,13 +857,30 @@ async def _download_content_batch(
         if item.media_id and item.size and item.size > 0:
             media_sizes[item.media_id] = item.size
     if successful_media_ids or filepath_rows or media_sizes or newly_downloaded > 0:
-        finalize_payload = {
+        finalize_payload: dict[str, Any] = {
             "user_id": user_id,
             "media_ids": successful_media_ids,
             "downloaded_at": utcnow().isoformat() if newly_downloaded > 0 else None,
             "filepaths": filepath_rows,
             "media_sizes": media_sizes,
         }
+        access_auth_id = (evidence_spec or {}).get("auth_id")
+        if getattr(getattr(task, "payload", None), "download_byte_budget", None) is not None:
+            # A hosted front end's job: media it first puts on disk count
+            # against it, by the bytes written (media.size is 0 for DRM until
+            # downloaded). See database/job_media_access.py.
+            finalize_payload["attribution"] = {
+                "auth_user_id": None if access_auth_id is None else int(access_auth_id),
+                "job_id": context.job.job_id,
+                "media_bytes": {
+                    str(result.media_id): int(result.bytes_written)
+                    for result in download_results
+                    if result.status == "downloaded"
+                    and result.media_id > 0
+                    and result.bytes_written > 0
+                },
+            }
+        assert context.database_writes is not None
         write_result = await context.database_writes.submit(
             DatabaseWriteOperation.FINALIZE_DOWNLOAD,
             finalize_payload,
@@ -945,7 +1002,7 @@ def _resolve_auth(task: Task, site_api: Any, db_manager: Any) -> tuple[Any, int 
                     )
                 resolved_auth_id = normalized_auth_id
                 task.auth_id = normalized_auth_id
-        except Exception as auth_resolve_exc:
+        except Exception as auth_resolve_exc:  # noqa: BLE001
             logger.warning(
                 "[download_handler] Failed auth_id normalization for %s: %s",
                 resolved_auth_id,
@@ -997,7 +1054,7 @@ def _resolve_auth(task: Task, site_api: Any, db_manager: Any) -> tuple[Any, int 
                 auth_record = db_manager.get_user_auth(fallback_auth_id)
                 if auth_record is not None and getattr(auth_record, "user_id", None):
                     normalized_fallback_auth_id = int(auth_record.user_id)
-            except Exception as fallback_normalize_exc:
+            except Exception as fallback_normalize_exc:  # noqa: BLE001
                 logger.warning(
                     "[download_handler] Failed fallback auth normalization for %s: %s",
                     fallback_auth_id,
@@ -1015,7 +1072,7 @@ def _resolve_auth(task: Task, site_api: Any, db_manager: Any) -> tuple[Any, int 
     return authed, resolved_auth_id
 
 
-def _build_download_items(
+def build_download_items(
     content_metadatas: list[ContentMetadata],
     user: Any,
     base_destination: Path,
@@ -1172,11 +1229,8 @@ def resolve_proxy_url(authed: Any, db_manager: Any) -> str | None:
                     )
         except TaskExecutionError:
             raise
-        except Exception as exc:
-            logger.error(
-                f"[download_handler] Error querying database for proxy: {exc}",
-                exc_info=True,
-            )
+        except Exception:
+            logger.exception("[download_handler] Error querying database for proxy")
     else:
         logger.info(f"[download_handler] Got proxy from auth_details: {proxy_url}")
 
@@ -1537,7 +1591,7 @@ def _merge_target(dest_path: Path) -> Path:
     whenever staging and the library are on different filesystems.
     """
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    return _build_temp_merge_path(dest_path)
+    return build_temp_merge_path(dest_path)
 
 
 _CONTENT_KEY = re.compile(r"[0-9a-fA-F]{32}")
@@ -1588,25 +1642,6 @@ async def _decrypt_and_merge(
 
 def _count_drm_items(items: list[DownloadItem]) -> int:
     return sum(1 for item in items if item.media_metadata and item.media_metadata.drm)
-
-
-async def _process_drm_items(
-    valid_items: list[DownloadItem],
-    on_progress: DRMProgressCallback | None = None,
-) -> None:
-    """Process already-downloaded DRM items concurrently.
-
-    Decrypts and merges DRM-protected video/audio streams.
-    Updates item.size and the database with the real final file size
-    (which differs from the encrypted stream sizes).
-
-    Args:
-        valid_items: List of downloaded items to check for DRM
-    """
-    pipeline = _DRMPipeline(_count_drm_items(valid_items), on_progress)
-    for item in valid_items:
-        pipeline.submit(item)
-    await pipeline.finish()
 
 
 async def _run_download_pipeline(
@@ -1881,10 +1916,10 @@ async def _handle_profile_download(
     # Resolve proxy URL
     proxy_url = resolve_proxy_url(authed, db_manager)
 
-    from .streaming import _destination
+    from .streaming import destination
 
     # Select destination directory: this backend's drive, or the owner's mirror here
-    destination_selection, remote = await _destination(
+    destination_selection, remote = await destination(
         offload,
         user_id=user_id,
         usernames=user.get_usernames(),

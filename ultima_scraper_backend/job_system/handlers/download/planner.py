@@ -23,6 +23,22 @@ from .results import categorize_media_items, use_kept_copies
 from .types import MediaEntry
 
 
+def _empty_result_list() -> list[DownloadResultItem]:
+    return []
+
+
+def _empty_item_list() -> list[DownloadItem]:
+    return []
+
+
+def _empty_reused_copies() -> dict[str, int]:
+    return {}
+
+
+def _empty_expired_results() -> dict[int, list[DownloadResultItem]]:
+    return {}
+
+
 @dataclass
 class DownloadPlan:
     """What a batch downloads, what it skips and why, decided offline."""
@@ -31,19 +47,22 @@ class DownloadPlan:
     valid_items: list[DownloadItem]
     skipped_items: list[DownloadResultItem]
     # Built from the metadata but not downloadable; also in skipped_items.
-    construction_failures: list[DownloadResultItem] = field(default_factory=list)
+    construction_failures: list[DownloadResultItem] = field(
+        default_factory=_empty_result_list
+    )
     # Skipped only because their signed link expired: a fresh link saves them.
-    expired_items: list[DownloadItem] = field(default_factory=list)
-    reused_copies: dict[str, int] = field(default_factory=dict)
+    expired_items: list[DownloadItem] = field(default_factory=_empty_item_list)
+    reused_copies: dict[str, int] = field(default_factory=_empty_reused_copies)
     _expired_results: dict[int, list[DownloadResultItem]] = field(
-        default_factory=dict, repr=False
+        default_factory=_empty_expired_results,
+        repr=False,
     )
 
     @property
     def total_items(self) -> int:
         return len(self.items) + len(self.construction_failures)
 
-    def _settle(self, item: DownloadItem) -> None:
+    def settle(self, item: DownloadItem) -> None:
         valid, skipped = categorize_media_items([item])
         self.valid_items.extend(valid)
         self.skipped_items.extend(skipped)
@@ -65,7 +84,7 @@ class DownloadPlan:
         retried = {id(item) for item in again}
         self.expired_items = [i for i in self.expired_items if id(i) not in retried]
         for item in again:
-            self._settle(item)
+            self.settle(item)
 
 
 def plan_downloads(
@@ -82,10 +101,10 @@ def plan_downloads(
 
     Reads the archive and the filesystem only; run it in a thread.
     """
-    from .handler import _build_download_items
+    from .handler import build_download_items
 
     construction_failures: list[DownloadResultItem] = []
-    items = _build_download_items(
+    items = build_download_items(
         content_metadatas,
         user,
         base_destination,
@@ -107,6 +126,6 @@ def plan_downloads(
         reused_copies=reused,
     )
     for item in items:
-        plan._settle(item)
+        plan.settle(item)
     plan.skipped_items.extend(construction_failures)
     return plan

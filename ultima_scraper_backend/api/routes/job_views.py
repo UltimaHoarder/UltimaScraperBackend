@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from ...config import UltimaScraperCollectionConfig
 from ...helpers.json_values import is_dict, is_json_array, is_mapping
 from ...job_system import Job, JobStatus, Task, TaskState
+from ...job_system.models import task_state_filter
 from .job_schemas import (
     JobErrorStats,
     JobResponse,
@@ -543,10 +544,10 @@ def task_detail_matches_filters(
     task_type: str | None,
     error_only: bool,
 ) -> bool:
-    normalized_state = state.strip().lower() if state else None
+    states = task_state_filter(state)
     normalized_task_type = normalize_task_type_filter(task_type)
 
-    if normalized_state and task.status.strip().lower() != normalized_state:
+    if states and task.status.strip().lower() not in states:
         return False
     if (
         normalized_task_type

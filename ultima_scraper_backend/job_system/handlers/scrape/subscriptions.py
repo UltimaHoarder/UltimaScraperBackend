@@ -24,6 +24,7 @@ from ....database.write_queue import (
 )
 from ....helpers.json_values import is_dict, is_json_array
 from ...models import Task, TaskExecutionError, TaskResult, TaskRunContext
+from ...paid_subscription_messages import PaidSubscriptionCollector
 from .events import publish_subscription_progress
 
 logger = logging.getLogger(__name__)
@@ -153,6 +154,11 @@ async def handle_get_subscriptions(task: Task, context: TaskRunContext) -> TaskR
     auth_account_id = int(task.user_id)  # The authenticated account owner
     save_to_db = task.payload.save_to_db if task.payload else True
     reload_workers = task.payload.reload_workers if task.payload else False
+    paid_messages = (
+        PaidSubscriptionCollector()
+        if getattr(task.payload, "paid_subscription_messages", False)
+        else None
+    )
 
     worker_id = context.worker_id or "unknown"
 
@@ -202,6 +208,8 @@ async def handle_get_subscriptions(task: Task, context: TaskRunContext) -> TaskR
         else:
             subscriptions = await authed.get_subscriptions()
             count = len(subscriptions)
+        if paid_messages is not None:
+            subscriptions = paid_messages.watch(subscriptions)
         logger.info(
             f"[{worker_id}] [scrape_handler:subscriptions] Subscription retrieval started"
         )
@@ -344,17 +352,32 @@ async def handle_get_subscriptions(task: Task, context: TaskRunContext) -> TaskR
         storage=context.storage,
     )
 
+    output: dict[str, Any] = {
+        "account_id": auth_account_id,
+        "subscriptions_count": count,
+        "saved_count": saved_count,
+        "updated_count": updated_count,
+        "saved_to_db": save_to_db,
+    }
+    new_tasks: list[Task] = []
+    if paid_messages is not None:
+        new_tasks = paid_messages.message_tasks(task)
+        paid_count = len(paid_messages.performers)
+        output.update(
+            paid_subscriptions_count=paid_count,
+            free_subscriptions_count=paid_messages.free,
+            unidentified_subscriptions_count=paid_messages.unidentified,
+        )
+        message += f"; queued messages for {paid_count} paid subscriptions"
+        if paid_messages.free:
+            message += f" (skipped {paid_messages.free} free)"
+
     return TaskResult(
         success=True,
         message=message,
-        output={
-            "account_id": auth_account_id,
-            "subscriptions_count": count,
-            "saved_count": saved_count,
-            "updated_count": updated_count,
-            "saved_to_db": save_to_db,
-        },
+        output=output,
         metrics=final_metrics,
+        new_tasks=new_tasks,
     )
 
 

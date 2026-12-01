@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from ... import peer_tokens
 from ...config import UltimaScraperCollectionConfig
+from ...job_system import drive_reservations
 from ...job_system.drive_selection import DriveSelectionError, select_user_destination
 from ...offload import media, placement, store
 
@@ -57,6 +58,18 @@ class DestinationRequest(BaseModel):
     usernames: list[str] = Field(default_factory=list[str])
     required_space: int = 0
     ignore_space_requirements: bool = False
+    # The caller's task: required_space is reserved on the chosen drive for it.
+    reservation_key: str | None = None
+
+
+class ReservationUpdate(BaseModel):
+    key: str
+    written: int = 0
+    release: bool = False
+
+
+def _reservation_key(caller: str, key: str) -> str:
+    return f"{caller}:{key}"
 
 
 class DestinationResponse(BaseModel):
@@ -68,6 +81,8 @@ class DestinationResponse(BaseModel):
     site_name: str
     kept_root: str | None = None
     kept_relative_path: str | None = None
+    # Every other folder of the performer's (kept_* is the first), each {root, relative_path}.
+    kept_folders: list[dict[str, str]] = Field(default_factory=list)
 
 
 @router.post("/destination", response_model=DestinationResponse)
@@ -84,6 +99,9 @@ async def destination(request: DestinationRequest, caller: str = Depends(require
             config=config,
             required_space=request.required_space,
             ignore_space_requirements=request.ignore_space_requirements,
+            reservation_key=(
+                None if request.reservation_key is None else _reservation_key(caller, request.reservation_key)
+            ),
         )
     except DriveSelectionError as exc:
         raise HTTPException(status_code=507, detail=str(exc)) from exc
@@ -99,7 +117,22 @@ async def destination(request: DestinationRequest, caller: str = Depends(require
         kept_relative_path=(
             selection.kept_relative_path.as_posix() if selection.kept_relative_path else None
         ),
+        kept_folders=[
+            {"root": str(folder.root), "relative_path": folder.relative_path.as_posix()}
+            for folder in selection.kept_folders
+        ],
     )
+
+
+@router.post("/reservation")
+async def update_reservation(update: ReservationUpdate, caller: str = Depends(require_peer)) -> dict[str, Any]:
+    """A caller's task wrote ``written`` more bytes here, or finished (``release``)."""
+    key = _reservation_key(caller, update.key)
+    if update.release:
+        await asyncio.to_thread(drive_reservations.release, key)
+    else:
+        await asyncio.to_thread(drive_reservations.consume, key, update.written)
+    return {"ok": True}
 
 
 @router.get("/files")

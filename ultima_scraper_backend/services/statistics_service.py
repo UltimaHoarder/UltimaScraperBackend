@@ -1102,6 +1102,15 @@ class StatisticsService:
                 )
             else:
                 cls._set_local_build_status(site_key, bucket_date, None)
+                # Saved charts are rebuilt with the totals, once a day.
+                from .statistics_snapshots import StatisticsSnapshots
+
+                try:
+                    await StatisticsSnapshots.rebuild_stale(site_key)
+                except Exception:
+                    logger.warning(
+                        "Rebuilding saved charts for %s failed", site_key, exc_info=True
+                    )
             finally:
                 await cls._release_build_lock(site_key, bucket_date, redis_manager)
                 with cls._build_registry_lock:

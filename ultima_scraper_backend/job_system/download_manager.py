@@ -24,7 +24,7 @@ from collections.abc import AsyncIterable, Awaitable, Callable, Collection, Iter
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
 from urllib.parse import urlparse
 
 import aiohttp
@@ -37,6 +37,10 @@ from ultima_scraper_backend.config import (
     StagingPolicy,
     StagingUsage,
     UltimaScraperCollectionConfig,
+)
+from ultima_scraper_backend.job_system.tunnel_permits import (
+    DEFAULT_TUNNEL_CONNECTIONS,
+    tunnel_permit,
 )
 
 from ..helpers.json_values import is_dict
@@ -60,6 +64,26 @@ CompleteCallback = Callable[[Path], None]  # (filepath)
 ErrorCallback = Callable[[Exception, str], None]  # (error, url)
 StatusCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
 DownloadedCallback = Callable[["DownloadItem"], None]
+
+
+def _empty_str_dict() -> dict[str, str]:
+    return {}
+
+
+def _empty_path_list() -> list[Path]:
+    return []
+
+
+@runtime_checkable
+class _SiteStreamAuth(Protocol):
+    def stream_downloader(
+        self, url: str
+    ) -> Callable[[Path], Awaitable[Path]] | None: ...
+
+
+@runtime_checkable
+class _SiteHeaderAuth(Protocol):
+    def media_request_headers(self, url: str) -> dict[str, str] | None: ...
 
 
 @dataclass
@@ -115,7 +139,7 @@ class DownloadItem:
     media_id: int | None = None
     content_id: int | None = None
     size: int | None = None
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=_empty_str_dict)
     user: user_types | None = None
     media_metadata: MediaMetadata | None = None
     drm_media_settings: DownloadWorkspace = field(default_factory=DownloadWorkspace)
@@ -125,8 +149,10 @@ class DownloadItem:
     failure_message: str | None = None
     # Where the backend that keeps this file put it, when that is not here.
     offloaded_path: str | None = None
-    # This file's folder under a find-only alias, read for a finished copy only.
-    kept_directory: Path | None = None
+    # This file's folder in the performer's other folders, read for a finished copy only.
+    kept_directories: list[Path] = field(default_factory=_empty_path_list)
+    # The CDN's answer when it refused the link (401/403: expired or for another IP).
+    http_status: int | None = None
 
     def get_filepath(self) -> Path:
         """Get the full target filepath."""
@@ -167,10 +193,11 @@ class DownloadItem:
                     if current_filepath_exists:
                         filepath_size = filepath.stat().st_size
                         legacy_filepath_size = legacy_filepath.stat().st_size
-                        if filepath_size == legacy_filepath_size or filepath_size - 1 == legacy_filepath_size:
+                        if (
+                            filepath_size == legacy_filepath_size
+                            or filepath_size - 1 == legacy_filepath_size
+                        ):
                             legacy_filepath.unlink()
-                        else:
-                            pass
                     else:
                         pass
                 else:
@@ -195,6 +222,7 @@ class ResourceManager:
         per_domain_concurrency: int = 8,
         head_concurrency: int = 64,
         max_file_concurrency: int | None = None,
+        tunnel_connections: int | None = None,
     ):
         self.max_concurrency = _positive_int(max_concurrency)
         self.buffer_size = _positive_int(buffer_size)
@@ -204,6 +232,9 @@ class ResourceManager:
             self.max_concurrency
             if max_file_concurrency is None
             else _positive_int(max_file_concurrency)
+        )
+        self.tunnel_connections = (
+            DEFAULT_TUNNEL_CONNECTIONS if tunnel_connections is None else _positive_int(tunnel_connections)
         )
 
     @classmethod
@@ -231,6 +262,7 @@ class ResourceManager:
             buffer_size=download_settings.buffer_size_bytes,
             per_domain_concurrency=download_settings.per_domain_concurrency,
             head_concurrency=download_settings.head_concurrency,
+            tunnel_connections=download_settings.tunnel_connections,
         )
 
     def get_current_concurrency(self) -> int:
@@ -254,7 +286,7 @@ class ResourceManager:
         return self.head_concurrency
 
 
-def _positive_int(value: int) -> int:
+def _positive_int(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError("Download resource limits must be positive integers")
     return value
@@ -300,7 +332,7 @@ def _build_proxy_session_settings(
     return aiohttp.TCPConnector(ssl=ssl_context), normalized_proxy
 
 
-def _build_temp_merge_path(dest_path: Path) -> Path:
+def build_temp_merge_path(dest_path: Path) -> Path:
     if dest_path.suffix:
         return dest_path.with_suffix(dest_path.suffix + ".tmp")
     return dest_path.with_name(dest_path.name + ".tmp")
@@ -309,7 +341,7 @@ def _build_temp_merge_path(dest_path: Path) -> Path:
 def _merge_parts_sync(
     dest_path: Path, part_paths: list[Path], buffer_size: int
 ) -> None:
-    temp_dest_path = _build_temp_merge_path(dest_path)
+    temp_dest_path = build_temp_merge_path(dest_path)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -491,22 +523,24 @@ def _site_stream_downloader(
     """The site's own saver for ``item.url`` (its auth's
     ``stream_downloader``), or None when a plain GET fetches it."""
     user = item.user
-    authed = getattr(user, "get_authed", lambda: None)() if user is not None else None
-    stream_downloader = getattr(authed, "stream_downloader", None)
-    if not callable(stream_downloader) or not item.url:
+    authed: Any = (
+        getattr(user, "get_authed", lambda: None)() if user is not None else None
+    )
+    if not isinstance(authed, _SiteStreamAuth) or not item.url:
         return None
-    return stream_downloader(item.url)
+    return authed.stream_downloader(item.url)
 
 
 def _site_request_headers(item: DownloadItem) -> dict[str, str]:
     """Headers the site needs on a plain GET of ``item.url`` (its auth's
     ``media_request_headers``, e.g. Privacy's Referer), or none."""
     user = item.user
-    authed = getattr(user, "get_authed", lambda: None)() if user is not None else None
-    media_request_headers = getattr(authed, "media_request_headers", None)
-    if not callable(media_request_headers) or not item.url:
+    authed: Any = (
+        getattr(user, "get_authed", lambda: None)() if user is not None else None
+    )
+    if not isinstance(authed, _SiteHeaderAuth) or not item.url:
         return {}
-    headers = media_request_headers(item.url)
+    headers = authed.media_request_headers(item.url)
     return dict(headers) if is_dict(headers) else {}
 
 
@@ -901,8 +935,14 @@ class DownloadManager:
         try:
             parsed = urlparse(url)
             return parsed.hostname or "unknown"
-        except Exception:
+        except (ValueError, TypeError):
             return "unknown"
+
+    def _tunnel_permit(self):
+        """A connection through this task's proxy tunnel, shared fairly with the
+        other tasks using it (see tunnel_permits); direct downloads need none."""
+        share = self.database_write_scope or f"worker-{self.worker_id}-{id(self)}"
+        return tunnel_permit(self.proxy_url, self.resource_manager.tunnel_connections, share)
 
     def get_domain_semaphore(self, url: str) -> asyncio.Semaphore:
         """Get or create a semaphore for a specific domain."""
@@ -952,7 +992,7 @@ class DownloadManager:
             raise ValueError("Session not initialized")
 
         for attempt in range(1, HEAD_ATTEMPTS + 1):
-            async with self.head_semaphore:
+            async with self.head_semaphore, self._tunnel_permit():
                 try:
                     async with self.session.head(
                         item.url,
@@ -977,7 +1017,7 @@ class DownloadManager:
                     logger.warning(
                         f"HEAD request error (attempt {attempt}/{HEAD_ATTEMPTS}), retrying: {exc}"
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.error(f"HEAD request error for {item.url}: {exc}")
                     return None
             await asyncio.sleep(attempt)
@@ -1047,12 +1087,18 @@ class DownloadManager:
                 }
 
                 try:
-                    async with self.session.get(
+                    async with self._tunnel_permit() as permit, self.session.get(
                         item.url,
                         headers=headers,
                         allow_redirects=True,
                         proxy=self._request_proxy_url,
                     ) as response:
+                        if response.status in (401, 403):
+                            # A refused signature never recovers by retrying;
+                            # the handler fetches a fresh link instead.
+                            item.http_status = response.status
+                            logger.warning(f"Download part {part_num} refused: HTTP {response.status}")
+                            return 2
                         if response.status not in (200, 206):
                             logger.warning(
                                 f"Download part {part_num} failed: HTTP {response.status}"
@@ -1079,6 +1125,7 @@ class DownloadManager:
                             ):
                                 buffer.extend(chunk)
                                 await self._record_download_chunk(item, len(chunk))
+                                await permit.renew()
 
                                 # Write buffer when it reaches threshold
                                 if len(buffer) >= chunk_size * 16:  # Write every 1MB
@@ -1129,7 +1176,7 @@ class DownloadManager:
                     logger.warning(f"Download part {part_num} error: {exc}")
                     await asyncio.sleep(1)
                     continue
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.error(f"Unexpected error downloading part {part_num}: {exc}")
                     return 2  # Abort
 
@@ -1161,7 +1208,7 @@ class DownloadManager:
             )
             return True
 
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error(f"Error merging parts: {exc}")
             return False
 
@@ -1287,7 +1334,7 @@ class DownloadManager:
         resolve_filename = getattr(drm_media, "resolve_filename", None)
         if callable(resolve_filename):
             resolved_filename = resolve_filename()
-            if resolved_filename:
+            if isinstance(resolved_filename, str) and resolved_filename:
                 item.filename = media_metadata.render_target_filename(
                     resolved_filename,
                     api_user=user,
@@ -1295,10 +1342,10 @@ class DownloadManager:
                 )
                 media_metadata.filename = item.filename
                 # The name a finished copy has is only known now.
-                if item.kept_directory is not None and file_has_content(
-                    item.kept_directory / item.filename
-                ):
-                    item.directory = item.kept_directory
+                for kept_directory in item.kept_directories:
+                    if file_has_content(kept_directory / item.filename):
+                        item.directory = kept_directory
+                        break
 
         dest_path = item.get_filepath()
 
@@ -1402,7 +1449,7 @@ class DownloadManager:
                     stable_command_id,
                 )
 
-                drm_write_payload = {
+                drm_write_payload: dict[str, Any] = {
                     "media_id": item.media_id,
                     "video_url": video_url,
                     "audio_url": audio_url,
@@ -1616,7 +1663,7 @@ class DownloadManager:
                 return await self._download_site_stream(item, site_download)
             return await self._download_regular(item)
 
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             # Exception URLs may contain signed credentials; retain the cause only.
             safe_message = re.sub(r"https?://[^\s'\"]+", "<redacted URL>", str(exc))
             item.failure_message = f"{type(exc).__name__}: {safe_message}"[:1000]

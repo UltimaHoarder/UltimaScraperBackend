@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
+import re
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator
+from contextlib import nullcontext
 from typing import Annotated, Literal, TypedDict
 from urllib.parse import urlparse
 
@@ -27,6 +30,7 @@ from ...config_settings_sync import (
     persist_config_snapshot,
 )
 from ...database.factory import MultiSiteDatabaseManager
+from ...database.threads import run_database_call
 from ...helpers.ip_geolocation import (
     GeolocationData,
     get_geolocation_service,
@@ -36,7 +40,7 @@ from ...helpers.json_values import is_dict
 from ...helpers.proxy_url import resolve_proxy_target
 from ...manager import BackendManager
 from ...security import validate_outbound_url
-from ...services.plugin_proxies import guard_proxy_assignment
+from ...services.plugin_proxies import guard_proxy_assignment, proxy_assignment_lock
 from ...sites import ENABLED_SITE_KEYS
 from ..dependencies import get_backend_manager, get_config
 from ._auth_event_utils import publish_auth_updated
@@ -2588,6 +2592,317 @@ async def bulk_edit_proxies(
         max_connections=request.max_connections,
         max_concurrency=request.max_concurrency,
         guest_lookup_timeout=request.guest_lookup_timeout,
+    )
+
+
+# -----------------------------------------------------------------------------
+# Bulk find/replace on proxy hosts
+# -----------------------------------------------------------------------------
+_REPLACEABLE_PROXY_SCHEMES = frozenset(
+    {"http", "https", "socks4", "socks4a", "socks5", "socks5h"}
+)
+_PROXY_HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+
+
+class BulkProxyReplaceRequest(BaseModel):
+    """Find/replace across proxy hosts, or whole URLs without their credentials."""
+
+    # None means every configured proxy.
+    proxy_urls: list[str] | None = None
+    find: str = Field(min_length=1, max_length=512)
+    replace: str = Field(default="", max_length=512)
+    # "host" edits only the hostname or IP. "url" edits scheme://host:port/path.
+    # Credentials embedded in a URL are never searched, changed or returned.
+    target: Literal["host", "url"] = "host"
+    regex: bool = False
+    dry_run: bool = True
+
+
+class BulkProxyReplaceItem(BaseModel):
+    """One proxy the replace touches. Nothing here holds credentials."""
+
+    before: str
+    after: str | None = None
+    status: Literal["changed", "invalid", "conflict", "managed"]
+    message: str | None = None
+
+
+class BulkProxyReplaceResponse(BaseModel):
+    status: str
+    dry_run: bool
+    message: str
+    scanned_count: int
+    matched_count: int
+    changed_count: int
+    skipped_count: int
+    moved_auth_count: int = 0
+    items: list[BulkProxyReplaceItem] = []
+    errors: list[str] = []
+
+
+class _ProxyUrlParts(TypedDict):
+    prefix: str  # "scheme://"
+    userinfo: str  # "user:pass@" or ""
+    host: str  # without IPv6 brackets
+    port: str  # ":port" or ""
+    tail: str  # path, query and fragment
+
+
+def _proxy_url_parts(url: str) -> _ProxyUrlParts:
+    separator = url.find("://")
+    if separator <= 0:
+        raise ValueError("URL has no scheme")
+    prefix, rest = url[: separator + 3], url[separator + 3 :]
+    authority_end = min(
+        (index for index in (rest.find(char) for char in "/?#") if index >= 0),
+        default=len(rest),
+    )
+    authority, tail = rest[:authority_end], rest[authority_end:]
+    userinfo, at, host_port = authority.rpartition("@")
+    if host_port.startswith("["):
+        close = host_port.find("]")
+        if close < 0:
+            raise ValueError("Unclosed IPv6 bracket")
+        host, port = host_port[1:close], host_port[close + 1 :]
+    elif host_port.count(":") == 1:
+        host, _, port_number = host_port.partition(":")
+        port = f":{port_number}"
+    else:
+        host, port = host_port, ""
+    return {
+        "prefix": prefix,
+        "userinfo": f"{userinfo}{at}",
+        "host": host,
+        "port": port,
+        "tail": tail,
+    }
+
+
+def _format_host(host: str) -> str:
+    return f"[{host}]" if ":" in host else host
+
+
+def _credential_free_url(parts: _ProxyUrlParts) -> str:
+    return f"{parts['prefix']}{_format_host(parts['host'])}{parts['port']}{parts['tail']}"
+
+
+def _replaced_proxy_url_problem(parts: _ProxyUrlParts) -> str | None:
+    """Why a replaced URL can't be saved, or None when it is a usable proxy URL."""
+    scheme = parts["prefix"][:-3]
+    if scheme not in _REPLACEABLE_PROXY_SCHEMES:
+        return f"Unsupported scheme '{scheme}'"
+    host = parts["host"]
+    if not host:
+        return "Host is empty"
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return f"'{host}' is not a valid host"
+    elif not _PROXY_HOSTNAME.fullmatch(host):
+        return f"'{host}' is not a valid host"
+    port = parts["port"]
+    if port and not (port[1:].isdigit() and 0 < int(port[1:]) < 65536):
+        return f"'{port[1:]}' is not a valid port"
+    if any(char.isspace() for char in parts["tail"]):
+        return "URL contains whitespace"
+    return None
+
+
+def _plan_proxy_replace(
+    proxies: list[Proxy], request: BulkProxyReplaceRequest
+) -> tuple[list[BulkProxyReplaceItem], dict[str, str], int, int, list[str]]:
+    """Work out every rename without touching ``proxies``.
+
+    Returns (items, renames old->new, scanned, matched, errors).
+    """
+    pattern: re.Pattern[str] | None = None
+    if request.regex:
+        try:
+            pattern = re.compile(request.find)
+        except re.error as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid regex: {exc}") from exc
+
+    def replace_text(text: str) -> tuple[bool, str]:
+        if pattern is None:
+            return request.find in text, text.replace(request.find, request.replace)
+        if not pattern.search(text):
+            return False, text
+        try:
+            return True, pattern.sub(request.replace, text)
+        except (re.error, IndexError) as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Invalid replacement: {exc}"
+            ) from exc
+
+    errors: list[str] = []
+    if request.proxy_urls is None:
+        in_scope = list(proxies)
+    else:
+        wanted = set(request.proxy_urls)
+        in_scope = [proxy for proxy in proxies if proxy.url in wanted]
+        missing = wanted - {proxy.url for proxy in in_scope}
+        for url in sorted(missing):
+            errors.append(f"{_mask_proxy_url(url) or 'A proxy'} is no longer configured")
+
+    items: dict[str, BulkProxyReplaceItem] = {}
+    renames: dict[str, str] = {}
+    matched = 0
+    for proxy in in_scope:
+        try:
+            parts = _proxy_url_parts(proxy.url)
+        except ValueError:
+            continue
+        before = _credential_free_url(parts)
+        if request.target == "host":
+            hit, new_host = replace_text(parts["host"])
+            new_parts: _ProxyUrlParts | None = {**parts, "host": new_host}
+            problem = None
+        else:
+            hit, new_bare = replace_text(before)
+            try:
+                new_parts = _proxy_url_parts(new_bare)
+                problem = "Replacement can't add credentials" if new_parts["userinfo"] else None
+                new_parts["userinfo"] = parts["userinfo"]
+            except ValueError as exc:
+                new_parts, problem = None, str(exc)
+        if not hit:
+            continue
+        matched += 1
+        after = _credential_free_url(new_parts) if new_parts else None
+        if after == before and problem is None:
+            continue
+        if new_parts is not None and problem is None:
+            problem = _replaced_proxy_url_problem(new_parts)
+        item = BulkProxyReplaceItem(before=before, after=after, status="changed")
+        if problem is not None:
+            item.status, item.message = "invalid", problem
+        elif getattr(proxy, "managed_by", None) is not None:
+            item.status = "managed"
+            item.message = "Managed by a plugin, which would restore the old address"
+        else:
+            renames[proxy.url] = (
+                f"{new_parts['prefix']}{new_parts['userinfo']}"
+                f"{_format_host(new_parts['host'])}{new_parts['port']}{new_parts['tail']}"
+            )
+        items[proxy.url] = item
+
+    # A new URL must stay unique. Every conflict leaves its proxy where it is,
+    # which can make another rename collide, so repeat until nothing moves.
+    while True:
+        staying = {proxy.url for proxy in proxies if proxy.url not in renames}
+        targets = Counter(renames.values())
+        collisions = [
+            old for old, new in renames.items() if new in staying or targets[new] > 1
+        ]
+        if not collisions:
+            break
+        for old in collisions:
+            del renames[old]
+            items[old].status = "conflict"
+            items[old].message = "Another proxy already uses this address"
+
+    return list(items.values()), renames, len(in_scope), matched, errors
+
+
+def _move_proxy_assignments(renames: dict[str, str]) -> tuple[list[dict[str, object]], list[str]]:
+    """Point accounts assigned to a renamed proxy at its new URL."""
+    db_manager = MultiSiteDatabaseManager()
+    moved: list[dict[str, object]] = []
+    errors: list[str] = []
+    for site_name in ENABLED_SITE_KEYS:
+        site_moved: list[dict[str, object]] = []
+        try:
+            site_db = db_manager.get_or_create_manager(site_name)
+            if not site_db:
+                continue
+            with site_db.get_session() as session:
+                auths = session.exec(
+                    select(UserAuthModel).where(UserAuthModel.proxy_id.in_(list(renames)))
+                ).all()
+                for auth in auths:
+                    auth.proxy_id = renames[auth.proxy_id]
+                    session.add(auth)
+                    site_moved.append(
+                        {
+                            "user_id": auth.user_id,
+                            "username": auth.username,
+                            "site": auth.site or site_name,
+                        }
+                    )
+                session.commit()
+        except Exception as exc:
+            _logger.exception("Moving %s proxy assignments failed", site_name)
+            errors.append(f"Could not move {site_name} account assignments: {exc}")
+            continue
+        moved.extend(site_moved)
+    return moved, errors
+
+
+def _commit_proxy_renames(
+    config: UltimaScraperCollectionConfig, renames: dict[str, str]
+) -> tuple[list[dict[str, object]], list[str]]:
+    """Save the renamed proxies, then move their accounts, under the assignment lock."""
+    from ultima_scraper_core import archive_database_url
+
+    lock = proxy_assignment_lock() if archive_database_url() else nullcontext()
+    with lock:
+        persist_proxy_config(config)
+        return _move_proxy_assignments(renames)
+
+
+@router.post("/bulk-replace", response_model=BulkProxyReplaceResponse)
+async def bulk_replace_proxies(
+    request: BulkProxyReplaceRequest,
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+) -> BulkProxyReplaceResponse:
+    """Find/replace text in proxy hosts. ``dry_run`` previews without saving."""
+    proxies = config.settings.network.proxies
+    if not proxies:
+        raise HTTPException(status_code=404, detail="No proxies configured")
+
+    items, renames, scanned, matched, errors = _plan_proxy_replace(proxies, request)
+    changed = len(renames)
+    skipped = len(items) - changed
+    moved_auth_count = 0
+
+    if not request.dry_run and renames:
+        for proxy in proxies:
+            if proxy.url in renames:
+                proxy.url = renames[proxy.url]
+        moved, move_errors = await run_database_call(_commit_proxy_renames, config, renames)
+        errors.extend(move_errors)
+        moved_auth_count = len(moved)
+        for account in moved:
+            await publish_auth_updated(
+                backend_manager,
+                account["user_id"],
+                username=account["username"],
+                site=account["site"],
+            )
+
+    noun = "proxy" if changed == 1 else "proxies"
+    if request.dry_run:
+        message = f"{changed} {noun} would change"
+    else:
+        message = f"Changed {changed} {noun}"
+        if moved_auth_count:
+            message += f" and moved {moved_auth_count} account assignment(s)"
+    if skipped:
+        message += f"; {skipped} skipped"
+
+    return BulkProxyReplaceResponse(
+        status="success" if not errors else "partial",
+        dry_run=request.dry_run,
+        message=message,
+        scanned_count=scanned,
+        matched_count=matched,
+        changed_count=changed,
+        skipped_count=skipped,
+        moved_auth_count=moved_auth_count,
+        items=items,
+        errors=errors,
     )
 
 

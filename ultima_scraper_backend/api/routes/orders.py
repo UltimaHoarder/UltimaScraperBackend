@@ -6,13 +6,13 @@ import inspect
 import logging
 import math
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, cast
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func
+from sqlalchemy import case, delete, func
 from sqlalchemy import select as sa_select
 from sqlmodel import select as sql_select
 from ultima_scraper_api import (
@@ -229,6 +229,14 @@ class AssignSpenderRequest(BaseModel):
     )
 
 
+class MoveOrderItemRequest(BaseModel):
+    """Request to move an order item to another order."""
+
+    order_id: int | None = Field(
+        None, description="Order to move the item to, or null for a new order"
+    )
+
+
 class OrderedPerformerInfo(BaseModel):
     """Performer order line item."""
 
@@ -267,10 +275,14 @@ class OrderSummary(BaseModel):
 
     id: int
     status: str
+    site_id: int | None = None
+    order_type: str | None = None
     total_price: float | None = None
     created_at: str
     updated_at: str | None = None
     item_count: int = 0
+    remaining_price: float | None = None
+    spent_price: float | None = None
 
 
 class OrderItemInfo(BaseModel):
@@ -304,6 +316,18 @@ class OrderDetailResponse(BaseModel):
     error: str | None = None
 
 
+class MoveOrderItemResponse(OrderDetailResponse):
+    """The order an item was moved from, and the order it went to."""
+
+    target_order_id: int | None = None
+
+
+class CheckOrderResponse(OrderDetailResponse):
+    """The order after its spenders' balances and its prices were refreshed."""
+
+    prices_updated: int = 0
+
+
 class SpenderAssignment(BaseModel):
     """A spender and the items assigned to it during calculation."""
 
@@ -324,6 +348,7 @@ class CalculateOrderResponse(BaseModel):
     spenders: list[SpenderAssignment] = []
     unassigned_count: int = 0
     total_cost: float = 0.0
+    shortfall: float = 0.0
     error: str | None = None
 
 
@@ -430,14 +455,44 @@ def _build_performer_info(
     )
 
 
-def _build_order_summary(order: OrderModel, item_count: int) -> OrderSummary:
+def _calculate_item_price_breakdown(
+    items: list[OrderedPerformerModel],
+) -> tuple[float | None, float | None]:
+    rem_price: float = 0.0
+    spent_price: float = 0.0
+    has_rem = False
+    has_spent = False
+    for item in items:
+        if isinstance(item.price, (int, float)):
+            if item.status == "completed":
+                spent_price += float(item.price)
+                has_spent = True
+            else:
+                rem_price += float(item.price)
+                has_rem = True
+    return (
+        rem_price if has_rem else (0.0 if items else None),
+        spent_price if has_spent else (0.0 if items else None),
+    )
+
+
+def _build_order_summary(
+    order: OrderModel,
+    item_count: int,
+    remaining_price: float | None = None,
+    spent_price: float | None = None,
+) -> OrderSummary:
     return OrderSummary(
         id=order.id,
         status=order.status,
+        site_id=order.site_id,
+        order_type=order.order_type,
         total_price=order.total_price,
         created_at=order.created_at.isoformat(),
         updated_at=order.updated_at.isoformat() if order.updated_at else None,
         item_count=item_count,
+        remaining_price=remaining_price,
+        spent_price=spent_price,
     )
 
 
@@ -981,6 +1036,71 @@ async def _create_scrape_download_job(
             )
     except Exception:
         logger.exception("Failed to create S+D job for performer %s", user_id)
+
+
+ASSIGNED_SPENDER_REFUSED = "Assigned spender can't buy this item"
+
+
+def _reserve_assigned_items(
+    items: list[OrderedPerformerModel],
+    balances: dict[int, float],
+) -> tuple[
+    dict[int, list[OrderedPerformerModel]],
+    list[OrderedPerformerModel],
+    list[OrderedPerformerModel],
+    dict[int, float],
+]:
+    """Hold paid subscriptions for their saved spender, while its balance lasts.
+
+    An item the saved spender can't pay for is refused, not moved to another
+    account: that would spend from a wallet nobody chose. Clearing the spender
+    returns the item to automatic allocation. PPV keeps its own handling, as
+    the saved spender may already own the content.
+
+    Returns the items held per spender, the refused items, the items with no
+    saved spender, and each spender's balance left.
+    """
+    held: dict[int, list[OrderedPerformerModel]] = {}
+    refused: list[OrderedPerformerModel] = []
+    unassigned: list[OrderedPerformerModel] = []
+    left = dict(balances)
+
+    for item in items:
+        spender_id = item.spender_user_id
+        if spender_id is None or item.post_id is not None:
+            unassigned.append(item)
+            continue
+        price = float(item.price or 0.0)
+        if spender_id not in left or left[spender_id] < price:
+            refused.append(item)
+            continue
+        left[spender_id] = round(left[spender_id] - price, 2)
+        held.setdefault(spender_id, []).append(item)
+
+    return held, refused, unassigned, left
+
+
+def _balance_shortfall(
+    items: list[OrderedPerformerModel],
+    balances: dict[int, float],
+) -> float:
+    """How much more balance the items no spender could cover still need."""
+    left = dict(balances)
+    shortfall = 0.0
+    # Items tied to a spender can only use its balance, so they go first.
+    for item in sorted(
+        items,
+        key=lambda it: (it.spender_user_id is None, -float(it.price or 0.0)),
+    ):
+        price = float(item.price or 0.0)
+        spender_id = item.spender_user_id
+        if spender_id is None:
+            spender_id = max(left, key=lambda auth_id: left[auth_id], default=None)
+        covered = min(left.get(spender_id, 0.0), price) if spender_id else 0.0
+        shortfall += price - covered
+        if spender_id in left:
+            left[spender_id] = round(left[spender_id] - covered, 2)
+    return round(shortfall, 2)
 
 
 def _knapsack_optimize(
@@ -1531,6 +1651,8 @@ async def list_orders(
 
     try:
         with create_orders_session() as session:
+            _settle_stale_running_orders(session)
+            session.flush()
             total_query = sa_select(func.count()).select_from(OrderModel)
             if status:
                 total_query = total_query.where(OrderModel.status == status)
@@ -1539,6 +1661,18 @@ async def list_orders(
             orders_query = sa_select(
                 OrderModel,
                 func.count(OrderedPerformerModel.id).label("item_count"),
+                func.sum(
+                    case(
+                        (OrderedPerformerModel.status != "completed", OrderedPerformerModel.price),
+                        else_=0.0,
+                    )
+                ).label("remaining_price"),
+                func.sum(
+                    case(
+                        (OrderedPerformerModel.status == "completed", OrderedPerformerModel.price),
+                        else_=0.0,
+                    )
+                ).label("spent_price"),
             ).outerjoin(
                 OrderedPerformerModel, OrderedPerformerModel.order_id == OrderModel.id
             )
@@ -1550,8 +1684,17 @@ async def list_orders(
             rows = session.execute(orders_query).all()
 
             summaries: list[OrderSummary] = []
-            for order, item_count in rows:
-                summaries.append(_build_order_summary(order, int(item_count or 0)))
+            for order, item_count, rem_p, spent_p in rows:
+                rem = float(rem_p) if rem_p is not None else None
+                sp = float(spent_p) if spent_p is not None else None
+                summaries.append(
+                    _build_order_summary(
+                        order,
+                        int(item_count or 0),
+                        remaining_price=rem,
+                        spent_price=sp,
+                    )
+                )
 
             return OrderListResponse(success=True, orders=summaries, total=total)
     except Exception as exc:
@@ -1566,6 +1709,8 @@ async def get_order_details(order_id: int) -> OrderDetailResponse:
 
     try:
         with create_orders_session() as session:
+            _settle_stale_running_orders(session)
+            session.flush()
             order = session.execute(
                 sa_select(OrderModel).where(OrderModel.id == order_id)
             ).scalar_one_or_none()
@@ -1583,11 +1728,15 @@ async def get_order_details(order_id: int) -> OrderDetailResponse:
                 .all()
             )
 
-            summary = _build_order_summary(order, len(items))
+            items_list = list(items)
+            rem_price, spent_price = _calculate_item_price_breakdown(items_list)
+            summary = _build_order_summary(
+                order, len(items_list), remaining_price=rem_price, spent_price=spent_price
+            )
             return OrderDetailResponse(
                 success=True,
                 order=summary,
-                items=_build_order_items(list(items)),
+                items=_build_order_items(items_list),
             )
     except Exception as exc:
         logger.exception("Failed to get order details")
@@ -2130,39 +2279,117 @@ async def _refresh_spender_balances(site: str, backend_manager: BackendManager) 
             )
 
 
-@router.post("/{order_id}/check", response_model=OrderDetailResponse)
+async def _live_subscription_price(
+    *,
+    site: str,
+    user_id: int,
+    username: str | None,
+    auth_ids: list[int],
+    backend_manager: BackendManager,
+    auth_cache: dict[int, auth_types | None],
+) -> float | None:
+    """The price the site asks for a subscription now, promotions included.
+
+    Tries each auth in turn: a promotion can depend on who is looking.
+    """
+    identifier = username or str(user_id)
+    for auth_id in auth_ids:
+        if auth_id not in auth_cache:
+            auth_cache[auth_id] = await backend_manager.get_authed_session(
+                site, auth_id
+            )
+        authed = auth_cache[auth_id]
+        if authed is None:
+            continue
+        try:
+            user_obj = await authed.get_user(identifier)
+            if not user_obj:
+                continue
+            price_attr = getattr(user_obj, "subscription_price", None)
+            if callable(price_attr):
+                price_attr = await cast(Callable[[], Awaitable[object]], price_attr)()
+            if isinstance(price_attr, (int, float)) and not isinstance(
+                price_attr, bool
+            ):
+                return float(price_attr)
+        except Exception:
+            logger.warning(
+                "Could not fetch the price of %s on %s with auth_id=%s",
+                identifier,
+                site,
+                auth_id,
+                exc_info=True,
+            )
+    return None
+
+
+@router.post("/{order_id}/check", response_model=CheckOrderResponse)
 async def check_order(
     order_id: int,
-    backend_manager: BackendManager = Depends(get_backend_manager),
-) -> OrderDetailResponse:
-    """Refresh the spenders' balances, then return the order."""
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
+) -> CheckOrderResponse:
+    """Refresh the spenders' balances and the prices of the items not yet
+    bought, then return the order."""
     ensure_orders_schema()
 
     try:
-        # Outside the session below: no transaction stays open over the site.
+        # Outside the sessions below: no transaction stays open over the site.
         with create_orders_session() as session:
             site_name = session.execute(
                 sa_select(SiteModel.name)
                 .join(OrderModel, OrderModel.site_id == SiteModel.id)
                 .where(OrderModel.id == order_id)
             ).scalar_one_or_none()
+            # PPV prices come from the post, which this doesn't look up.
+            open_subscriptions = [
+                (item.id, item.user_id, item.username, item.spender_user_id)
+                for item in session.execute(
+                    sa_select(OrderedPerformerModel)
+                    .where(OrderedPerformerModel.order_id == order_id)
+                    .where(OrderedPerformerModel.post_id.is_(None))
+                    .where(
+                        OrderedPerformerModel.status.not_in(["completed", "processing"])
+                    )
+                )
+                .scalars()
+                .all()
+            ]
+        live_prices: dict[int, float] = {}
         if site_name:
             await _refresh_spender_balances(site_name, backend_manager)
+            fallback_auth_id = _get_any_active_auth_id(site_name)
+            auth_cache: dict[int, auth_types | None] = {}
+            for item_id, user_id, username, spender_id in open_subscriptions:
+                auth_ids = [
+                    auth_id
+                    for auth_id in dict.fromkeys((spender_id, fallback_auth_id))
+                    if auth_id is not None
+                ]
+                price = await _live_subscription_price(
+                    site=site_name,
+                    user_id=user_id,
+                    username=username,
+                    auth_ids=auth_ids,
+                    backend_manager=backend_manager,
+                    auth_cache=auth_cache,
+                )
+                if price is not None:
+                    live_prices[item_id] = price
 
         with create_orders_session() as session:
             order = session.execute(
                 sa_select(OrderModel).where(OrderModel.id == order_id)
             ).scalar_one_or_none()
             if not order:
-                return OrderDetailResponse(success=False, error="Order not found")
+                return CheckOrderResponse(success=False, error="Order not found")
 
             site = session.execute(
                 sa_select(SiteModel).where(SiteModel.id == order.site_id)
             ).scalar_one_or_none()
             if not site:
-                return OrderDetailResponse(success=False, error="Site not found")
+                return CheckOrderResponse(success=False, error="Site not found")
 
-            items = (
+            items = list(
                 session.execute(
                     sa_select(OrderedPerformerModel)
                     .where(OrderedPerformerModel.order_id == order.id)
@@ -2172,15 +2399,37 @@ async def check_order(
                 .all()
             )
 
-            summary = _build_order_summary(order, len(items))
-            return OrderDetailResponse(
+            prices_updated = 0
+            for item in items:
+                price = live_prices.get(item.id)
+                # Skip an item bought or moved while the prices were fetched.
+                if (
+                    price is None
+                    or item.status in ("completed", "processing")
+                    or item.post_id is not None
+                    or item.price == price
+                ):
+                    continue
+                item.price = price
+                item.touch()
+                prices_updated += 1
+            if prices_updated:
+                order.total_price = _recalculate_order_total(items)
+                order.touch()
+
+            rem_price, spent_price = _calculate_item_price_breakdown(items)
+            summary = _build_order_summary(
+                order, len(items), remaining_price=rem_price, spent_price=spent_price
+            )
+            return CheckOrderResponse(
                 success=True,
                 order=summary,
-                items=_build_order_items(list(items)),
+                items=_build_order_items(items),
+                prices_updated=prices_updated,
             )
     except Exception as exc:
         logger.exception("Failed to check order")
-        return OrderDetailResponse(success=False, error=str(exc))
+        return CheckOrderResponse(success=False, error=str(exc))
 
 
 @router.post("/{order_id}/calculate", response_model=CalculateOrderResponse)
@@ -2235,6 +2484,14 @@ async def calculate_order(
             # and manually reassigned, including previously failed rows.
             pending_items = [item for item in items if item.status != "completed"]
 
+            # Mirror execute_order: PPV with a prior spender skips allocation.
+            prior_ppv_items = [
+                it
+                for it in pending_items
+                if it.post_id is not None and it.spender_user_id is not None
+            ]
+            pending_items = [it for it in pending_items if it not in prior_ppv_items]
+
             # Partition into free / paid
             free_items = [
                 it for it in pending_items if it.price is None or it.price == 0.0
@@ -2252,7 +2509,12 @@ async def calculate_order(
             )
             stored_balances = _get_stored_user_balances(
                 site.name,
-                {auth_id for auth_id, _ in free_candidates + paid_candidates},
+                {auth_id for auth_id, _ in free_candidates + paid_candidates}
+                | {
+                    it.spender_user_id
+                    for it in pending_items + prior_ppv_items
+                    if it.spender_user_id is not None
+                },
             )
 
             # Build assignment maps: item_id -> auth_id
@@ -2280,10 +2542,21 @@ async def calculate_order(
                     )
                     free_spender_ids.append(auth_id)
 
+            # Items whose saved spender can't buy them; shown, but not bought.
+            refused_items: list[OrderedPerformerModel] = []
+
             # Round-robin free items
-            if free_items and free_spender_ids:
+            if free_items:
                 for i, item in enumerate(free_items):
-                    chosen = free_spender_ids[i % len(free_spender_ids)]
+                    if item.spender_user_id is not None:
+                        chosen = item.spender_user_id
+                        if chosen not in free_spender_ids:
+                            refused_items.append(item)
+                            continue
+                    elif free_spender_ids:
+                        chosen = free_spender_ids[i % len(free_spender_ids)]
+                    else:
+                        continue
                     item_spender_map[item.id] = chosen
                     sa = spender_info[chosen]
                     sa.assigned_count += 1
@@ -2311,18 +2584,62 @@ async def calculate_order(
                     if balance > 0:
                         paid_spender_balances.append((auth_id, balance))
 
-            # Knapsack optimise paid items
-            if paid_items and paid_spender_balances:
-                allocation = _knapsack_optimize(paid_items, paid_spender_balances)
-                allocated_ids: set[int] = set()
-                for auth_id, allocated_list in allocation.items():
-                    sa = spender_info[auth_id]
-                    for item in allocated_list:
-                        item_spender_map[item.id] = auth_id
-                        allocated_ids.add(item.id)
-                        sa.assigned_count += 1
-                        cost = float(item.price) if item.price else 0.0
-                        sa.assigned_cost += cost
+            # Saved spenders first, then knapsack optimise the other paid items
+            held, refused_paid, open_paid, balances_left = _reserve_assigned_items(
+                paid_items, dict(paid_spender_balances)
+            )
+            refused_items.extend(refused_paid)
+            allocation = dict(held)
+            open_spenders = [(a, b) for a, b in balances_left.items() if b > 0]
+            if open_paid and open_spenders:
+                for auth_id, allocated_list in _knapsack_optimize(
+                    open_paid, open_spenders
+                ).items():
+                    allocation[auth_id] = allocation.get(auth_id, []) + allocated_list
+                    balances_left[auth_id] = round(
+                        balances_left[auth_id]
+                        - sum(float(it.price or 0.0) for it in allocated_list),
+                        2,
+                    )
+            for auth_id, allocated_list in allocation.items():
+                sa = spender_info[auth_id]
+                for item in allocated_list:
+                    item_spender_map[item.id] = auth_id
+                    sa.assigned_count += 1
+                    cost = float(item.price) if item.price else 0.0
+                    sa.assigned_cost += cost
+
+            for item in prior_ppv_items:
+                auth_id = cast(int, item.spender_user_id)
+                item_spender_map[item.id] = auth_id
+                sa = spender_info.setdefault(
+                    auth_id,
+                    SpenderAssignment(
+                        auth_id=auth_id, balance=stored_balances.get(auth_id, 0.0)
+                    ),
+                )
+                sa.assigned_count += 1
+                sa.assigned_cost += float(item.price) if item.price else 0.0
+                seen_auth_ids.add(auth_id)
+
+            # A refused item's spender stays selectable, so it can be changed.
+            refused_spender_ids = {
+                cast(int, it.spender_user_id) for it in refused_items
+            }
+            for auth_id in refused_spender_ids:
+                spender_info.setdefault(
+                    auth_id,
+                    SpenderAssignment(
+                        auth_id=auth_id, balance=stored_balances.get(auth_id, 0.0)
+                    ),
+                )
+                seen_auth_ids.add(auth_id)
+
+            shortfall = _balance_shortfall(
+                refused_items
+                + [it for it in open_paid if it.id not in item_spender_map],
+                balances_left,
+            )
 
             # Resolve spender usernames
             spender_usernames = _resolve_spender_usernames(site.name, seen_auth_ids)
@@ -2333,8 +2650,12 @@ async def calculate_order(
             enriched_items: list[OrderItemInfo] = []
             unassigned = 0
             total_cost = 0.0
+            refused_ids = {it.id for it in refused_items}
             for item in items:
                 assigned = item_spender_map.get(item.id)
+                shown_spender = (
+                    item.spender_user_id if item.id in refused_ids else assigned
+                )
                 enriched_items.append(
                     OrderItemInfo(
                         id=item.id,
@@ -2342,11 +2663,17 @@ async def calculate_order(
                         username=item.username,
                         price=item.price,
                         status=item.status,
-                        spender_user_id=assigned,
+                        spender_user_id=shown_spender,
                         spender_username=(
-                            spender_usernames.get(assigned) if assigned else None
+                            spender_usernames.get(shown_spender)
+                            if shown_spender
+                            else None
                         ),
-                        error_message=item.error_message,
+                        error_message=(
+                            ASSIGNED_SPENDER_REFUSED
+                            if item.id in refused_ids
+                            else item.error_message
+                        ),
                     )
                 )
                 if assigned:
@@ -2354,7 +2681,10 @@ async def calculate_order(
                 elif item.status != "completed":
                     unassigned += 1
 
-            summary = _build_order_summary(order, len(items))
+            rem_price, spent_price = _calculate_item_price_breakdown(items)
+            summary = _build_order_summary(
+                order, len(items), remaining_price=rem_price, spent_price=spent_price
+            )
             return CalculateOrderResponse(
                 success=True,
                 order=summary,
@@ -2362,14 +2692,78 @@ async def calculate_order(
                 spenders=[
                     sa
                     for sa in spender_info.values()
-                    if sa.assigned_count > 0 or sa.balance > 0
+                    if sa.assigned_count > 0
+                    or sa.balance > 0
+                    or sa.auth_id in refused_spender_ids
                 ],
                 unassigned_count=unassigned,
                 total_cost=total_cost,
+                shortfall=shortfall,
             )
     except Exception as exc:
         logger.exception("Failed to calculate order")
         return CalculateOrderResponse(success=False, error=str(exc))
+
+
+# A Buy saves the order after every item, so one this quiet is no longer
+# running: its process stopped or failed before it could finish.
+STALE_RUNNING_ORDER = timedelta(minutes=5)
+
+
+def _settle_stale_running_orders(session: Any) -> list[int]:
+    """Give every order left on "running" by a Buy that died its items' status."""
+    cutoff = datetime.now(UTC) - STALE_RUNNING_ORDER
+    stale = list(
+        session.execute(
+            sa_select(OrderModel)
+            .where(OrderModel.status == "running")
+            .where(OrderModel.updated_at < cutoff)
+        )
+        .scalars()
+        .all()
+    )
+    for order in stale:
+        items = list(
+            session.execute(
+                sa_select(OrderedPerformerModel).where(
+                    OrderedPerformerModel.order_id == order.id
+                )
+            )
+            .scalars()
+            .all()
+        )
+        order.status = _derive_order_status(items)
+        order.touch()
+        logger.warning(
+            "Order %s was left running by a Buy that stopped; now %s",
+            order.id,
+            order.status,
+        )
+    return [order.id for order in stale]
+
+
+def _settle_failed_buy(order_id: int) -> None:
+    """After a Buy fails, set the order's status from what its items reached."""
+    try:
+        with create_orders_session() as session:
+            order = session.execute(
+                sa_select(OrderModel).where(OrderModel.id == order_id)
+            ).scalar_one_or_none()
+            if not order or order.status != "running":
+                return
+            items = list(
+                session.execute(
+                    sa_select(OrderedPerformerModel).where(
+                        OrderedPerformerModel.order_id == order_id
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            order.status = _derive_order_status(items)
+            order.touch()
+    except Exception:
+        logger.exception("Could not settle order %s after its Buy failed", order_id)
 
 
 @router.post("/{order_id}/execute", response_model=OrderDetailResponse)
@@ -2424,6 +2818,12 @@ async def execute_order(
             if not site:
                 return OrderDetailResponse(success=False, error="Site not found")
 
+            _settle_stale_running_orders(session)
+            if order.status == "running":
+                return OrderDetailResponse(
+                    success=False, error="This order is already being bought"
+                )
+
             # Set order to running status
             order.status = "running"
             order.touch()
@@ -2440,14 +2840,19 @@ async def execute_order(
             )
             # Purchases and sign-ins below wait on the site, which can take
             # minutes: end the transaction first, as PgBouncer cuts one left idle.
-            # Nothing reads the database again until the closing commit.
+            # Each result is committed straight away, so none stays open.
             session.expire_on_commit = False
             session.commit()
+
+            def save_progress() -> None:
+                # Keep each result even if the process stops before the end;
+                # the touch also shows the Buy is still alive.
+                order.touch()
+                session.commit()
 
             completed_count = 0
             failed_count = 0
             pending_count = 0
-            total_price = 0.0
             successful_purchases: list[tuple[int, int, str | None]] = (
                 []
             )  # (auth_id, user_id, username)
@@ -2457,8 +2862,6 @@ async def execute_order(
             for item in items:
                 if item.status == "completed":
                     completed_count += 1
-                    if isinstance(item.price, (int, float)):
-                        total_price += float(item.price)
                 elif item.status == "failed":
                     failed_count += 1
 
@@ -2499,9 +2902,7 @@ async def execute_order(
                                 item.error_message = None
                                 item.touch()
                                 completed_count += 1
-                                item_price = item.price
-                                if isinstance(item_price, (int, float)):
-                                    total_price += float(item_price)
+                                save_progress()
                                 spender_user_id = item.spender_user_id
                                 if spender_user_id is not None:
                                     successful_purchases.append(
@@ -2516,6 +2917,7 @@ async def execute_order(
                                 item.error_message = error_message
                                 item.touch()
                                 failed_count += 1
+                                save_progress()
                             continue
                     remaining_pending.append(item)
 
@@ -2568,6 +2970,7 @@ async def execute_order(
                     auth_cache=auth_session_cache,
                     require_positive_balance=True,
                 )
+                save_progress()
 
                 if not free_spenders and not paid_spenders:
                     # No spenders available with valid live sessions.
@@ -2585,12 +2988,17 @@ async def execute_order(
                             len(free_spenders),
                         )
                         for i, item in enumerate(free_items):
-                            # For PPV items with a prior spender, reuse that auth
-                            if (
-                                item.post_id is not None
-                                and item.spender_user_id is not None
-                            ):
+                            # An item with a saved spender is bought by that auth
+                            if item.spender_user_id is not None:
                                 spender_auth_id = item.spender_user_id
+                                if item.post_id is None and spender_auth_id not in {
+                                    auth_id for auth_id, _ in free_spenders
+                                }:
+                                    item.status = "pending"
+                                    item.error_message = ASSIGNED_SPENDER_REFUSED
+                                    item.touch()
+                                    pending_count += 1
+                                    continue
                             else:
                                 spender_auth_id = free_spenders[i % len(free_spenders)][
                                     0
@@ -2636,6 +3044,7 @@ async def execute_order(
                                 item.error_message = None
                                 item.touch()
                                 completed_count += 1
+                                save_progress()
 
                                 await refresh_spender_balance_after_purchase(
                                     site=site.name,
@@ -2653,9 +3062,6 @@ async def execute_order(
                                         price=item.price,
                                     )
                                     _add_to_watch_list(site.name, item.user_id)
-                                item_price = item.price
-                                if isinstance(item_price, (int, float)):
-                                    total_price += float(item_price)
                                 successful_purchases.append(
                                     (spender_auth_id, item.user_id, item.username)
                                 )
@@ -2664,6 +3070,7 @@ async def execute_order(
                                 item.error_message = error_message
                                 item.touch()
                                 failed_count += 1
+                                save_progress()
                     elif free_items:
                         for item in free_items:
                             item.status = "pending"
@@ -2679,7 +3086,18 @@ async def execute_order(
                             len(paid_spenders),
                             order_id,
                         )
-                        allocation = _knapsack_optimize(paid_items, paid_spenders)
+                        held, refused_paid, open_paid, balances_left = (
+                            _reserve_assigned_items(paid_items, dict(paid_spenders))
+                        )
+                        refused_ids = {item.id for item in refused_paid}
+                        allocation = _knapsack_optimize(
+                            open_paid,
+                            [(a, b) for a, b in balances_left.items() if b > 0],
+                        )
+                        for auth_id, held_items in held.items():
+                            allocation[auth_id] = held_items + allocation.get(
+                                auth_id, []
+                            )
 
                         allocated_items: set[int] = set()
                         for auth_id, allocated_list in allocation.items():
@@ -2748,6 +3166,7 @@ async def execute_order(
                                     item.error_message = None
                                     item.touch()
                                     completed_count += 1
+                                    save_progress()
 
                                     await refresh_spender_balance_after_purchase(
                                         site=site.name,
@@ -2765,9 +3184,6 @@ async def execute_order(
                                             price=item.price,
                                         )
                                         _add_to_watch_list(site.name, item.user_id)
-                                    item_price = item.price
-                                    if isinstance(item_price, (int, float)):
-                                        total_price += float(item_price)
                                     successful_purchases.append(
                                         (exec_auth_id, item.user_id, item.username)
                                     )
@@ -2776,12 +3192,17 @@ async def execute_order(
                                     item.error_message = error_message
                                     item.touch()
                                     failed_count += 1
+                                    save_progress()
 
                         # Handle unallocated paid items
                         for item in paid_items:
                             if item.id not in allocated_items:
                                 item.status = "pending"
-                                item.error_message = "Insufficient spender capacity"
+                                item.error_message = (
+                                    ASSIGNED_SPENDER_REFUSED
+                                    if item.id in refused_ids
+                                    else "Insufficient spender capacity"
+                                )
                                 item.touch()
                                 pending_count += 1
                     elif paid_items:
@@ -2794,7 +3215,9 @@ async def execute_order(
             # Update order status based on item results
             order.status = _derive_order_status(items)
 
-            order.total_price = total_price if items else order.total_price
+            order.total_price = (
+                _recalculate_order_total(items) if items else order.total_price
+            )
             order.touch()
 
             # Create S+D jobs for successful purchases
@@ -2810,14 +3233,19 @@ async def execute_order(
                     )
                 )
 
-            summary = _build_order_summary(order, len(items))
+            items_list = list(items)
+            rem_price, spent_price = _calculate_item_price_breakdown(items_list)
+            summary = _build_order_summary(
+                order, len(items_list), remaining_price=rem_price, spent_price=spent_price
+            )
             return OrderDetailResponse(
                 success=True,
                 order=summary,
-                items=_build_order_items(list(items)),
+                items=_build_order_items(items_list),
             )
     except Exception as exc:
         logger.exception("Failed to execute order")
+        _settle_failed_buy(order_id)
         return OrderDetailResponse(success=False, error=str(exc))
 
 
@@ -2864,6 +3292,120 @@ async def assign_ordered_performer_spender(
     except Exception as exc:
         logger.exception("Failed to assign spender")
         return OrderedPerformerActionResponse(success=False, error=str(exc))
+
+
+# Orders that can still take items: nothing in them has been bought, or
+# only some of it.
+MOVE_TARGET_STATUSES = ("pending", "incomplete")
+
+
+@router.post("/performers/{performer_id}/move", response_model=MoveOrderItemResponse)
+async def move_ordered_performer(
+    performer_id: int,
+    request: MoveOrderItemRequest,
+) -> MoveOrderItemResponse:
+    """Move an item that hasn't been bought to another pending or incomplete order,
+    or to a new one.
+
+    Returns the order the item came from.
+    """
+    ensure_orders_schema()
+
+    try:
+        with create_orders_session() as session:
+            performer = session.execute(
+                sa_select(OrderedPerformerModel).where(
+                    OrderedPerformerModel.id == performer_id
+                )
+            ).scalar_one_or_none()
+            if not performer:
+                return MoveOrderItemResponse(success=False, error="Order item not found")
+            if performer.status == "completed":
+                return MoveOrderItemResponse(
+                    success=False, error="Bought items can't be moved"
+                )
+            if performer.status == "processing":
+                return MoveOrderItemResponse(
+                    success=False, error="This item is being bought"
+                )
+            if performer.order_id == request.order_id:
+                return MoveOrderItemResponse(
+                    success=False, error="The item is already in that order"
+                )
+
+            source = session.execute(
+                sa_select(OrderModel).where(OrderModel.id == performer.order_id)
+            ).scalar_one_or_none()
+            if not source:
+                return MoveOrderItemResponse(success=False, error="Order not found")
+
+            if request.order_id is None:
+                target = OrderModel(
+                    site_id=performer.site_id,
+                    order_type=source.order_type,
+                    status="pending",
+                )
+                session.add(target)
+                session.flush()
+            else:
+                target = session.execute(
+                    sa_select(OrderModel).where(OrderModel.id == request.order_id)
+                ).scalar_one_or_none()
+            if not target:
+                return MoveOrderItemResponse(
+                    success=False, error="Target order not found"
+                )
+            if target.status not in MOVE_TARGET_STATUSES:
+                return MoveOrderItemResponse(
+                    success=False,
+                    error="Items can only move to a pending or incomplete order",
+                )
+            if (
+                target.site_id != performer.site_id
+                or target.order_type != source.order_type
+            ):
+                return MoveOrderItemResponse(
+                    success=False,
+                    error="That order is for a different site or order type",
+                )
+
+            performer.order_id = target.id
+            performer.touch()
+            session.flush()
+
+            source_items: list[OrderedPerformerModel] = []
+            for order in (source, target):
+                items = list(
+                    session.execute(
+                        sa_select(OrderedPerformerModel)
+                        .where(OrderedPerformerModel.order_id == order.id)
+                        .order_by(OrderedPerformerModel.created_at.asc())
+                    )
+                    .scalars()
+                    .all()
+                )
+                order.status = _derive_order_status(items)
+                order.total_price = _recalculate_order_total(items)
+                order.touch()
+                if order is source:
+                    source_items = items
+
+            rem_price, spent_price = _calculate_item_price_breakdown(source_items)
+            summary = _build_order_summary(
+                source,
+                len(source_items),
+                remaining_price=rem_price,
+                spent_price=spent_price,
+            )
+            return MoveOrderItemResponse(
+                success=True,
+                order=summary,
+                items=_build_order_items(source_items),
+                target_order_id=target.id,
+            )
+    except Exception as exc:
+        logger.exception("Failed to move order item")
+        return MoveOrderItemResponse(success=False, error=str(exc))
 
 
 @router.delete("/performers/{performer_id}", response_model=OrderDetailResponse)

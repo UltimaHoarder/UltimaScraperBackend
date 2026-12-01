@@ -13,6 +13,7 @@ Count = Annotated[int | None, Query(ge=0, le=2**63-1)]
 def favourite_filters(
     availability: Availability | None = None,
     active_only: bool = False, performer: TriState = "none", subscribed: TriState = "none",
+    downloaded: TriState = "none",
     sex: Identity = None, gender: Identity = None,
     profile_type: Identity = None, sexual_content: Identity = None,
     min_price: Number = None, max_price: Number = None,

@@ -71,6 +71,15 @@ class DriveSelectionResult:
 
 
 @dataclass(frozen=True)
+class KeptFolder:
+    """Another of a performer's folders, read for finished files only."""
+
+    root: Path
+    relative_path: Path
+    site_name: str = ""
+
+
+@dataclass(frozen=True)
 class UserDirectorySelection:
     """Represents the chosen drive and performer root for user-scoped downloads."""
 
@@ -80,32 +89,41 @@ class UserDirectorySelection:
     performer_username: str = ""
     requires_full_directory_render: bool = False
     site_name: str = ""
-    # The performer's folder under a find-only alias: read for finished files only.
+    # The performer's other folders (a find-only alias, or mounts it spilled
+    # from or to): read for finished files only. kept_* is the first of them.
     kept_root: Path | None = None
     kept_relative_path: Path | None = None
     kept_site_name: str = ""
+    kept_folders: tuple[KeptFolder, ...] = ()
 
     @cached_property
     def absolute_path(self) -> Path:
         return (self.root / self.performer_relative_path).resolve()
 
-    def kept_directory_for(self, directory: Path, base: Path) -> Path | None:
-        """Where ``directory``, under the download ``base``, sits in the find-only folder."""
-        if (
-            self.kept_root is None
-            or self.kept_relative_path is None
-            or not directory.is_relative_to(base)
-        ):
-            return None
+    def kept_directories_for(self, directory: Path, base: Path) -> list[Path]:
+        """Where ``directory``, under the download ``base``, sits in each other folder."""
+        if not directory.is_relative_to(base):
+            return []
         relative = directory.relative_to(base)
-        if self.requires_full_directory_render:
-            return self.kept_root / Path(
-                *(
-                    self.kept_site_name if part == self.site_name else part
-                    for part in relative.parts
+        folders = self.kept_folders or (
+            (KeptFolder(self.kept_root, self.kept_relative_path, self.kept_site_name),)
+            if self.kept_root is not None and self.kept_relative_path is not None
+            else ()
+        )
+        directories = []
+        for folder in folders:
+            if self.requires_full_directory_render:
+                directories.append(
+                    folder.root
+                    / Path(*(folder.site_name if part == self.site_name else part for part in relative.parts))
                 )
-            )
-        return self.kept_root / self.kept_relative_path / relative
+            else:
+                directories.append(folder.root / folder.relative_path / relative)
+        return directories
+
+    def kept_directory_for(self, directory: Path, base: Path) -> Path | None:
+        directories = self.kept_directories_for(directory, base)
+        return directories[0] if directories else None
 
 
 @dataclass(frozen=True)
@@ -225,23 +243,39 @@ def select_user_destination(
     config: UltimaScraperCollectionConfig | None = None,
     required_space: int = 0,
     ignore_space_requirements: bool = False,
+    reservation_key: str | None = None,
 ) -> UserDirectorySelection:
-    """Select the destination drive and directory format for a user's downloads."""
+    """Select the destination drive and directory format for a user's downloads.
+
+    With ``reservation_key``, ``required_space`` is reserved on the chosen drive
+    (see drive_reservations), so other tasks on this host leave room for it.
+    """
 
     setup = _resolve_download_setup(user_manager, config=config)
     drive_directories = flatten_drive_directories(setup)
     if not drive_directories:
         raise DriveSelectionError("No download directories configured")
 
-    return _select_user_destination_from_setup(
-        setup,
-        drive_directories=drive_directories,
-        user_id=user_id,
-        usernames=usernames,
-        site_name=site_name,
-        required_space=required_space,
-        ignore_space_requirements=ignore_space_requirements,
-    )
+    def select() -> UserDirectorySelection:
+        return _select_user_destination_from_setup(
+            setup,
+            drive_directories=drive_directories,
+            user_id=user_id,
+            usernames=usernames,
+            site_name=site_name,
+            required_space=required_space,
+            ignore_space_requirements=ignore_space_requirements,
+            reservation_key=reservation_key,
+        )
+
+    if reservation_key is None:
+        return select()
+    from ultima_scraper_backend.job_system import drive_reservations
+
+    with drive_reservations.choosing():
+        selection = select()
+        drive_reservations.reserve(reservation_key, selection.root, required_space)
+    return selection
 
 
 def select_user_directory(
@@ -521,6 +555,7 @@ def _select_user_destination_from_setup(
     site_name: str,
     required_space: int,
     ignore_space_requirements: bool = False,
+    reservation_key: str | None = None,
 ) -> UserDirectorySelection:
     normalized_usernames = _normalize_usernames(user_id, usernames)
     find_only = {
@@ -532,9 +567,15 @@ def _select_user_destination_from_setup(
 
     listings: dict[Path, list[str]] = {}
 
-    def find(accepts: Callable[[Path], bool]) -> UserDirectorySelection | None:
+    def find(
+        accepts: Callable[[Path], bool], skip_roots: frozenset[Path] = frozenset()
+    ) -> UserDirectorySelection | None:
         return _find_existing_user_directory(
-            drive_directories=drive_directories,
+            drive_directories=[
+                drive_dir
+                for drive_dir in drive_directories
+                if drive_dir.path.expanduser() not in skip_roots
+            ],
             directory_formats=[setup.directory_format, *setup.alt_directory_formats],
             site_name=site_name,
             usernames=normalized_usernames,
@@ -544,29 +585,58 @@ def _select_user_destination_from_setup(
             listings=listings,
         )
 
-    existing = find(lambda relative: not in_find_only(relative))
-    # Also once the new folder exists, or files not yet reached fetch again.
-    kept = find(in_find_only) if find_only else None
-    kept_fields = (
-        {
-            "kept_root": kept.root,
-            "kept_relative_path": kept.performer_relative_path,
-            "kept_site_name": kept.site_name,
-        }
-        if kept is not None
-        else {}
-    )
+    drives_by_root = {
+        drive_dir.path.expanduser(): drive_dir for drive_dir in drive_directories
+    }
+
+    def has_room(selection: UserDirectorySelection) -> bool:
+        drive_dir = drives_by_root.get(selection.root)
+        return (
+            ignore_space_requirements
+            or drive_dir is None
+            or _drive_has_room(drive_dir, required_space, exclude_reservation=reservation_key)
+        )
+
+    def writable(relative: Path) -> bool:
+        return not in_find_only(relative)
+
+    # Every folder the performer has, one per drive: after a spill (or two)
+    # their files are spread over several, and all of them are read.
+    folders: list[UserDirectorySelection] = []
+    for accepts in (writable, in_find_only) if find_only else (writable,):
+        seen_roots: set[Path] = set()
+        while (folder := find(accepts, frozenset(seen_roots))) is not None:
+            folders.append(folder)
+            seen_roots.add(folder.root)
+    writable_folders = [folder for folder in folders if writable(folder.performer_relative_path)]
+    # New files go to the first of the performer's folders with room; a full
+    # mount is still read, and only with none left is a new folder started.
+    existing = next((folder for folder in writable_folders if has_room(folder)), None)
+    full_roots = {folder.root for folder in writable_folders if folder is not existing}
+    first_full = writable_folders[0] if writable_folders and existing is None else None
+    kept_fields = _kept_fields([folder for folder in folders if folder is not existing])
     if existing is not None:
         return replace(existing, **kept_fields)
+    kept = folders[0] if folders else None
 
     selected_username = normalized_usernames[0]
     selected_root = _select_root_by_capacity(
-        drive_directories,
+        [
+            drive_dir
+            for drive_dir in drive_directories
+            if drive_dir.path.expanduser() not in full_roots
+        ],
         # Much of a performer's selection may already be in the find-only folder.
-        required_space=0 if kept is not None else required_space,
+        required_space=0 if kept is not None and not full_roots else required_space,
         ignore_space_requirements=ignore_space_requirements,
+        exclude_reservation=reservation_key,
     )
     if selected_root is None:
+        if first_full is not None:
+            raise DriveSelectionError(
+                f"No drive has room for {required_space} more bytes of {normalized_usernames[0]} "
+                f"while keeping its reserve; {first_full.root} is full"
+            )
         raise DriveSelectionError("No download directories satisfy space requirements")
 
     return UserDirectorySelection(
@@ -848,12 +918,53 @@ def _requires_full_directory_render(directory_format: Path) -> bool:
     )
 
 
+def _kept_fields(kept: list[UserDirectorySelection]) -> dict[str, object]:
+    if not kept:
+        return {}
+    return {
+        "kept_root": kept[0].root,
+        "kept_relative_path": kept[0].performer_relative_path,
+        "kept_site_name": kept[0].site_name,
+        "kept_folders": tuple(
+            KeptFolder(folder.root, folder.performer_relative_path, folder.site_name) for folder in kept
+        ),
+    }
+
+
+def _room_bytes(
+    drive_dir: _DriveDirectory, free_bytes: int, *, exclude_reservation: str | None = None
+) -> int:
+    """Free space a download may still use: less the drive's reserve and what
+    other running tasks on this host expect to write there."""
+    from ultima_scraper_backend.job_system import drive_reservations
+
+    reserve = _minimum_space_bytes(drive_dir.drive.minimum_space) or 0
+    pending = drive_reservations.reserved_on(drive_dir.path.expanduser(), exclude=exclude_reservation)
+    return free_bytes - reserve - pending
+
+
+def _drive_has_room(
+    drive_dir: _DriveDirectory, required_space: int, *, exclude_reservation: str | None = None
+) -> bool:
+    """Whether a drive holding a performer folder takes ``required_space`` more bytes
+    and keeps its reserve. A drive whose space can't be read counts as roomy, so a
+    flaky probe never moves a performer."""
+    try:
+        free_bytes = shutil.disk_usage(drive_dir.path.expanduser()).free
+    except OSError:
+        return True
+    return _room_bytes(drive_dir, free_bytes, exclude_reservation=exclude_reservation) >= required_space
+
+
 def _select_root_by_capacity(
     drive_directories: Iterable[_DriveDirectory],
     *,
     required_space: int,
     ignore_space_requirements: bool = False,
+    exclude_reservation: str | None = None,
 ) -> Path | None:
+    """The store drive with the most room that takes ``required_space`` and keeps
+    its reserve; overflow drives only when no other drive does."""
     best_primary: tuple[int, _DriveRootProbe] | None = None
     best_overflow: tuple[int, _DriveRootProbe] | None = None
     for drive_dir in drive_directories:
@@ -870,20 +981,18 @@ def _select_root_by_capacity(
             _log_unavailable_drive_root(prepared_root.root, exc)
             continue
 
-        free_bytes = usage.free
-        min_space_bytes = _minimum_space_bytes(drive_dir.drive.minimum_space)
-        below_minimum = min_space_bytes is not None and free_bytes < min_space_bytes
-        if not ignore_space_requirements:
-            if below_minimum and not drive_dir.drive.overflow:
-                continue
-            if required_space and free_bytes < required_space:
+        if ignore_space_requirements:
+            room = usage.free
+        else:
+            room = _room_bytes(drive_dir, usage.free, exclude_reservation=exclude_reservation)
+            if room < required_space:
                 continue
 
-        candidate = (free_bytes, prepared_root)
+        candidate = (room, prepared_root)
         if drive_dir.drive.overflow:
-            if best_overflow is None or free_bytes > best_overflow[0]:
+            if best_overflow is None or room > best_overflow[0]:
                 best_overflow = candidate
-        elif best_primary is None or free_bytes > best_primary[0]:
+        elif best_primary is None or room > best_primary[0]:
             best_primary = candidate
 
     best = best_primary or best_overflow

@@ -119,6 +119,7 @@ class DirectoryConfigInfo(BaseModel):
     store: bool
     scan_existing: bool
     overflow: bool
+    priority: int = 0
 
 
 class DirectoryConfigRequest(BaseModel):
@@ -130,6 +131,7 @@ class DirectoryConfigRequest(BaseModel):
     store: bool | None = None
     scan_existing: bool | None = None
     overflow: bool | None = None
+    priority: int | None = None
     target_backend_id: str | None = None
     expected_version: int | None = None
 
@@ -1222,6 +1224,7 @@ async def get_directory_config(
                     store=drive.store,
                     scan_existing=drive.scan_existing,
                     overflow=drive.overflow,
+                    priority=drive.priority,
                 ),
             )
 
@@ -1283,6 +1286,8 @@ async def update_directory_config(
         found_drive.scan_existing = request.scan_existing
     if request.overflow is not None:
         found_drive.overflow = request.overflow
+    if request.priority is not None:
+        found_drive.priority = request.priority
 
     # Save config
     try:
@@ -1325,6 +1330,7 @@ async def update_directory_config(
             store=found_drive.store,
             scan_existing=found_drive.scan_existing,
             overflow=found_drive.overflow,
+            priority=found_drive.priority,
         ),
         propagation=propagation,
     )

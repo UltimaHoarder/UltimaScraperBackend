@@ -239,6 +239,13 @@ class TerminalJobReconciler:
                 logger.info("Compacted task history of %d finished jobs", compacted)
         except Exception:
             logger.exception("Task history compaction failed; full history retained")
+        try:
+            from ..database.job_media_access import run_prune_cycle
+            pruned = await asyncio.to_thread(run_prune_cycle)
+            if pruned:
+                logger.info("Pruned %d read or expired job media records", pruned)
+        except Exception:
+            logger.exception("Job media record pruning failed; records retained")
         return processed + retired
 
 

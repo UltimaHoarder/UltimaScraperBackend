@@ -79,6 +79,10 @@ class DownloadSettings(BaseModel):
     per_domain_concurrency: int = Field(default=8, gt=0, strict=True)
     head_concurrency: int = Field(default=64, gt=0, strict=True)
     buffer_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0, strict=True)
+    # Part requests in flight through one proxy tunnel, across every task,
+    # worker and backend, shared fairly between tasks (job_system.tunnel_permits).
+    # None: tunnel_permits.DEFAULT_TUNNEL_CONNECTIONS.
+    tunnel_connections: int | None = Field(default=None, gt=0, strict=True)
 
 
 class PluginProxyOwner(BaseModel):

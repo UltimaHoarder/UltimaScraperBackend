@@ -669,13 +669,15 @@ def _fetch_central_task_page_sync(
         global_session,
     )
 
-    normalized_state = state.strip().lower() if state else None
+    from ...job_system.models import task_state_filter
+
+    states = task_state_filter(state)
     normalized_task_type = normalize_task_type_filter(task_type)
 
     with global_session() as session:
         query = sql_select(CentralTaskModel).where(CentralTaskModel.job_id == job_id)
-        if normalized_state:
-            query = query.where(CentralTaskModel.status == normalized_state)
+        if states:
+            query = query.where(CentralTaskModel.status.in_(sorted(states)))
         if normalized_task_type:
             query = query.where(CentralTaskModel.task_type == normalized_task_type)
         if error_only:
@@ -1200,6 +1202,24 @@ async def _normalize_auth_id_for_site(
     return parsed_auth_id
 
 
+def _download_byte_budget(params: dict[str, Any]) -> int | None:
+    """The job-wide ``download_byte_budget`` param: None when absent (no limit).
+
+    A budget that is present but not a usable byte count downloads nothing new
+    rather than everything, as does a negative one.
+    """
+    raw_value = params.get("download_byte_budget")
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, bool):
+        return 0
+    try:
+        return max(int(str(raw_value).strip()), 0)
+    except (TypeError, ValueError):
+        logger.warning("Invalid download_byte_budget %r; downloading no new media", raw_value)
+        return 0
+
+
 async def _build_task_from_payload(
     payload: TaskPayload,
     backend_manager: BackendManager,
@@ -1287,6 +1307,7 @@ async def _build_task_from_payload(
         # Create tasks for ALL content types in the list
         # Each content type gets a scrape task + download task pair
         all_tasks: list[Task] = []
+        download_byte_budget = _download_byte_budget(params)
 
         for content_type_str in content_types:
             content_type = CONTENT_TYPE_MAP.get(content_type_str, ContentType.POSTS)
@@ -1303,6 +1324,9 @@ async def _build_task_from_payload(
                 rescrape_existing=rescrape_existing,
                 auth_id=auth_id,
                 ignore_space_requirements=task_ignore_space_requirements,
+                # A budgeted job is a hosted front end's: keep what it scraped
+                # for /tenancy/jobs/{job_id}/media.
+                record_media_access=download_byte_budget is not None,
             )
             all_tasks.append(scrape_task)
 
@@ -1316,6 +1340,7 @@ async def _build_task_from_payload(
                 content_type=content_type,  # Same content type as scrape
                 auth_id=auth_id,
                 ignore_space_requirements=task_ignore_space_requirements,
+                download_byte_budget=download_byte_budget,
             )
             download_task.depends_on = [
                 scrape_task.task_id
@@ -1495,6 +1520,37 @@ async def _build_task_from_payload(
         )
         return task
 
+    elif task_type_str == "scrape_paid_subscription_messages":
+        from ...job_system.paid_subscription_messages import (
+            build_paid_subscription_messages_task,
+            supports_paid_subscription_messages,
+        )
+
+        site_name = normalize_supported_site_name(params.get("site", "OnlyFans"))
+        if not supports_paid_subscription_messages(site_name):
+            logger.warning(
+                "scrape_paid_subscription_messages is not available for %s: "
+                "its API cannot list expired subscriptions",
+                site_name,
+            )
+            return None
+        raw_auth_id = params.get("auth_id")
+        if raw_auth_id is None:
+            logger.warning("scrape_paid_subscription_messages task requires auth_id")
+            return None
+        auth_id = await _normalize_auth_id_for_site(
+            site_name, raw_auth_id, backend_manager
+        )
+        if auth_id is None:
+            logger.warning("scrape_paid_subscription_messages task received invalid auth_id")
+            return None
+        return build_paid_subscription_messages_task(
+            site_name=site_name,
+            auth_id=auth_id,
+            download_media=normalize_bool(params.get("download_media"), default=True),
+            ignore_space_requirements=task_ignore_space_requirements,
+        )
+
     elif task_type_str == "download_media":
         site_name = normalize_supported_site_name(params.get("site", "OnlyFans"))
         user_id_raw = params.get("user_id")
@@ -1565,6 +1621,7 @@ async def _build_task_from_payload(
                     content_type=content_type,
                     auth_id=auth_id,
                     ignore_space_requirements=task_ignore_space_requirements,
+                    download_byte_budget=_download_byte_budget(params),
                 )
             )
 
@@ -3453,11 +3510,23 @@ async def get_job_tasks(
     if await run_database_call(ledger.job, job_id) is not None:
         ledger_cursor = cursor if isinstance(cursor, str) else ""
         after = ledger_cursor.removeprefix("ledger:") if ledger_cursor.startswith("ledger:") else ""
-        page = await run_database_call(ledger.task_page, job_id, after=after,
-            offset=0 if after else effective_offset, limit=effective_limit)
+        page_offset = 0 if after else effective_offset
+        if effective_state or effective_task_type or effective_error_only:
+            page = await run_database_call(
+                ledger.filtered_task_page,
+                job_id,
+                lambda payload: task_detail_matches_filters(
+                    task_to_detail(Task.from_dict(payload)), state=effective_state,
+                    task_type=effective_task_type, error_only=effective_error_only),
+                after=after,
+                offset=page_offset,
+                limit=effective_limit,
+                scan_budget=effective_limit * JobStorage.TASK_PAGE_SCAN_MULTIPLIER,
+            )
+        else:
+            page = await run_database_call(ledger.task_page, job_id, after=after,
+                offset=page_offset, limit=effective_limit)
         details = [task_to_detail(Task.from_dict(payload)) for payload in page["tasks"]]
-        details = [detail for detail in details if task_detail_matches_filters(
-            detail, state=effective_state, task_type=effective_task_type, error_only=effective_error_only)]
         return TaskPageResponse(**{**page, "tasks": details}, offset=effective_offset, limit=effective_limit)
 
     raw_cursor = cursor if isinstance(cursor, str) else None

@@ -13,7 +13,7 @@ import hashlib
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,8 @@ class RemoteStore:
     # The performer's find-only folder on the owner, which is never written to.
     kept_root: str | None = None
     kept_relative_path: str | None = None
+    # All of the performer's other folders on the owner, (root, relative path).
+    kept_folders: list[tuple[str, str]] = field(default_factory=list)
 
     def holds(self, local_path: str | Path) -> bool:
         return Path(local_path).is_relative_to(self.local_root)
@@ -56,18 +58,22 @@ class RemoteStore:
         return kept_path
 
     async def _kept_copy(self, local: Path) -> str | None:
-        """The owner's path to this same file in the find-only folder, if it has one."""
+        """The owner's path to this same file in another of the performer's folders, if it has one."""
         performer_folder = self.local_root / self.selection.performer_relative_path
-        if (
-            self.kept_root is None
-            or self.kept_relative_path is None
-            or not local.is_relative_to(performer_folder)
-        ):
+        folders = self.kept_folders or (
+            [(self.kept_root, self.kept_relative_path)]
+            if self.kept_root is not None and self.kept_relative_path is not None
+            else []
+        )
+        if not folders or not local.is_relative_to(performer_folder):
             return None
-        path = f"{self.kept_relative_path}/{local.relative_to(performer_folder).as_posix()}"
-        state = await self.client.file_state(root=self.kept_root, path=path)
-        if state.get("exists") and state.get("size") == local.stat().st_size:
-            return f"{self.kept_root}/{path}"
+        relative = local.relative_to(performer_folder).as_posix()
+        size = local.stat().st_size
+        for root, relative_path in folders:
+            path = f"{relative_path}/{relative}"
+            state = await self.client.file_state(root=root, path=path)
+            if state.get("exists") and state.get("size") == size:
+                return f"{root}/{path}"
         return None
 
 
@@ -112,6 +118,9 @@ class Offload:
                 selection=selection,
                 kept_root=answer.get("kept_root"),
                 kept_relative_path=answer.get("kept_relative_path"),
+                kept_folders=[
+                    (folder["root"], folder["relative_path"]) for folder in answer.get("kept_folders") or []
+                ],
             )
         raise OffloadError("No backend can keep these files: " + "; ".join(errors or ["none reachable"]))
 

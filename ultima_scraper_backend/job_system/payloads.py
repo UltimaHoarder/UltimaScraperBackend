@@ -60,10 +60,16 @@ class ScrapeTaskPayload(DefaultPayload):
     paid_content_feed: bool = False  # Pull from auth.get_paid_content() instead of performer endpoints
     paid_content_performer: str | None = None  # Optional username/user_id filter for paid feed
     paid_content_types: list[str] | None = None  # Optional paid-feed content type filter
+    # On a subscriptions scrape: queue a messages scrape for every paid
+    # subscription (active or expired); download_media also queues downloads.
+    paid_subscription_messages: bool = False
     conclusive_miss_threshold: int | None = (
         None  # Number of distinct 404 misses across routes before early-exiting
     )
     max_route_hops: int | None = None  # Max number of route hops to assign to the task
+    # Keep what the account was shown past the job, for a hosted front end
+    # (database/job_media_access.py). Set for jobs given a download_byte_budget.
+    record_media_access: bool = False
 
 
 class DownloadTaskPayload(DefaultPayload):
@@ -78,6 +84,10 @@ class DownloadTaskPayload(DefaultPayload):
     media_ids: list[int] | None = (
         None  # Specific content IDs to download (optional - downloads all if not provided)
     )
+    # Bytes of media not yet in the archive that the whole job may download,
+    # shared by all its download tasks (database/download_budget.py). Media
+    # already downloaded are always placed. None: no limit; 0: none at all.
+    download_byte_budget: int | None = Field(default=None, ge=0)
 
 
 class APICommandTaskPayload(BaseModel):

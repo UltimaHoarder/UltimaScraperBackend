@@ -169,9 +169,11 @@ def build_task(
     paid_content_types: list[str] | None = None,
     conclusive_miss_threshold: int | None = None,
     max_route_hops: int | None = None,
+    record_media_access: bool = False,
     # Download-specific
     media_ids: list[int] | None = None,
     ignore_space_requirements: bool = False,
+    download_byte_budget: int | None = None,
     # API command-specific
     command: str | None = None,
     args: dict[str, Any] | None = None,
@@ -192,6 +194,10 @@ def build_task(
         save_to_db: Save scraped data to database (scrape only)
         rescrape_existing: Flush API cache to re-fetch all content (scrape only)
         media_ids: Specific media IDs to download (download only)
+        download_byte_budget: Bytes of new media the whole job may download,
+            shared by its download tasks; None for no limit (download only)
+        record_media_access: Keep what the account was shown past the job,
+            for a hosted front end (scrape only)
         command: API command name (api_command only)
         args: API command arguments (api_command only)
 
@@ -224,6 +230,7 @@ def build_task(
                 conclusive_miss_threshold=conclusive_miss_threshold,
                 max_route_hops=max_route_hops,
                 ignore_space_requirements=ignore_space_requirements,
+                record_media_access=record_media_access,
             )
         case TaskType.DOWNLOAD:
             return _build_download_task(
@@ -236,6 +243,7 @@ def build_task(
                 max_items=max_items,
                 media_ids=media_ids,
                 ignore_space_requirements=ignore_space_requirements,
+                download_byte_budget=download_byte_budget,
             )
         case TaskType.API_COMMAND:
             return _build_api_command_task(
@@ -273,6 +281,7 @@ def _build_scrape_task(
     conclusive_miss_threshold: int | None = None,
     max_route_hops: int | None = None,
     ignore_space_requirements: bool,
+    record_media_access: bool = False,
 ) -> Task:
     """Build a scrape task."""
     if user_id is None:
@@ -302,6 +311,7 @@ def _build_scrape_task(
         conclusive_miss_threshold=conclusive_miss_threshold,
         max_route_hops=max_route_hops,
         ignore_space_requirements=ignore_space_requirements,
+        record_media_access=record_media_access,
     )
 
     return Task(
@@ -326,6 +336,7 @@ def _build_download_task(
     max_items: int | None,
     media_ids: list[int] | None,
     ignore_space_requirements: bool,
+    download_byte_budget: int | None = None,
 ) -> Task:
     """Build a download task."""
     if user_id is None:
@@ -341,6 +352,7 @@ def _build_download_task(
         max_items=max_items,
         media_ids=media_ids,
         ignore_space_requirements=ignore_space_requirements,
+        download_byte_budget=download_byte_budget,
     )
 
     return Task(

@@ -509,6 +509,8 @@ class PostgreSQLWriteExecutor:
             return await asyncio.to_thread(self._upsert_invalid_users, commands, site)
         if operation == DatabaseWriteOperation.FINALIZE_DOWNLOAD:
             return await asyncio.to_thread(self._finalize_downloads, commands, site)
+        if operation == DatabaseWriteOperation.DOWNLOAD_BYTE_BUDGET:
+            return await asyncio.to_thread(self._download_budgets, commands, site)
         if operation == DatabaseWriteOperation.UPDATE_DRM_STREAMS:
             return await asyncio.to_thread(self._update_drm_streams, commands, site)
         if operation == DatabaseWriteOperation.SYNC_JOB_STATUS:
@@ -883,6 +885,9 @@ class PostgreSQLWriteExecutor:
                             "items_saved": saved,
                             "errors": errors,
                         }
+                from .job_media_access import flush as flush_media_access
+
+                flush_media_access(session)
                 session.commit()
             except Exception:
                 session.rollback()
@@ -1241,7 +1246,27 @@ class PostgreSQLWriteExecutor:
                     for command in pending:
                         payload = command.payload
                         media_ids = [int(value) for value in payload.get("media_ids") or ()]
-                        marked = manager.mark_media_downloaded(media_ids, session=session)
+                        tracked = _postgres_session(session) and bool(media_ids)
+                        newly_downloaded: list[int] = []
+                        marked = (
+                            manager.mark_media_downloaded(
+                                media_ids, session=session, newly_downloaded=newly_downloaded
+                            )
+                            if tracked
+                            else manager.mark_media_downloaded(media_ids, session=session)
+                        )
+                        if newly_downloaded:
+                            from .job_media_access import stage_downloads
+
+                            attribution: Mapping[str, Any] = payload.get("attribution") or {}
+                            stage_downloads(
+                                session,
+                                site=_required_site(site),
+                                newly_downloaded=newly_downloaded,
+                                auth_user_id=attribution.get("auth_user_id"),
+                                job_id=attribution.get("job_id"),
+                                media_bytes=attribution.get("media_bytes"),
+                            )
                         user_updated = False
                         if payload.get("downloaded_at") is not None:
                             user_updated = (
@@ -1281,10 +1306,32 @@ class PostgreSQLWriteExecutor:
                             "filepaths": filepath_count,
                             "media_sizes": size_count,
                         }
+                from .job_media_access import flush as flush_media_access
+
+                flush_media_access(session)
                 session.commit()
             except Exception:
                 session.rollback()
                 raise
+        return results
+
+    def _download_budgets(
+        self,
+        commands: Sequence[DatabaseWriteCommand],
+        site: str | None,
+    ) -> Mapping[str, dict[str, Any]]:
+        from . import download_budget
+        from .write_receipts import receipt_batch
+
+        manager = self._site_manager(site)
+        results: dict[str, dict[str, Any]] = {}
+        with manager.get_session() as session:
+            with receipt_batch(session, commands, results) as pending:
+                for command in pending:
+                    results[command.command_id] = download_budget.apply(
+                        session, command.payload
+                    )
+            session.commit()
         return results
 
     def _update_drm_streams(

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import aclosing
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ....database.media_selection import (
@@ -14,13 +17,35 @@ from ....database.media_selection import (
     positive_budget,
 )
 from ....database.write_queue import DatabaseWriteOperation, stable_command_id
+from ....helpers.json_values import is_json_array, is_json_object
+from ... import drive_reservations
 from ...download_manager import DownloadManager, ResourceManager
 from ...drive_selection import DriveSelectionError, select_user_destination
-from ...models import TaskResult
+from ...models import TaskExecutionError, TaskResult
 from .utils import normalise_files
 
+if TYPE_CHECKING:
+    from ultima_scraper_backend.config import UltimaScraperCollectionConfig
 
-async def _write(writer, spec, **payload):
+    from ....database.write_queue import DatabaseWriteClient
+    from ....offload.remote import RemoteStore
+    from ...drive_selection import UserDirectorySelection
+    from ...metadata_models import ContentMetadata, MediaMetadata
+    from ...models import Task, TaskRunContext
+    from .handler import DatabaseBackedUser as _DatabaseBackedUserType
+
+logger = logging.getLogger(__name__)
+
+
+def _writes(context: TaskRunContext) -> DatabaseWriteClient:
+    if context.database_writes is None:
+        raise RuntimeError("Media selection needs this worker's database writer")
+    return context.database_writes
+
+
+async def _write(
+    writer: DatabaseWriteClient, spec: Mapping[str, Any], **payload: Any
+) -> dict[str, Any]:
     payload["spec"] = spec
     return await writer.submit(
         DatabaseWriteOperation.UPDATE_MEDIA_SELECTION,
@@ -35,9 +60,16 @@ async def _write(writer, spec, **payload):
 
 
 async def _archive_selection(
-    writer, spec, *, user_id, content_type, batch_size, max_items=None, content_ids=None
-):
-    cursor = None
+    writer: DatabaseWriteClient,
+    spec: Mapping[str, Any],
+    *,
+    user_id: int,
+    content_type: str,
+    batch_size: int,
+    max_items: int | None = None,
+    content_ids: list[int] | None = None,
+) -> None:
+    cursor: Any = None
     count = 0
     while max_items is None or count < max_items:
         limit = batch_size if max_items is None else min(batch_size, max_items - count)
@@ -58,17 +90,23 @@ async def _archive_selection(
 
 
 async def prepare_download_selection(
-    task, context, spec, *, content_type, batch_size, max_bytes
-):
+    task: Task,
+    context: TaskRunContext,
+    spec: Mapping[str, Any],
+    *,
+    content_type: str,
+    batch_size: int,
+    max_bytes: int,
+) -> dict[str, Any]:
     """Merge dependency selections in SQL, or stage the requested archive pages."""
-    writer = context.database_writes
+    writer = _writes(context)
     selected = False
     for dependency in task.depends_on:
         output = await context.storage.get_task_output(context.job.job_id, dependency)
-        if not isinstance(output, dict):
+        if not is_json_object(output):
             continue
         reference = output.get("media_selection")
-        if isinstance(reference, dict):
+        if is_json_object(reference):
             if len(task.depends_on) == 1:
                 return await _write(
                     writer,
@@ -78,7 +116,7 @@ async def prepare_download_selection(
                     source_task_id=dependency,
                 )
             selected = True  # An explicitly empty scrape must stay empty.
-            after = 0
+            after: int = 0
             while True:
                 page = await _write(
                     writer,
@@ -99,16 +137,16 @@ async def prepare_download_selection(
         # Previously queued tasks already contain a legacy full Redis blob. Drain
         # that format without creating another whole-profile ID/URL mapping.
         raw = output.get("media_urls", output.get("content_by_auth"))
-        if not isinstance(raw, (dict, list)):
+        if not (is_json_object(raw) or is_json_array(raw)):
             continue
         entries = normalise_files(raw)
         for start in range(0, len(entries), batch_size):
             batch = entries[start : start + batch_size]
             ids = sorted(
                 {
-                    int(entry["content_id"])
+                    int(content_id)
                     for entry in batch
-                    if entry.get("content_id") is not None
+                    if (content_id := entry.get("content_id")) is not None
                 }
             )
             if not ids:
@@ -123,9 +161,9 @@ async def prepare_download_selection(
                 content_ids=ids,
             )
             urls = [
-                {"media_id": int(entry["media_id"]), "url": str(entry["url"])}
+                {"media_id": int(media_id), "url": str(url)}
                 for entry in batch
-                if entry.get("media_id") and entry.get("url")
+                if (media_id := entry.get("media_id")) and (url := entry.get("url"))
             ]
             if urls:
                 await _write(
@@ -149,17 +187,19 @@ async def prepare_download_selection(
     return await _write(writer, spec, action="seal")
 
 
-async def prepare_paid_feed_selection(task, context, spec):
+async def prepare_paid_feed_selection(
+    task: Task, context: TaskRunContext, spec: Mapping[str, Any]
+) -> dict[str, Any]:
     """A paid download consumes exactly its completed producer's selection."""
     if len(task.depends_on) != 1:
         raise ValueError("Paid-feed downloads require one scrape dependency")
     dependency = task.depends_on[0]
     output = await context.storage.get_task_output(context.job.job_id, dependency)
-    reference = output.get("media_selection") if isinstance(output, dict) else None
-    if not isinstance(reference, dict) or not reference.get("selection_id"):
+    reference = output.get("media_selection") if is_json_object(output) else None
+    if not is_json_object(reference) or not reference.get("selection_id"):
         raise ValueError("Paid-feed scrape has no durable media selection")
     return await _write(
-        context.database_writes,
+        _writes(context),
         spec,
         action="adopt",
         source_id=reference["selection_id"],
@@ -168,12 +208,17 @@ async def prepare_paid_feed_selection(task, context, spec):
 
 
 async def _paid_download_targets(
-    store, selection_id, *, db_manager, authed, site_name, batch_size
-):
-    from ...models import TaskExecutionError
+    store: MediaSelectionStore,
+    selection_id: str,
+    *,
+    db_manager: Any,
+    authed: Any,
+    site_name: str,
+    batch_size: int,
+) -> AsyncGenerator[tuple[_DatabaseBackedUserType, Any, str]]:
     from .handler import DatabaseBackedUser, db_user_alias_usernames, load_db_user
 
-    after = None
+    after: tuple[Any, ...] | None = None
     while True:
         page = await asyncio.to_thread(
             store.download_target_page, selection_id, after=after, limit=batch_size
@@ -196,48 +241,240 @@ async def _paid_download_targets(
         after = page[-1]
 
 
-async def download_selected_media(*, context, config, **kwargs):
+def _already_downloaded(media: MediaMetadata) -> bool:
+    """The archive already holds this media (SQL page rows carry ``downloaded``)."""
+    return bool(media.__raw__.get("downloaded"))
+
+
+def _estimated_bytes(media: MediaMetadata) -> int:
+    size = int(media.size or 0)
+    if size > 0:
+        return size
+    drm = media.drm_media
+    if drm is None:
+        return 0
+    return sum(int(getattr(drm, name, 0) or 0) for name in ("video_size", "audio_size"))
+
+
+async def _admit_within_budget(
+    context: TaskRunContext,
+    task: Task,
+    spec: Mapping[str, Any],
+    page: list[ContentMetadata],
+    budget: int,
+) -> tuple[list[ContentMetadata], dict[int, int], int]:
+    """Keep media already downloaded, and new media while the job's budget lasts.
+
+    Returns the kept page, the admitted new media with the bytes reserved for
+    each, and how many media were left out.
+    """
+    new = [media for content in page for media in content.medias if not _already_downloaded(media)]
+    if not new:
+        return page, {}, 0
+    payload = {
+        "action": "claim",
+        "job_id": context.job.job_id,
+        "budget_bytes": int(budget),
+        "media": [[int(media.media_id), _estimated_bytes(media)] for media in new],
+    }
+    claimed = await _writes(context).submit(
+        DatabaseWriteOperation.DOWNLOAD_BYTE_BUDGET,
+        payload,
+        site=spec["site"],
+        command_id=stable_command_id(
+            "download-budget-claim-v1",
+            task.task_id,
+            json.dumps(payload, sort_keys=True, separators=(",", ":")),
+        ),
+    )
+    accepted = {int(media_id) for media_id in claimed.get("admitted") or ()}
+    admitted = {
+        int(media.media_id): _estimated_bytes(media)
+        for media in new
+        if int(media.media_id) in accepted
+    }
+    kept: list[ContentMetadata] = []
+    refused = 0
+    for content in page:
+        medias = [
+            media
+            for media in content.medias
+            if _already_downloaded(media) or int(media.media_id) in admitted
+        ]
+        refused += len(content.medias) - len(medias)
+        if medias:
+            content.medias = medias
+            kept.append(content)
+    if refused:
+        logger.info(
+            "Job %s download budget is spent: left out %d new media of task %s",
+            context.job.job_id, refused, task.task_id,
+        )
+    return kept, admitted, refused
+
+
+async def _charge_budget(
+    context: TaskRunContext,
+    task: Task,
+    spec: Mapping[str, Any],
+    admitted: dict[int, int],
+    download_results: Iterable[Mapping[str, Any]],
+) -> None:
+    """Correct the job's total from the estimates to the bytes written."""
+    written = sum(
+        int(result.get("bytes_written") or 0)
+        for result in download_results
+        if result.get("status") == "downloaded"
+        and int(result.get("media_id") or 0) in admitted
+    )
+    delta = written - sum(admitted.values())
+    if delta == 0:
+        return
+    payload = {
+        "action": "charge",
+        "job_id": context.job.job_id,
+        "delta": delta,
+        "media": sorted(admitted),
+    }
+    await _writes(context).submit(
+        DatabaseWriteOperation.DOWNLOAD_BYTE_BUDGET,
+        payload,
+        site=spec["site"],
+        command_id=stable_command_id(
+            "download-budget-charge-v1",
+            task.task_id,
+            json.dumps(payload, sort_keys=True, separators=(",", ":")),
+        ),
+    )
+
+
+class _SpaceReservation:
+    """The drive space this task reserved for what it still has to write: on
+    this host, or on the backend that keeps its files (see drive_reservations)."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        self.remote: RemoteStore | None = None
+
+    async def consume(self, written: int) -> None:
+        if written <= 0:
+            return
+        try:
+            if self.remote is not None:
+                await self.remote.client.reservation(self.key, written=written)
+            else:
+                await asyncio.to_thread(drive_reservations.consume, self.key, written)
+        except Exception:
+            logger.warning("Could not count down the space reserved for %s", self.key, exc_info=True)
+
+    async def release(self) -> None:
+        try:
+            if self.remote is not None:
+                await self.remote.client.reservation(self.key, release=True)
+            await asyncio.to_thread(drive_reservations.release, self.key)
+        except Exception:
+            # It expires on its own (drive_reservations.EXPIRY_SECONDS).
+            logger.warning("Could not release the space reserved for %s", self.key, exc_info=True)
+
+
+async def download_selected_media(
+    *,
+    context: TaskRunContext,
+    config: UltimaScraperCollectionConfig,
+    task: Task,
+    user: Any,
+    db_user: Any,
+    db_manager: Any,
+    authed: Any,
+    content_type: str,
+    resolved_auth_id: int | None,
+) -> TaskResult:
     """Download into this backend's drives, or for another backend to keep."""
     from ....offload.remote import open_offload
 
+    reservation = _SpaceReservation(str(task.task_id))
     async with open_offload(config, getattr(context, "redis", None)) as offload:
-        return await _download_selected_media(context=context, config=config, offload=offload, **kwargs)
+        try:
+            return await _download_selected_media(
+                context=context,
+                config=config,
+                task=task,
+                user=user,
+                db_user=db_user,
+                db_manager=db_manager,
+                authed=authed,
+                content_type=content_type,
+                resolved_auth_id=resolved_auth_id,
+                offload=offload,
+                reservation=reservation,
+            )
+        finally:
+            await reservation.release()
 
 
-async def _destination(offload, **request):
-    """This backend's drive for a performer, or the owner's when it has none."""
+async def destination(
+    offload: Any,
+    reservation: _SpaceReservation | None = None,
+    *,
+    user_id: int,
+    usernames: list[str],
+    site_name: str,
+    user_manager: Any,
+    config: UltimaScraperCollectionConfig,
+    required_space: int,
+    ignore_space_requirements: bool = False,
+) -> tuple[UserDirectorySelection, Any]:
+    """This backend's drive for a performer, or the owner's when it has none.
+
+    With a ``reservation``, the space the task needs is held on that drive."""
+    key = None if reservation is None else reservation.key
     if offload is None:
-        return await asyncio.to_thread(select_user_destination, **request), None
+        selection = await asyncio.to_thread(
+            select_user_destination,
+            user_id=user_id,
+            usernames=usernames,
+            site_name=site_name,
+            user_manager=user_manager,
+            config=config,
+            required_space=required_space,
+            ignore_space_requirements=ignore_space_requirements,
+            reservation_key=key,
+        )
+        return selection, None
     from ....offload.client import OffloadError
 
     try:
         remote = await offload.destination(
-            site_name=request["site_name"],
-            user_id=request["user_id"],
-            usernames=list(request["usernames"]),
-            required_space=request["required_space"],
-            ignore_space_requirements=request["ignore_space_requirements"],
+            site_name=site_name,
+            user_id=user_id,
+            usernames=list(usernames),
+            required_space=required_space,
+            ignore_space_requirements=ignore_space_requirements,
+            reservation_key=key,
         )
     except OffloadError as exc:
         raise DriveSelectionError(str(exc)) from exc
+    if reservation is not None:
+        reservation.remote = remote
     return remote.selection, remote
 
 
 async def _download_selected_media(
     *,
-    task,
-    context,
-    user,
-    db_user,
-    db_manager,
-    authed,
-    config,
-    content_type,
-    resolved_auth_id,
-    offload,
-):
+    task: Task,
+    context: TaskRunContext,
+    user: Any,
+    db_user: Any,
+    db_manager: Any,
+    authed: Any,
+    config: UltimaScraperCollectionConfig,
+    content_type: str,
+    resolved_auth_id: int | None,
+    offload: Any,
+    reservation: _SpaceReservation,
+) -> TaskResult:
     from .handler import (
-        _download_content_batch,
+        download_content_batch,
         proxy_route_fields,
         resolve_proxy_url,
     )
@@ -287,6 +524,8 @@ async def _download_selected_media(
     if paid_feed:
         totals = await asyncio.to_thread(store.feed_download_totals, input_selection_id)
     else:
+        if user is None:
+            raise TaskExecutionError("A performer download needs its performer")
         totals = await asyncio.to_thread(
             store.download_totals,
             input_selection_id,
@@ -294,8 +533,9 @@ async def _download_selected_media(
             content_type=content_type,
             auth_id=selection_auth_id,
         )
-        selection, remote = await _destination(
+        selection, remote = await destination(
             offload,
+            reservation,
             user_id=user_id,
             usernames=user.get_usernames(),
             site_name=task.site_name,
@@ -345,16 +585,20 @@ async def _download_selected_media(
         expected_bytes=totals["bytes"],
         progress_total=totals["count"] + totals.get("drm", 0),
     )
-    failure_breakdown = {}
-    staging_directories = set()
+    # A job-wide budget for new media (database/download_budget.py).
+    byte_budget = getattr(task.payload, "download_byte_budget", None)
+    if byte_budget is not None:
+        counters["budget_skipped"] = 0
+    failure_breakdown: dict[str, int] = {}
+    staging_directories: set[str] = set()
     after = 0
 
-    def outcome():
+    def outcome() -> TaskResult:
         return TaskResult(
             success=True,
             message=(
                 f"Downloaded {counters['successful']} paid-feed file(s)"
-                if paid_feed
+                if paid_feed or selection is None
                 else f"Downloaded {counters['successful']} file(s) to {selection.root}"
             ),
             output={
@@ -388,7 +632,7 @@ async def _download_selected_media(
             },
         )
 
-    async def targets():
+    async def targets() -> AsyncGenerator[tuple[Any, Any, str]]:
         if not paid_feed:
             yield user, db_user, content_type
             return
@@ -410,20 +654,21 @@ async def _download_selected_media(
     task.result = outcome()
     await context.storage.persist_task(job_id=context.job.job_id, task=task)
     async with manager.session_scope(), aclosing(targets()) as target_stream:
-        async for user, db_user, content_type in target_stream:
-            user_id = int(user.id)
+        async for target_user, target_db_user, target_content_type in target_stream:
+            user_id = int(target_user.id)
             if paid_feed:
                 target_totals = await asyncio.to_thread(
                     store.download_totals,
                     input_selection_id,
                     user_id=user_id,
-                    content_type=content_type,
+                    content_type=target_content_type,
                     auth_id=selection_auth_id,
                 )
-                selection, remote = await _destination(
+                selection, remote = await destination(
                     offload,
+                    reservation,
                     user_id=user_id,
-                    usernames=user.get_usernames(),
+                    usernames=target_user.get_usernames(),
                     site_name=task.site_name,
                     user_manager=context.user_manager,
                     config=config,
@@ -438,7 +683,7 @@ async def _download_selected_media(
                     store.download_page,
                     input_selection_id,
                     user_id=user_id,
-                    content_type=content_type,
+                    content_type=target_content_type,
                     auth_id=selection_auth_id,
                     after=after,
                     limit=batch_size,
@@ -449,15 +694,29 @@ async def _download_selected_media(
                 after = max(
                     media.media_id for content in page for media in content.medias
                 )
-                result = await _download_content_batch(
+                admitted = {}
+                if byte_budget is not None:
+                    page, admitted, refused = await _admit_within_budget(
+                        context, task, spec, page, byte_budget
+                    )
+                    if refused:
+                        for key in ("budget_skipped", "items_processed", "skipped", "progress_units"):
+                            counters[key] += refused
+                    if not page:
+                        task.result = outcome()
+                        await context.storage.persist_task(job_id=context.job.job_id, task=task)
+                        continue
+                if selection is None:
+                    raise TaskExecutionError("No download destination was selected")
+                result = await download_content_batch(
                     task=task,
                     context=context,
-                    user=user,
-                    db_user=db_user,
+                    user=target_user,
+                    db_user=target_db_user,
                     authed=authed,
                     config=config,
                     content_metadatas=page,
-                    content_type=content_type,
+                    content_type=target_content_type,
                     destination_selection=selection,
                     remote_store=remote,
                     download_manager=manager,
@@ -465,7 +724,12 @@ async def _download_selected_media(
                     evidence_spec=spec,
                     proxy_url=proxy_url,
                 )
-                output = result.output or {}
+                await reservation.consume(int(result.metrics.get("bytes_written", 0) or 0))
+                output: dict[str, Any] = result.output or {}
+                if admitted:
+                    await _charge_budget(
+                        context, task, spec, admitted, output.get("download_results", [])
+                    )
                 categories = [
                     {
                         "kind": kind,
@@ -475,7 +739,7 @@ async def _download_selected_media(
                     for kind, preview in previews.items()
                 ]
                 await _write(
-                    context.database_writes,
+                    _writes(context),
                     spec,
                     action="evidence",
                     categories=categories,

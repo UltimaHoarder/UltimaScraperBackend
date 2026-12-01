@@ -1093,12 +1093,16 @@ class BaseDatabaseManager(ABC):
         self,
         media_ids: list[int],
         session: Session | None = None,
+        newly_downloaded: list[int] | None = None,
     ) -> int:
         """Mark media items as downloaded in the database.
 
         Args:
             media_ids: List of media IDs to mark as downloaded
             session: Optional session to use
+            newly_downloaded: When given, receives the IDs that were not yet
+                marked downloaded. Those rows stay locked until the caller's
+                transaction ends, so a concurrent job cannot claim them too.
 
         Returns:
             Number of media items updated
@@ -1119,6 +1123,19 @@ class BaseDatabaseManager(ABC):
             from sqlalchemy import update
             from sqlalchemy.engine import CursorResult
 
+            if newly_downloaded is not None:
+                newly_downloaded.extend(
+                    int(media_id)
+                    for media_id in session.execute(
+                        sa_select(MediaModel.id)
+                        .where(
+                            MediaModel.id.in_(media_ids),
+                            MediaModel.downloaded.isnot(True),
+                        )
+                        .order_by(MediaModel.id)
+                        .with_for_update()
+                    ).scalars()
+                )
             stmt = (
                 update(MediaModel)
                 .where(MediaModel.id.in_(media_ids))

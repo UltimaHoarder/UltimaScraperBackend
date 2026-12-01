@@ -41,24 +41,26 @@ def use_kept_copies(
     selection: UserDirectorySelection,
     base_destination: Path,
 ) -> None:
-    """Point items at finished files in a find-only folder, so nothing fetches them again.
+    """Point items at finished files in the performer's other folders, so nothing fetches them again.
 
     A copy of the wrong size is left alone and the item downloads to its own
-    folder, since a find-only folder is never written to.
+    folder, since the other folders are never written to.
     """
     for item in download_items:
         if not item.directory or not item.filename:
             continue
-        kept = selection.kept_directory_for(item.directory, base_destination)
-        if kept is None:
+        kept = selection.kept_directories_for(item.directory, base_destination)
+        if not kept:
             continue
-        item.kept_directory = kept
-        copy = kept / item.filename
-        if file_has_content(item.get_filepath()) or not file_has_content(copy):
+        item.kept_directories = kept
+        if file_has_content(item.get_filepath()):
             continue
         is_drm = item.media_metadata is not None and item.media_metadata.drm
-        if is_drm or item.size is None or copy.stat().st_size == item.size:
-            item.directory = kept
+        for directory in kept:
+            copy = directory / item.filename
+            if file_has_content(copy) and (is_drm or item.size is None or copy.stat().st_size == item.size):
+                item.directory = directory
+                break
 
 
 def categorize_media_items(

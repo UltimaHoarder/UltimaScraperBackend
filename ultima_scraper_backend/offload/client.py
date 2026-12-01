@@ -103,6 +103,10 @@ class OffloadClient:
     async def destination(self, **request: Any) -> dict[str, Any]:
         return await self._call("POST", "destination", json=request)
 
+    async def reservation(self, key: str, *, written: int = 0, release: bool = False) -> None:
+        """Count down, or release, the space the owner reserved for task ``key``."""
+        await self._call("POST", "reservation", json={"key": key, "written": written, "release": release})
+
     async def _upload(self, local: Path, route: str, query: dict[str, str], commit: dict[str, Any]) -> dict[str, Any]:
         """Send ``local`` to ``route``, resuming after what arrived, then commit it."""
         size = local.stat().st_size

@@ -1639,50 +1639,35 @@ async def user_cards(payload: UserCardsRequest, background_tasks: BackgroundTask
 @router.get("/", response_model=UsersListResponse)
 async def list_users(
     background_tasks: BackgroundTasks,
-    site: str | None = Query(None, description="Filter by site"),
-    search: str | None = Query(
-        None, description="Search by identifier (username or user ID)"
-    ),
-    search_description: str | None = Query(None, description="Search by description"),
-    sex: list[int] | None = Query(
-        None,
-        description="Filter by sex (repeatable): 0=female, 1=male, 2=other, -1=null/unset",
-    ),
-    gender: list[int] | None = Query(
-        None,
-        description="Filter by gender (repeatable): 0=woman, 1=man, 2=other, -1=null/unset",
-    ),
-    profile_type: list[int] | None = Query(
-        None,
-        description="Filter by profile type (repeatable): 0=solo, 1=couple, 2=group, 3=other, -1=null/unset",
-    ),
-    sexual_content: list[int] | None = Query(
-        None,
-        description="Filter by sexual content (repeatable): 0=heterosexual, 1=lesbian, 2=gay, 3=bisexual, 4=trans_queer, 5=solo, 6=other, -1=null/unset",
-    ),
-    active_only: bool = Query(False, description="Only show active users"),
-    min_price: float | None = Query(None, description="Minimum price filter"),
-    max_price: float | None = Query(None, description="Maximum price filter"),
-    min_post_count: int | None = Query(None, description="Minimum post count filter"),
-    max_post_count: int | None = Query(None, description="Maximum post count filter"),
-    min_image_count: int | None = Query(None, description="Minimum image count filter"),
-    max_image_count: int | None = Query(None, description="Maximum image count filter"),
-    min_video_count: int | None = Query(None, description="Minimum video count filter"),
-    max_video_count: int | None = Query(None, description="Maximum video count filter"),
-    subscribed_only: bool = Query(False, description="Only show subscribed users"),
-    exclude_subscribed: bool = Query(False, description="Exclude subscribed users"),
-    favorite_only: bool = Query(False, description="Only show favorited users"),
-    performer_only: bool = Query(False, description="Only show performers"),
-    exclude_performers: bool = Query(False, description="Exclude performers"),
-    sort_by: str = Query(
-        "id",
-        description="Sort field: id, username, price, post_count, last_checked_at, created_at",
-    ),
-    sort_order: str = Query("desc", description="Sort order: asc or desc"),
-    limit: int = Query(100, ge=1, le=500, description="Max results to return"),
-    offset: int = Query(0, ge=0, description="Offset for pagination"),
-    include_stats: bool = Query(True, description="Calculate exact filtered totals; omit for bounded pages"),
-    stats_only: bool = Query(False, description="Return exact totals without loading a user page"),
+    site: Annotated[str | None, Query(description="Filter by site")] = None,
+    search: Annotated[str | None, Query(description="Search by identifier (username or user ID)")] = None,
+    search_description: Annotated[str | None, Query(description="Search by description")] = None,
+    sex: Annotated[list[int] | None, Query(description="Filter by sex (repeatable): 0=female, 1=male, 2=other, -1=null/unset")] = None,
+    gender: Annotated[list[int] | None, Query(description="Filter by gender (repeatable): 0=woman, 1=man, 2=other, -1=null/unset")] = None,
+    profile_type: Annotated[list[int] | None, Query(description="Filter by profile type (repeatable): 0=solo, 1=couple, 2=group, 3=other, -1=null/unset")] = None,
+    sexual_content: Annotated[list[int] | None, Query(description="Filter by sexual content (repeatable): 0=heterosexual, 1=lesbian, 2=gay, 3=bisexual, 4=trans_queer, 5=solo, 6=other, -1=null/unset")] = None,
+    active_only: Annotated[bool, Query(description="Only show active users")] = False,
+    min_price: Annotated[float | None, Query(description="Minimum price filter")] = None,
+    max_price: Annotated[float | None, Query(description="Maximum price filter")] = None,
+    min_post_count: Annotated[int | None, Query(description="Minimum post count filter")] = None,
+    max_post_count: Annotated[int | None, Query(description="Maximum post count filter")] = None,
+    min_image_count: Annotated[int | None, Query(description="Minimum image count filter")] = None,
+    max_image_count: Annotated[int | None, Query(description="Maximum image count filter")] = None,
+    min_video_count: Annotated[int | None, Query(description="Minimum video count filter")] = None,
+    max_video_count: Annotated[int | None, Query(description="Maximum video count filter")] = None,
+    subscribed_only: Annotated[bool, Query(description="Only show subscribed users")] = False,
+    exclude_subscribed: Annotated[bool, Query(description="Exclude subscribed users")] = False,
+    favorite_only: Annotated[bool, Query(description="Only show favorited users")] = False,
+    performer_only: Annotated[bool, Query(description="Only show performers")] = False,
+    exclude_performers: Annotated[bool, Query(description="Exclude performers")] = False,
+    downloaded_only: Annotated[bool, Query(description="Only show downloaded users")] = False,
+    exclude_downloaded: Annotated[bool, Query(description="Exclude downloaded users")] = False,
+    sort_by: Annotated[str, Query(description="Sort field: id, username, price, post_count, last_checked_at, created_at")] = "id",
+    sort_order: Annotated[str, Query(description="Sort order: asc or desc")] = "desc",
+    limit: Annotated[int, Query(ge=1, le=500, description="Max results to return")] = 100,
+    offset: Annotated[int, Query(ge=0, description="Offset for pagination")] = 0,
+    include_stats: Annotated[bool, Query(description="Calculate exact filtered totals; omit for bounded pages")] = True,
+    stats_only: Annotated[bool, Query(description="Return exact totals without loading a user page")] = False,
 ) -> UsersListResponse:
     """List users from the local database.
 
@@ -1707,34 +1692,28 @@ async def list_users(
         List of users with their info
     """
     try:
-        if sex is not None and isinstance(sex, (list, tuple, set)):
+        if sex is not None:
             invalid_sex = [v for v in sex if v not in (-1, 0, 1, 2)]
             if invalid_sex:
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid sex filter value(s). Allowed values: -1=null/unset, 0=female, 1=male, 2=other",
                 )
-        else:
-            sex = None
-        if gender is not None and isinstance(gender, (list, tuple, set)):
+        if gender is not None:
             invalid_gender = [v for v in gender if v not in (-1, 0, 1, 2)]
             if invalid_gender:
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid gender filter value(s). Allowed values: -1=null/unset, 0=woman, 1=man, 2=other",
                 )
-        else:
-            gender = None
-        if profile_type is not None and isinstance(profile_type, (list, tuple, set)):
+        if profile_type is not None:
             invalid_profile_type = [v for v in profile_type if v not in (-1, 0, 1, 2, 3)]
             if invalid_profile_type:
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid profile_type filter value(s). Allowed values: -1=null/unset, 0=solo, 1=couple, 2=group, 3=other",
                 )
-        else:
-            profile_type = None
-        if sexual_content is not None and isinstance(sexual_content, (list, tuple, set)):
+        if sexual_content is not None:
             invalid_sexual_content = [
                 v for v in sexual_content if v not in (-1, 0, 1, 2, 3, 4, 5, 6)
             ]
@@ -1743,35 +1722,7 @@ async def list_users(
                     status_code=400,
                     detail="Invalid sexual_content filter value(s). Allowed values: -1=null/unset, 0=heterosexual, 1=lesbian, 2=gay, 3=bisexual, 4=trans_queer, 5=solo, 6=other",
                 )
-        else:
-            sexual_content = None
 
-        min_price = min_price if isinstance(min_price, (int, float)) else None
-        max_price = max_price if isinstance(max_price, (int, float)) else None
-        min_post_count = min_post_count if isinstance(min_post_count, int) else None
-        max_post_count = max_post_count if isinstance(max_post_count, int) else None
-        min_image_count = min_image_count if isinstance(min_image_count, int) else None
-        max_image_count = max_image_count if isinstance(max_image_count, int) else None
-        min_video_count = min_video_count if isinstance(min_video_count, int) else None
-        max_video_count = max_video_count if isinstance(max_video_count, int) else None
-        active_only = bool(active_only) if isinstance(active_only, bool) else False
-        subscribed_only = bool(subscribed_only) if isinstance(subscribed_only, bool) else False
-        exclude_subscribed = (
-            bool(exclude_subscribed) if isinstance(exclude_subscribed, bool) else False
-        )
-        favorite_only = bool(favorite_only) if isinstance(favorite_only, bool) else False
-        performer_only = (
-            bool(performer_only) if isinstance(performer_only, bool) else False
-        )
-        exclude_performers = (
-            bool(exclude_performers) if isinstance(exclude_performers, bool) else False
-        )
-        sort_by = sort_by if isinstance(sort_by, str) else "id"
-        sort_order = sort_order if isinstance(sort_order, str) else "desc"
-        limit = limit if isinstance(limit, int) else 100
-        offset = offset if isinstance(offset, int) else 0
-        include_stats = include_stats if isinstance(include_stats, bool) else True
-        stats_only = stats_only if isinstance(stats_only, bool) else False
         if stats_only and not include_stats:
             raise HTTPException(422, "stats_only requires include_stats")
 
@@ -2071,6 +2022,20 @@ async def list_users(
                         query = query.where(UserModel.performer.is_(True))
                     elif exclude_performers:
                         query = query.where(UserModel.performer.is_(False))
+                    if downloaded_only:
+                        query = query.where(
+                            or_(
+                                UserModel.downloaded_at.is_not(None),
+                                UserInfoModel.downloaded_at.is_not(None),
+                            )
+                        )
+                    elif exclude_downloaded:
+                        query = query.where(
+                            and_(
+                                UserModel.downloaded_at.is_(None),
+                                UserInfoModel.downloaded_at.is_(None),
+                            )
+                        )
 
                     # Apply sorting
                     sort_column = None
@@ -2142,6 +2107,20 @@ async def list_users(
                             stats_query = stats_query.where(UserModel.performer.is_(True))
                         elif exclude_performers:
                             stats_query = stats_query.where(UserModel.performer.is_(False))
+                        if downloaded_only:
+                            stats_query = stats_query.where(
+                                or_(
+                                    UserModel.downloaded_at.is_not(None),
+                                    UserInfoModel.downloaded_at.is_not(None),
+                                )
+                            )
+                        elif exclude_downloaded:
+                            stats_query = stats_query.where(
+                                and_(
+                                    UserModel.downloaded_at.is_(None),
+                                    UserInfoModel.downloaded_at.is_(None),
+                                )
+                            )
 
                         compiled_stats = stats_query.compile()
                         stats_key = (site_name, session.get_bind(), str(compiled_stats),
@@ -2182,7 +2161,8 @@ async def list_users(
                                        and sort_by == "id" and active_only and performer_only
                                        and min_price is not None and min_price > 0
                                        and min_video_count is not None and min_video_count > 0
-                                       and not trimmed_search and not description_terms and not favorite_only),
+                                       and not trimmed_search and not description_terms and not favorite_only
+                                       and not downloaded_only and not exclude_downloaded),
                     )
 
                     results = cast(list[UserWithInfoRow], session.exec(query).all())
