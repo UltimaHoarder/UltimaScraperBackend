@@ -1727,10 +1727,10 @@ class MPSManifestStore:
             ):
                 if field in runtime.get("metadata", {}):
                     config.setdefault("metadata", {})[field] = runtime["metadata"][field]
-            from ..job_system.storage import _iso_to_datetime
+            from ..job_system.storage import iso_to_datetime
 
             session.execute(update(CentralJobModel).where(CentralJobModel.job_id == job_id).values(
-                started_at=func.coalesce(CentralJobModel.started_at, _iso_to_datetime(runtime.get("started_at"))),
+                started_at=func.coalesce(CentralJobModel.started_at, iso_to_datetime(runtime.get("started_at"))),
             ))
         if end == plan.total:
             plan.status = "complete"

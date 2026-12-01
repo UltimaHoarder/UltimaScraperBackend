@@ -618,13 +618,13 @@ async def security_http_middleware(
             or request.url.path.startswith("/api/v1/plugins/runtime/state/")
             or request.url.path.startswith("/api/v1/plugins/runtime/profiles/")):
             from ..plugin_system.api_routes import (
-                _get_runtime_identity,
+                get_runtime_identity,
                 resolve_plugin_platform,
             )
             platform = await asyncio.to_thread(resolve_plugin_platform, request.app)
             if platform is None:
                 raise HTTPException(status_code=503, detail="Plugin platform not initialized")
-            _get_runtime_identity(request, platform)
+            get_runtime_identity(request, platform)
         elif request.url.path.startswith(offload.OFFLOAD_PREFIX):
             # Backend peer tokens only, checked by the routes themselves.
             pass

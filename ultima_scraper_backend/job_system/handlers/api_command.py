@@ -304,9 +304,9 @@ async def _refresh_profile(
     from ...api.routes.users import (
         PROFILE_LOOKUP_ROUTE_TIMEOUT_SECONDS,
         PROFILE_REFRESH_WORKER_TIMEOUT_SECONDS,
-        _lookup_site_user,
+        lookup_site_user,
     )
-    from ...database.helpers.user_sync import _fetch_socials, _get_value
+    from ...database.helpers.user_sync import _get_value, fetch_socials
 
     async def fetch() -> dict[str, Any]:
         user_id = args.get("identifier")
@@ -318,7 +318,7 @@ async def _refresh_profile(
         if username and username.casefold() != f"u{user_id}":
             identifiers.append(username)
         for identifier in identifiers:
-            result = await _lookup_site_user(
+            result = await lookup_site_user(
                 str(context.site), identifier, use_worker_pool=False
             )
             data = None
@@ -345,7 +345,7 @@ async def _refresh_profile(
                         data[field] = _serialize_api_value(value)
                 try:
                     socials = await asyncio.wait_for(
-                        _fetch_socials(result.user),
+                        fetch_socials(result.user),
                         timeout=PROFILE_LOOKUP_ROUTE_TIMEOUT_SECONDS,
                     )
                 except TimeoutError:

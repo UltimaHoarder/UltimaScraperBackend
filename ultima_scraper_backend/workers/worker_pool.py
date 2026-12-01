@@ -650,9 +650,9 @@ class Worker:
 
     # Attached by the execution-ledger runtime (ledger_runtime,
     # lifecycle_batcher) the first time it runs an attempt on this worker.
-    _ledger_claims: dict[tuple[str, str], tuple[ExecutionLedger, Claim]]
-    _ledger_persisting_tasks: set[tuple[str, str]]
-    _ledger_lifecycle_batcher: LifecycleBatcher
+    ledger_claims: dict[tuple[str, str], tuple[ExecutionLedger, Claim]]
+    ledger_persisting_tasks: set[tuple[str, str]]
+    ledger_lifecycle_batcher: LifecycleBatcher
 
     def __init__(
         self,
@@ -683,7 +683,7 @@ class Worker:
         self.backend_id = backend_id
         self.reload_events_channel = reload_events_channel
         self.running = False
-        self._shutdown_event = asyncio.Event()
+        self.shutdown_event = asyncio.Event()
         self._shutdown_complete = False
 
         # Shard parameters for distributed auth loading
@@ -1239,7 +1239,7 @@ class Worker:
             logger.warning(f"[{self.worker_id}] Failed to populate UserManager: {exc}", exc_info=True)
             return False
 
-    async def _ensure_auth_loaded_for_task(self, task: Task, site: str) -> None:
+    async def ensure_auth_loaded_for_task(self, task: Task, site: str) -> None:
         """
         Lazy-load authentication if needed.
 
@@ -1438,7 +1438,7 @@ class Worker:
 
         logger.info("[%s] Worker started with SQL execution ledger", self.worker_id)
         try:
-            while self.running and not self._shutdown_event.is_set():
+            while self.running and not self.shutdown_event.is_set():
                 try:
                     active_tasks = {item for item in active_tasks if not item.done()}
                     concurrency = self.compute_dynamic_concurrency()
@@ -1518,7 +1518,7 @@ class Worker:
             self.running = False
             if active_tasks:
                 await asyncio.gather(*active_tasks, return_exceptions=True)
-            batcher = getattr(self, "_ledger_lifecycle_batcher", None)
+            batcher = getattr(self, "ledger_lifecycle_batcher", None)
             if batcher is not None:
                 await batcher.close()
             await self._update_worker_status(
@@ -1540,7 +1540,7 @@ class Worker:
         claim_context = self._claim_runtime_context.pop((job_id, task_id), None)
         if claim_context is not None:
             claim_wait_ms, effective_worker_concurrency = claim_context
-        attempt = getattr(self, "_ledger_claims", {}).pop((job_id, task_id), None)
+        attempt = getattr(self, "ledger_claims", {}).pop((job_id, task_id), None)
         if attempt is None:
             logger.warning(
                 "[%s] Ignoring task without a SQL claim: %s/%s",
@@ -1578,7 +1578,7 @@ class Worker:
         if worker_count is not None:
             self.worker_count = max(1, int(worker_count))
 
-    async def _refresh_storage_config_before_task(self) -> None:
+    async def refresh_storage_config_before_task(self) -> None:
         """No-op hook retained for task setup telemetry compatibility."""
         return
 
@@ -2419,7 +2419,7 @@ class Worker:
 
         logger.info(f"[{self.worker_id}] Shutting down...")
         self.running = False
-        self._shutdown_event.set()
+        self.shutdown_event.set()
         for task in self._settings_reload_tasks.values():
             task.cancel()
         if self._settings_reload_tasks:
@@ -3106,7 +3106,7 @@ class WorkerPool:
             shutdown_requested.set()
             if worker_ref is not None:
                 worker_ref.running = False
-                worker_ref._shutdown_event.set()
+                worker_ref.shutdown_event.set()
 
         signal.signal(signal.SIGTERM, signal_handler)
         signal.signal(signal.SIGINT, signal_handler)

@@ -74,7 +74,7 @@ def purge_outbox(
         )
         batch = EXECUTING_BATCH if executing else IDLE_BATCH
         cutoff = datetime.now(UTC) - timedelta(hours=_retention_hours(session))
-        floor = _plugin_event_floor(session)
+        floor = plugin_event_floor(session)
         if session.scalar(
             text(
                 "SELECT relkind='p' FROM pg_class WHERE oid=to_regclass('management.execution_outbox')"
@@ -152,19 +152,19 @@ def purge_outbox(
 
 def _retention_hours(session: Session) -> int:
     """job_execution.event_retention_hours, read live from shared settings."""
-    from ..job_system.resources import _persisted_job_execution_setting
+    from ..job_system.resources import persisted_job_execution_setting
 
     try:
         # A savepoint keeps a failed settings read from aborting the purge.
         with session.begin_nested():
-            hours = _persisted_job_execution_setting("event_retention_hours", db_session=session)
+            hours = persisted_job_execution_setting("event_retention_hours", db_session=session)
     except Exception:
         logger.debug("Event retention setting unreadable; using the default", exc_info=True)
         hours = None
     return hours if hours and hours > 0 else DEFAULT_RETENTION_HOURS
 
 
-def _plugin_event_floor(session: Session) -> int | None:
+def plugin_event_floor(session: Session) -> int | None:
     """Highest event sequence every enabled event-reading plugin has consumed.
 
     None when no such plugin exists. Events after it are kept regardless of age:

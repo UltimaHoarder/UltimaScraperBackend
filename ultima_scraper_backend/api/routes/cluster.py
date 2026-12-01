@@ -93,7 +93,7 @@ async def _members(backend: BackendInstance) -> tuple[str | None, list[ClusterMe
     """This backend and every live member of its cluster, with their HTTPS addresses."""
     from ...backend_tls import tls_fingerprint
     from ...cluster import backend_id, get_cluster_id, public_api_url, read_presence
-    from .system import _get_runtime_version
+    from .system import get_runtime_version
 
     cluster_id = await run_database_call(get_cluster_id)
     me = backend_id()
@@ -103,7 +103,7 @@ async def _members(backend: BackendInstance) -> tuple[str | None, list[ClusterMe
             name=me,
             api_url=public_api_url(),
             tls_fingerprint=tls_fingerprint(),
-            version=_get_runtime_version(),
+            version=get_runtime_version(),
         )
     }
     if backend.redis is not None:

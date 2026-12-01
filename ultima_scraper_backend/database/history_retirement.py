@@ -33,8 +33,8 @@ from .history_compaction import retention_days
 from .job_partitions import (
     RETIRED_TABLES,
     IdentityKey,
-    _drop_partition,
-    _owned_partition,
+    drop_partition,
+    owned_partition,
     partition_name,
     purge_identity_page,
 )
@@ -172,7 +172,7 @@ def _eligible(
 ) -> bool:
     if not _terminal_run_locked(session, run_id, grace):
         return False
-    if not _owned_partition(session, run_id, table):
+    if not owned_partition(session, run_id, table):
         return False
     if table != "execution_outbox":
         return True
@@ -241,9 +241,9 @@ def _drop_leaf(
                 "SELECT pg_advisory_xact_lock(hashtextextended('mutation-partition-ddl',0))"
             )
         )
-        if not _owned_partition(session, run_id, table):
+        if not owned_partition(session, run_id, table):
             return False
-        dropped = _drop_partition(session, run_id, table)
+        dropped = drop_partition(session, run_id, table)
         if dropped and table in TASK_HISTORY_TABLES:
             # DROP fires no row triggers. A command's handful of rows always
             # fits one page, so its directory entries go with the leaf.
@@ -267,7 +267,7 @@ def retire_finished_history(
     """
     from ultima_scraper_db_archive.global_db import global_session
 
-    from .outbox_retention import _plugin_event_floor
+    from .outbox_retention import plugin_event_floor
 
     factory = session_factory or global_session
     grace = retire_after_seconds() if grace_seconds is None else grace_seconds
@@ -280,7 +280,7 @@ def retire_finished_history(
             )
         ):
             return {"retired": 0, "busy": 0, "waiting": 0}
-        floor = _plugin_event_floor(session)
+        floor = plugin_event_floor(session)
         candidates = session.execute(
             _CANDIDATES,
             {"grace": grace, "protected": sorted(protected_run_ids), "limit": limit},
@@ -344,14 +344,14 @@ def retire_finished_api_commands(
     """Drop finished API commands' leaves, oldest first, within a time budget."""
     from ultima_scraper_db_archive.global_db import global_session
 
-    from .outbox_retention import _plugin_event_floor
+    from .outbox_retention import plugin_event_floor
 
     factory = session_factory or global_session
     deadline = time.monotonic() + budget_seconds
     with factory() as session:
         days = retention_days(session) if failed_days is None else failed_days
         failed_grace = days * 86400 if days > 0 else None
-        floor = _plugin_event_floor(session)
+        floor = plugin_event_floor(session)
         candidates = session.execute(
             _API_COMMAND_CANDIDATES,
             {

@@ -62,13 +62,13 @@ def _coerce_json_value(value: object) -> JsonValue:
     return str(value)
 
 
-def _coerce_json_mapping(value: Mapping[str, object] | None) -> dict[str, JsonValue]:
+def coerce_json_mapping(value: Mapping[str, object] | None) -> dict[str, JsonValue]:
     if not value:
         return {}
     return {str(key): _coerce_json_value(val) for key, val in value.items()}
 
 
-def _payload_to_template_payload(payload: object | None) -> dict[str, JsonValue]:
+def payload_to_template_payload(payload: object | None) -> dict[str, JsonValue]:
     if payload is None:
         return {}
     if hasattr(payload, "model_dump"):
@@ -76,11 +76,11 @@ def _payload_to_template_payload(payload: object | None) -> dict[str, JsonValue]
         if callable(model_dump):
             dumped = model_dump()
             if isinstance(dumped, Mapping):
-                return _coerce_json_mapping(
+                return coerce_json_mapping(
                     _stringify_mapping(cast(Mapping[Any, Any], dumped))
                 )
     if isinstance(payload, Mapping):
-        return _coerce_json_mapping(
+        return coerce_json_mapping(
             _stringify_mapping(cast(Mapping[Any, Any], payload))
         )
     if isinstance(payload, list):
@@ -89,7 +89,7 @@ def _payload_to_template_payload(payload: object | None) -> dict[str, JsonValue]
     return {"value": _coerce_json_value(payload)}
 
 
-def _parameter_definitions_from_payloads(
+def parameter_definitions_from_payloads(
     parameters: Sequence[TemplateParameterPayload],
 ) -> list[TemplateParameterDefinition]:
     from ...job_system.templates import TemplateParameterDefinition
@@ -107,7 +107,7 @@ def _parameter_definitions_from_payloads(
     ]
 
 
-def _template_to_response(template: JobTemplate) -> JobTemplateResponse:
+def template_to_response(template: JobTemplate) -> JobTemplateResponse:
     parameters = [
         TemplateParameterPayload(
             name=param.name,
@@ -122,7 +122,7 @@ def _template_to_response(template: JobTemplate) -> JobTemplateResponse:
 
     tasks: list[JobTemplateTaskPayload] = []
     for task in template.tasks:
-        payload_template = _coerce_json_mapping(
+        payload_template = coerce_json_mapping(
             cast(Mapping[str, object], task.payload_template)
         )
         tasks.append(
@@ -160,7 +160,7 @@ def _template_to_response(template: JobTemplate) -> JobTemplateResponse:
         ),
         job_name_template=template.job_name_template,
         default_schedule_at=template.default_schedule_at,
-        metadata=_coerce_json_mapping(cast(Mapping[str, object], template.metadata)),
+        metadata=coerce_json_mapping(cast(Mapping[str, object], template.metadata)),
         parameters=parameters,
         tasks=tasks,
     )
@@ -189,7 +189,7 @@ def _normalize_site_name(site: str) -> str:
     return site_title(site)
 
 
-def _normalize_max_items(raw_value: object) -> int | None:
+def normalize_max_items(raw_value: object) -> int | None:
     """Normalize max_items to an int or None (unlimited).
 
     Treats None, empty strings, "all", and non-positive values as unlimited.
@@ -216,7 +216,7 @@ def _normalize_max_items(raw_value: object) -> int | None:
     return None
 
 
-def _normalize_nonnegative_int(raw_value: object) -> int | None:
+def normalize_nonnegative_int(raw_value: object) -> int | None:
     """Normalize a non-negative integer task parameter."""
 
     if raw_value is None or isinstance(raw_value, bool):
@@ -250,7 +250,7 @@ def _normalize_content_type(raw_value: object) -> str:
     return content_type_map.get(compact, trimmed)
 
 
-def _normalize_bool(raw_value: object, *, default: bool = False) -> bool:
+def normalize_bool(raw_value: object, *, default: bool = False) -> bool:
     """Normalize common boolean-like inputs."""
     if raw_value is None:
         return default
@@ -268,7 +268,7 @@ def _normalize_bool(raw_value: object, *, default: bool = False) -> bool:
     return default
 
 
-def _normalize_paid_feed_content_types(raw_value: object) -> list[str]:
+def normalize_paid_feed_content_types(raw_value: object) -> list[str]:
     """Normalize paid-feed content types to the supported subset."""
     if isinstance(raw_value, list):
         normalized = [
@@ -290,7 +290,7 @@ def _normalize_paid_feed_content_types(raw_value: object) -> list[str]:
     return deduped or ["Posts", "Messages"]
 
 
-def _build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
+def build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
     schedule = JobSchedule()
     now = datetime.now(UTC)
 
@@ -380,7 +380,7 @@ def _build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
     return schedule
 
 
-def _payload_to_template(payload: object | None) -> dict[str, object]:
+def payload_to_template(payload: object | None) -> dict[str, object]:
     compatibility_keys = {"dedupe_override", "template_content_type", "template_task"}
 
     def _strip_compatibility_keys(data: Mapping[str, object]) -> dict[str, object]:

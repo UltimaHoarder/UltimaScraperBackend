@@ -36,7 +36,7 @@ from ...usapi_initializer import (
 )
 from ..dependencies import get_backend_manager, get_config
 from ._auth_event_utils import publish_auth_updated
-from .orders import _spendable_balance
+from .orders import spendable_balance
 
 logger = logging.getLogger(__name__)
 
@@ -586,7 +586,7 @@ async def get_auth_balance(
             balance = _extract_balance(auth.user)
 
         if balance is not None:
-            balance = await _spendable_balance(
+            balance = await spendable_balance(
                 site=site_lower, authed=auth, auth_id=int(auth.id), balance=balance
             )
 

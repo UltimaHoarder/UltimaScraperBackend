@@ -20,7 +20,7 @@ from io import BufferedRandom
 from pathlib import Path, PurePosixPath
 
 from ..config import DownloadPathSetup
-from ..job_system.drive_selection import _flatten_drive_directories
+from ..job_system.drive_selection import flatten_drive_directories
 
 PART_SUFFIX = ".offload.part"
 CHUNK_BYTES = 1024 * 1024
@@ -45,7 +45,7 @@ class Committed:
 
 
 def _download_roots(setup: DownloadPathSetup) -> set[Path]:
-    return {Path(drive_dir.path).expanduser().resolve() for drive_dir in _flatten_drive_directories(setup)}
+    return {Path(drive_dir.path).expanduser().resolve() for drive_dir in flatten_drive_directories(setup)}
 
 
 def resolve_target(setup: DownloadPathSetup, root: str, relative: str) -> Path:

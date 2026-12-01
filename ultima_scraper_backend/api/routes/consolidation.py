@@ -126,7 +126,7 @@ async def _find(
     backend: BackendInstance, setup: DownloadPathSetup, site_name: str, relative_path: str
 ) -> consolidation.SplitPerformer:
     """The performer from the last scan, with each folder's current drive settings."""
-    from ...job_system.drive_selection import _flatten_drive_directories
+    from ...job_system.drive_selection import flatten_drive_directories
 
     wanted = Path(relative_path).as_posix().casefold()
     scan = await _load(backend, _scan_key(backend, site_name))
@@ -140,7 +140,7 @@ async def _find(
     if not still_split:
         raise HTTPException(status_code=404, detail=f"{relative_path} is no longer split across drives")
     entry = still_split[0]
-    drives = {drive_dir.path.expanduser(): drive_dir.drive for drive_dir in _flatten_drive_directories(setup)}
+    drives = {drive_dir.path.expanduser(): drive_dir.drive for drive_dir in flatten_drive_directories(setup)}
     folders: list[consolidation.PerformerFolder] = []
     for folder in entry["folders"]:
         root = Path(folder["root"])

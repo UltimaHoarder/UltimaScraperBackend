@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/orders", tags=["orders"])
 
 
-async def _refresh_spender_balance_after_purchase(
+async def refresh_spender_balance_after_purchase(
     *,
     site: str,
     authed: auth_types,
@@ -361,7 +361,7 @@ def _get_stored_tax_percents(
         return {}
 
 
-async def _spendable_balance(
+async def spendable_balance(
     *,
     site: str,
     authed: auth_types,
@@ -1154,7 +1154,7 @@ async def _get_cached_authed_session(
         # A purchase is checked against the balance kept on this session, which
         # another API process's refresh or a top-up on the site doesn't reach.
         try:
-            await _refresh_spender_balance_after_purchase(
+            await refresh_spender_balance_after_purchase(
                 site=site, authed=authed, auth_id=auth_id
             )
             await _refresh_spender_tax(site=site, authed=authed, auth_id=auth_id)
@@ -1203,7 +1203,7 @@ async def _build_live_spender_list(
     return live_spenders
 
 
-async def _execute_subscription(
+async def execute_subscription(
     authed: auth_types,
     user_id: int,
     username: str | None,
@@ -1237,7 +1237,7 @@ async def _execute_subscription(
             if existing_sub is not None:
                 return True, None, price
         except Exception:
-            logger.debug("Ignoring a failure in _execute_subscription", exc_info=True)
+            logger.debug("Ignoring a failure in execute_subscription", exc_info=True)
 
     # Free subscriptions often don't support buy_subscription; try subscribe if available.
     if price is not None and price <= 0:
@@ -1263,7 +1263,7 @@ async def _execute_subscription(
                     return False, "Subscription failed", price
                 return True, None, price
             except Exception:
-                logger.debug("Ignoring a failure in _execute_subscription", exc_info=True)
+                logger.debug("Ignoring a failure in execute_subscription", exc_info=True)
 
         # If free and no explicit purchase method works, assume no purchase needed.
         return True, None, price
@@ -1291,7 +1291,7 @@ async def _execute_subscription(
     return True, None, price
 
 
-async def _execute_ppv(
+async def execute_ppv(
     authed: auth_types,
     user_id: int,
     post_id: int,
@@ -1331,7 +1331,7 @@ async def _execute_ppv(
                     Callable[..., Awaitable[object]], get_message_by_id_attr
                 )(user_id=user_id, message_id=post_id, limit=10, offset=0)
             except Exception:
-                logger.debug("Ignoring a failure in _execute_ppv", exc_info=True)
+                logger.debug("Ignoring a failure in execute_ppv", exc_info=True)
                 message_obj = None
         if not message_obj:
             get_messages_attr = getattr(user_obj, "get_messages", None)
@@ -1345,7 +1345,7 @@ async def _execute_ppv(
                         None,
                     )
                 except Exception:
-                    logger.debug("Ignoring a failure in _execute_ppv", exc_info=True)
+                    logger.debug("Ignoring a failure in execute_ppv", exc_info=True)
                     message_obj = None
 
         if not message_obj:
@@ -1382,7 +1382,7 @@ async def _execute_ppv(
                     identifier=post_id
                 )
             except Exception:
-                logger.debug("Ignoring a failure in _execute_ppv", exc_info=True)
+                logger.debug("Ignoring a failure in execute_ppv", exc_info=True)
                 post_obj = None
 
         if not post_obj:
@@ -1770,7 +1770,7 @@ async def create_ordered_performer(
 
         authed, spender_id, _balance = selection
         if is_ppv_request and request.post_id is not None:
-            ok, error_message, resolved_price, resolved_username = await _execute_ppv(
+            ok, error_message, resolved_price, resolved_username = await execute_ppv(
                 authed,
                 user_id,
                 request.post_id,
@@ -1781,7 +1781,7 @@ async def create_ordered_performer(
                 performer.username = resolved_username
                 username = resolved_username
         else:
-            ok, error_message, resolved_price = await _execute_subscription(
+            ok, error_message, resolved_price = await execute_subscription(
                 authed, user_id, username, site
             )
         performer.price = _merge_execution_price(performer.price, resolved_price)
@@ -1805,7 +1805,7 @@ async def create_ordered_performer(
             order.total_price = _recalculate_order_total(all_items)
             order.touch()
 
-            await _refresh_spender_balance_after_purchase(
+            await refresh_spender_balance_after_purchase(
                 site=site,
                 authed=authed,
                 auth_id=spender_id,
@@ -2017,7 +2017,7 @@ async def execute_ordered_performer(
 
         # Route to PPV or subscription execution based on stored post_id
         if performer.post_id is not None:
-            ok, error_message, resolved_price, resolved_username = await _execute_ppv(
+            ok, error_message, resolved_price, resolved_username = await execute_ppv(
                 authed,
                 performer.user_id,
                 performer.post_id,
@@ -2027,7 +2027,7 @@ async def execute_ordered_performer(
             if resolved_username:
                 performer.username = resolved_username
         else:
-            ok, error_message, resolved_price = await _execute_subscription(
+            ok, error_message, resolved_price = await execute_subscription(
                 authed, performer.user_id, performer.username, site_model.name
             )
 
@@ -2055,7 +2055,7 @@ async def execute_ordered_performer(
             # Keep the purchase before the follow-up calls to the site.
             session.commit()
 
-            await _refresh_spender_balance_after_purchase(
+            await refresh_spender_balance_after_purchase(
                 site=site_model.name,
                 authed=authed,
                 auth_id=spender_id,
@@ -2118,7 +2118,7 @@ async def _refresh_spender_balances(site: str, backend_manager: BackendManager) 
         try:
             authed = await backend_manager.get_authed_session(site, auth_id)
             if authed is not None:
-                await _refresh_spender_balance_after_purchase(
+                await refresh_spender_balance_after_purchase(
                     site=site, authed=authed, auth_id=auth_id
                 )
                 await _refresh_spender_tax(site=site, authed=authed, auth_id=auth_id)
@@ -2479,7 +2479,7 @@ async def execute_order(
                         )
                         if prev_authed:
                             ok, error_message, resolved_price, resolved_username = (
-                                await _execute_ppv(
+                                await execute_ppv(
                                     prev_authed,
                                     item.user_id,
                                     item.post_id,
@@ -2609,7 +2609,7 @@ async def execute_order(
 
                             if item.post_id is not None:
                                 ok, error_message, resolved_price, resolved_username = (
-                                    await _execute_ppv(
+                                    await execute_ppv(
                                         authed,
                                         item.user_id,
                                         item.post_id,
@@ -2621,7 +2621,7 @@ async def execute_order(
                                     item.username = resolved_username
                             else:
                                 ok, error_message, resolved_price = (
-                                    await _execute_subscription(
+                                    await execute_subscription(
                                         authed, item.user_id, item.username, site.name
                                     )
                                 )
@@ -2636,7 +2636,7 @@ async def execute_order(
                                 item.touch()
                                 completed_count += 1
 
-                                await _refresh_spender_balance_after_purchase(
+                                await refresh_spender_balance_after_purchase(
                                     site=site.name,
                                     authed=authed,
                                     auth_id=spender_auth_id,
@@ -2718,7 +2718,7 @@ async def execute_order(
                                         error_message,
                                         resolved_price,
                                         resolved_username,
-                                    ) = await _execute_ppv(
+                                    ) = await execute_ppv(
                                         exec_auth,
                                         item.user_id,
                                         item.post_id,
@@ -2729,7 +2729,7 @@ async def execute_order(
                                         item.username = resolved_username
                                 else:
                                     ok, error_message, resolved_price = (
-                                        await _execute_subscription(
+                                        await execute_subscription(
                                             exec_auth,
                                             item.user_id,
                                             item.username,
@@ -2748,7 +2748,7 @@ async def execute_order(
                                     item.touch()
                                     completed_count += 1
 
-                                    await _refresh_spender_balance_after_purchase(
+                                    await refresh_spender_balance_after_purchase(
                                         site=site.name,
                                         authed=exec_auth,
                                         auth_id=exec_auth_id,

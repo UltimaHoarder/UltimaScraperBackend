@@ -559,7 +559,7 @@ class DatabaseWriteClient:
         """Route a command by the identity the writer orders it on."""
         if partitions <= 1:
             return 0
-        site, domain, target = DatabaseWriterService._writer_identity_key(command)
+        site, domain, target = DatabaseWriterService.writer_identity_key(command)
         digest = hashlib.sha256(f"{site}\0{domain}\0{target}".encode()).digest()
         return int.from_bytes(digest[:8], "big") % partitions
 
@@ -706,7 +706,7 @@ class DatabaseWriteClient:
                 return False
             result = DatabaseWriteResult.from_json(existing_result)
             if not result.success:
-                self._unwrap_result(result)
+                self.unwrap_result(result)
             return True
 
         # The enqueue script returns a published result itself, so the separate
@@ -741,7 +741,7 @@ class DatabaseWriteClient:
             receipt = await self._receipt_until(command.command_id, deadline)
             if receipt is None:
                 raise
-            self._unwrap_result(receipt)
+            self.unwrap_result(receipt)
             return finish(command.command_id)
 
         if self._enqueue_script is None:
@@ -784,7 +784,7 @@ class DatabaseWriteClient:
                 ) * 1000.0
                 status = _decode(response[0])
                 if status == "completed":
-                    self._unwrap_result(DatabaseWriteResult.from_json(response[1]))
+                    self.unwrap_result(DatabaseWriteResult.from_json(response[1]))
                     return finish(command.command_id)
                 if status == "queued":
                     return finish(command.command_id)
@@ -877,7 +877,7 @@ class DatabaseWriteClient:
                     f"Redis could not read database write result {command_id}: {exc}"
                 ) from exc
             if raw_result is not None:
-                payload = self._unwrap_result(DatabaseWriteResult.from_json(raw_result))
+                payload = self.unwrap_result(DatabaseWriteResult.from_json(raw_result))
                 if include_timing:
                     timing = payload.setdefault(WRITE_TIMING_KEY, {})
                     if isinstance(timing, dict):
@@ -904,7 +904,7 @@ class DatabaseWriteClient:
             if raw_submitted is None:
                 receipt = await self._receipt_until(command_id, deadline)
                 if receipt is not None:
-                    payload = self._unwrap_result(receipt)
+                    payload = self.unwrap_result(receipt)
                     if include_timing:
                         timing = payload.get(WRITE_TIMING_KEY)
                         if not isinstance(timing, dict) or not timing:
@@ -929,7 +929,7 @@ class DatabaseWriteClient:
             delay = min(delay * 1.5, self.result_poll_max_seconds)
 
     @staticmethod
-    def _unwrap_result(result: DatabaseWriteResult) -> dict[str, Any]:
+    def unwrap_result(result: DatabaseWriteResult) -> dict[str, Any]:
         if not result.success:
             raise DatabaseWriteRejected(
                 result.error or f"Database write {result.command_id} was rejected"
@@ -1516,7 +1516,7 @@ class DatabaseWriterService:
             )
 
     @staticmethod
-    def _parse_entry(entry: StreamEntry) -> tuple[str, DatabaseWriteCommand]:
+    def parse_entry(entry: StreamEntry) -> tuple[str, DatabaseWriteCommand]:
         raw_id, fields = entry
         normalized = {_decode(key): value for key, value in fields.items()}
         raw_command = normalized.get("command")
@@ -1571,7 +1571,7 @@ class DatabaseWriterService:
         sizes: dict[str, int] = {}
         for entry in entries:
             try:
-                item = self._parse_entry(entry)
+                item = self.parse_entry(entry)
                 sizes[item[0]] = sum(
                     len(value)
                     if isinstance(value, bytes)
@@ -1639,7 +1639,7 @@ class DatabaseWriterService:
             lane_bytes = sum(sizes[entry_id] for entry_id, _ in lane)
             open_batch = self._open_lane_batches.get(key)
             identity_keys = tuple(
-                self._writer_identity_key(command) for _, command in lane
+                self.writer_identity_key(command) for _, command in lane
             )
             if (
                 open_batch is not None
@@ -1748,7 +1748,7 @@ class DatabaseWriterService:
         return int.from_bytes(digest[:8], "big") % self.concurrency
 
     @classmethod
-    def _writer_identity_key(cls, command: DatabaseWriteCommand) -> WriterIdentityKey:
+    def writer_identity_key(cls, command: DatabaseWriteCommand) -> WriterIdentityKey:
         domain, target = cls._command_identity(command)
         return command.site, domain, str(target)
 

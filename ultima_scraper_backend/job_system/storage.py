@@ -156,7 +156,7 @@ _TASK_TOTAL_KEYS: tuple[str, ...] = (
 )
 
 
-def _iso_to_datetime(value: str | None) -> datetime | None:
+def iso_to_datetime(value: str | None) -> datetime | None:
     if not value:
         return None
     normalized = value.strip()
@@ -231,13 +231,13 @@ def _task_to_central_row(task: Task, job_id: str) -> dict[str, Any]:
     """Map a Redis-backed Task dataclass onto a CentralTaskModel row dict."""
 
     return {
-        **_task_history_columns(task, job_id),
+        **task_history_columns(task, job_id),
         "definition_json": (json.dumps(task.to_dict(include_result=False))
                             if task.mps_task_manifest is None else None),
     }
 
 
-def _task_history_columns(task: Task, job_id: str) -> dict[str, Any]:
+def task_history_columns(task: Task, job_id: str) -> dict[str, Any]:
     """The CentralTaskModel columns other than ``definition_json``.
 
     None of them read ``task.payload``, so the ledger archive can build them
@@ -245,10 +245,10 @@ def _task_history_columns(task: Task, job_id: str) -> dict[str, Any]:
     """
 
     items_processed, items_total, error_message = _task_progress_values(task)
-    started_at = _iso_to_datetime(task.started_at)
-    completed_at = _iso_to_datetime(task.completed_at)
-    last_event_at = _iso_to_datetime(task.updated_at) or completed_at
-    created_at = _iso_to_datetime(task.created_at) or datetime.now(UTC)
+    started_at = iso_to_datetime(task.started_at)
+    completed_at = iso_to_datetime(task.completed_at)
+    last_event_at = iso_to_datetime(task.updated_at) or completed_at
+    created_at = iso_to_datetime(task.created_at) or datetime.now(UTC)
 
     # Tasks can use synthetic string identities (for example API commands),
     # while the archive's user_id column only stores numeric profile IDs.
@@ -976,7 +976,7 @@ return count
             for task_id, raw_task in zip(task_ids, raw_tasks, strict=True)
         ]
 
-    async def _read_task_prefix_by_ids(
+    async def read_task_prefix_by_ids(
         self,
         job_id: str,
         task_ids: Sequence[str],
@@ -999,10 +999,10 @@ return count
             raise TaskPayloadBudgetExceeded(task_ids[0], int(overflow), max_bytes)
         return raw_tasks, int(size)
 
-    async def _fetch_task_prefix_by_ids(
+    async def fetch_task_prefix_by_ids(
         self, job_id: str, task_ids: Sequence[str], *, max_bytes: int,
     ) -> tuple[list[Task | None], int]:
-        raw_tasks, size = await self._read_task_prefix_by_ids(
+        raw_tasks, size = await self.read_task_prefix_by_ids(
             job_id, task_ids, max_bytes=max_bytes
         )
         return [
@@ -1100,7 +1100,7 @@ return count
             if not task_ids:
                 break
 
-            raw_tasks, _ = await self._read_task_prefix_by_ids(
+            raw_tasks, _ = await self.read_task_prefix_by_ids(
                 job_id, task_ids, max_bytes=max_bytes
             )
             consumed = len(raw_tasks)
@@ -1439,7 +1439,7 @@ return count
                 fetched_tasks = await self.fetch_tasks_by_ids(job_id, batch_ids)
             else:
                 try:
-                    fetched_tasks, transferred = await self._fetch_task_prefix_by_ids(
+                    fetched_tasks, transferred = await self.fetch_task_prefix_by_ids(
                         job_id,
                         batch_ids,
                         max_bytes=max_bytes - read_bytes,
@@ -1633,7 +1633,7 @@ return count
 
         return stats
 
-    async def _write_task_stats(
+    async def write_task_stats(
         self,
         job_id: str,
         *,
@@ -1925,7 +1925,7 @@ return count
         for key in (ready_key, blocked_key, completed_key, inflight_key, outputs_key):
             await retain_task_state(self, job_id, key)
 
-        await self._write_task_stats(
+        await self.write_task_stats(
             job_id,
             total=total_count,
             ready=ready_count,
@@ -2025,7 +2025,7 @@ return count
             # its counters here would invalidate our own timestamp snapshot.
             return
         if reset_stats:
-            await self._write_task_stats(
+            await self.write_task_stats(
                 job_id,
                 ready=0,
                 blocked=0,
@@ -2035,7 +2035,7 @@ return count
                 failed=0,
             )
         elif preserved_stats is not None:
-            await self._write_task_stats(
+            await self.write_task_stats(
                 job_id,
                 total=int(preserved_stats["total"]),
                 ready=int(preserved_stats["ready"]),
@@ -2106,7 +2106,7 @@ return count
 
         await self.clear_task_state(job_id, reset_stats=False)
         await self.remove_scheduled(job_id)
-        await self._write_task_stats(
+        await self.write_task_stats(
             job_id,
             total=total_tasks,
             ready=0,
@@ -2253,7 +2253,7 @@ return count
                             self.TASK_EXEC_LOCK_KEY.format(task_id=task_id),
                             self.DEDUPE_KEY.format(dedup=dedup_key),
                             router._queue_key(backend_id),
-                            router._ready_sequence_key(backend_id),
+                            router.ready_sequence_key(backend_id),
                             owner,
                             raw_task,
                             json.dumps(task_blob),
@@ -2371,7 +2371,7 @@ return count
                 "completed_at" if state.get("completed_at") else "updated_at"
             )
             archive_generation = state.get(generation_field)
-            completed_at = _iso_to_datetime(archive_generation)
+            completed_at = iso_to_datetime(archive_generation)
             if completed_at is None:
                 logger.warning(
                     "Skipping retention cleanup for terminal job %s without a completion timestamp",
@@ -2482,9 +2482,9 @@ return count
     ) -> tuple[int, int]:
         if batch_size is None:
             try:
-                from .resources import _persisted_job_execution_setting
+                from .resources import persisted_job_execution_setting
 
-                batch_size = _persisted_job_execution_setting("task_archive_batch_size")
+                batch_size = persisted_job_execution_setting("task_archive_batch_size")
             except Exception:
                 logger.debug("Ignoring a failure in task_archive_limits", exc_info=True)
         return (
@@ -2499,7 +2499,7 @@ return count
             ),
         )
 
-    async def _archive_job_tasks_to_db(
+    async def archive_job_tasks_to_db(
         self,
         job_id: str,
         *,
@@ -2800,7 +2800,7 @@ return count
         )
 
     @staticmethod
-    def _reconcile_database_jobs_sync(
+    def reconcile_database_jobs_sync(
         *,
         batch_size: int | None = None,
         after_task_id: str | None = None,
@@ -2874,7 +2874,7 @@ return count
                 raise
 
     @staticmethod
-    def _update_job_status_database_sync(
+    def update_job_status_database_sync(
         job_id: str,
         status: str,
         *,
@@ -3378,7 +3378,7 @@ return count
         for key in (ready_key, blocked_key, completed_key, inflight_key, outputs_key):
             await retain_task_state(self, job.job_id, key)
 
-        await self._write_task_stats(
+        await self.write_task_stats(
             job.job_id,
             total=await self.get_total_task_count(job.job_id),
             ready=ready_count,

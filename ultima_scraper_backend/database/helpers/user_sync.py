@@ -43,7 +43,7 @@ class SessionProvider(Protocol):
 
 
 @dataclass(slots=True)
-class _UserSyncProfileCache:
+class UserSyncProfileCache:
     """Profile rows preloaded for one homogeneous writer transaction."""
 
     users: dict[int, UserModel] = field(default_factory=dict[int, UserModel])
@@ -52,10 +52,10 @@ class _UserSyncProfileCache:
     websites: set[tuple[int, str]] = field(default_factory=set[tuple[int, str]])
 
 
-def _prefetch_user_sync_profile_cache(
+def prefetch_user_sync_profile_cache(
     session: Session,
     user_payloads: Sequence[Mapping[str, Any]],
-) -> _UserSyncProfileCache:
+) -> UserSyncProfileCache:
     """Load existing profile rows in bounded queries for a writer batch."""
 
     user_ids = tuple(
@@ -65,7 +65,7 @@ def _prefetch_user_sync_profile_cache(
             if user_payload.get("id") is not None
         )
     )
-    cache = _UserSyncProfileCache()
+    cache = UserSyncProfileCache()
     if not user_ids:
         return cache
 
@@ -180,7 +180,7 @@ async def _sync_user_snapshot(
 ) -> bool:
     """Keep upstream I/O on its loop and owned synchronous SQL on a worker."""
     from ..threads import run_database_call
-    from ..write_executor import _QueuedUser, serialize_user_write_payload
+    from ..write_executor import QueuedUser, serialize_user_write_payload
 
     try:
         payload = await serialize_user_write_payload(
@@ -196,7 +196,7 @@ async def _sync_user_snapshot(
             return asyncio.run(
                 sync_user_from_api(
                     site_db,
-                    cast(user_types, _QueuedUser(payload["user"])),
+                    cast(user_types, QueuedUser(payload["user"])),
                     site=site,
                     sync_socials=payload["sync_socials"],
                     observed_aliases=payload["observed_aliases"],
@@ -209,7 +209,7 @@ async def _sync_user_snapshot(
         return False
 
 
-def _alias_candidate(alias: str | None, canonical_username: str | None) -> str | None:
+def alias_candidate(alias: str | None, canonical_username: str | None) -> str | None:
     """Return the alias ``record_user_alias`` would store, or ``None`` if trivial."""
 
     candidate = (alias or "").strip().lstrip("@")
@@ -228,7 +228,7 @@ def record_user_alias(
 ) -> bool:
     """Persist a non-canonical username for a user when it is not known yet."""
 
-    candidate = _alias_candidate(alias, canonical_username)
+    candidate = alias_candidate(alias, canonical_username)
     if candidate is None:
         return False
 
@@ -321,7 +321,7 @@ class ProfileSource(Protocol):
     def id(self) -> int | str: ...
 
 
-async def _read_profile_fields(user: ProfileSource) -> _ProfileFields:
+async def read_profile_fields(user: ProfileSource) -> _ProfileFields:
     """Coerce one API user's profile values exactly as ``sync_user_from_api`` stores them."""
     user_id = int(user.id)
     # Sites with string ids (LoyalFans) expose the hashed key as ``id`` and
@@ -401,7 +401,7 @@ async def sync_user_from_api(
     observed_aliases: Iterable[str] = (),
     timing: dict[str, float] | None = None,
     _defer_flush: bool = False,
-    _profile_cache: _UserSyncProfileCache | None = None,
+    _profile_cache: UserSyncProfileCache | None = None,
 ) -> bool:
     """Upsert a user and related profile records from an API user model.
 
@@ -437,7 +437,7 @@ async def sync_user_from_api(
             flush_ms=0.0,
         )
     try:
-        fields = await _read_profile_fields(user)
+        fields = await read_profile_fields(user)
         user_id = fields.user_id
         username, name, bio = fields.username, fields.name, fields.bio
         price, post_count = fields.price, fields.post_count
@@ -532,7 +532,7 @@ async def sync_user_from_api(
             if _profile_cache is not None:
                 _profile_cache.infos[user_id] = info
 
-        should_archive_current_info = had_existing_info and _should_archive_user_info(
+        should_archive_current_info = had_existing_info and should_archive_user_info(
             info,
             incoming_name=name,
             incoming_description=bio,
@@ -608,7 +608,7 @@ async def sync_user_from_api(
         # --- SocialModel: track socials from API payload ---
         social_started = time.perf_counter()
         if sync_socials:
-            socials_payload = await _fetch_socials(user)
+            socials_payload = await fetch_socials(user)
             if socials_payload:
                 _sync_user_socials(active_session, user_id, socials_payload)
         if timing is not None:
@@ -828,7 +828,7 @@ def _normalize_website_url(value: str | None) -> str | None:
     return normalized
 
 
-async def _fetch_socials(user: object) -> list[dict[str, Any]]:
+async def fetch_socials(user: object) -> list[dict[str, Any]]:
     """Fetch social payload from user model when supported."""
     getter = getattr(user, "get_socials", None)
     if not callable(getter):
@@ -849,7 +849,7 @@ async def _fetch_socials(user: object) -> list[dict[str, Any]]:
     return socials
 
 
-def _extract_social_site(payload: dict[str, Any]) -> str | None:
+def extract_social_site(payload: dict[str, Any]) -> str | None:
     """Extract social network/site label from raw payload."""
     for key in ("socialMedia", "site", "type", "provider"):
         candidate = _coerce_str(payload.get(key))
@@ -858,7 +858,7 @@ def _extract_social_site(payload: dict[str, Any]) -> str | None:
     return None
 
 
-def _extract_social_identifier(payload: dict[str, Any]) -> str | None:
+def extract_social_identifier(payload: dict[str, Any]) -> str | None:
     """Extract a stable identifier/handle/url for a social entry."""
     for key in ("username", "identifier", "url", "link", "displayName", "name"):
         candidate = _coerce_str(payload.get(key))
@@ -895,8 +895,8 @@ def _sync_user_socials(
         existing_keys.add((row.site.strip().lower(), row.identifier.strip().lower()))
 
     for payload in socials_payload:
-        site_name = _extract_social_site(payload)
-        identifier = _extract_social_identifier(payload)
+        site_name = extract_social_site(payload)
+        identifier = extract_social_identifier(payload)
         if not site_name or not identifier:
             continue
         site_key = site_name.strip().lower()
@@ -918,7 +918,7 @@ def _sync_user_socials(
 
 # ── Snapshot helpers ──────────────────────────────────────────────
 
-_HISTO_FIELDS: tuple[str, ...] = (
+HISTO_FIELDS: tuple[str, ...] = (
     "name",
     "price",
     "description",
@@ -940,7 +940,7 @@ _HISTO_FIELDS: tuple[str, ...] = (
 )
 
 
-def _should_archive_user_info(
+def should_archive_user_info(
     info: UserInfoModel,
     *,
     incoming_name: str | None,
@@ -971,7 +971,7 @@ def _archive_user_info_snapshot(
     """
     snapshot = HistoUserInfoModel(
         user_id=user_id,
-        **{field: getattr(info, field, None) for field in _HISTO_FIELDS},
+        **{field: getattr(info, field, None) for field in HISTO_FIELDS},
     )
     session.add(snapshot)
     logger.debug("Archived current profile snapshot for user %s", user_id)

@@ -46,7 +46,7 @@ def status() -> dict[str, bool]:
 
 
 @router.get("")
-def list_favourites(background_tasks: BackgroundTasks = None, site: str | None = None, entity_type: EntityType | None = None,
+def list_favourites(background_tasks: BackgroundTasks, site: str | None = None, entity_type: EntityType | None = None,
                     search: Annotated[str, Query(max_length=512)] = "", order: Literal["asc","desc"] = "desc",
                     limit: Annotated[int, Query(ge=1, le=100)] = 50, cursor: Annotated[str | None, Query(max_length=4096)] = None, *, advanced: Annotated[dict[str, Any], Depends(favourite_filters)]) -> dict[str, Any]:
     with global_session() as session:

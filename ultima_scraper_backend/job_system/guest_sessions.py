@@ -186,7 +186,7 @@ def _iter_site_auths(site_api: Any) -> list[Any]:
         return cast(list[Any], auths)
     return []
 
-def _get_auth_proxy_url(authed: Any) -> str | None:
+def get_auth_proxy_url(authed: Any) -> str | None:
     details_getter = getattr(authed, "get_auth_details", None)
     if callable(details_getter):
         try:
@@ -194,18 +194,18 @@ def _get_auth_proxy_url(authed: Any) -> str | None:
             if details is not None:
                 return _normalize_proxy_url(getattr(details, "proxy_url", None))
         except Exception:
-            logger.debug("Ignoring a failure in _get_auth_proxy_url", exc_info=True)
+            logger.debug("Ignoring a failure in get_auth_proxy_url", exc_info=True)
             return None
     return None
 
 
-def _is_guest_auth(authed: Any) -> bool:
+def is_guest_auth(authed: Any) -> bool:
     return bool(getattr(authed, "guest", False))
 
 _guest_auth_observer: ContextVar[Any] = ContextVar("guest_auth_observer", default=None)
 
 
-def _observe_guest_auth(name: str, started: float | None = None) -> None:
+def observe_guest_auth(name: str, started: float | None = None) -> None:
     observer = _guest_auth_observer.get()
     if callable(observer):
         observer("guest_auth_" + name, 0.0 if started is None else
@@ -228,7 +228,7 @@ def _guest_seed_id(cache_key: str) -> int:
 GUEST_SHARED_INIT_TIMEOUT_SECONDS = 10.0
 
 
-async def _resolve_guest_auth(
+async def resolve_guest_auth(
     site_api: Any, *, proxy_url: str | None, worker_id: str,
 ) -> Any | None:
     """A request owns its wait, while the route owns its bounded login."""
@@ -238,8 +238,8 @@ async def _resolve_guest_auth(
     key = session_key or _guest_cache_key(normalized_proxy)
     cache = getattr(site_api, "_guest_auth_cache", {})
     cached = cache.get(key)
-    if cached and _is_guest_auth(cached) and _get_auth_proxy_url(cached) == normalized_proxy:
-        _observe_guest_auth("cache_hit")
+    if cached and is_guest_auth(cached) and get_auth_proxy_url(cached) == normalized_proxy:
+        observe_guest_auth("cache_hit")
         return cached
     pending = getattr(site_api, "_guest_auth_pending", None)
     if not is_json_object(pending):
@@ -277,18 +277,18 @@ async def _resolve_guest_auth(
     try:
         result = await asyncio.shield(entry["task"])
     except asyncio.CancelledError:
-        _observe_guest_auth("shared_wait_cancelled", started)
+        observe_guest_auth("shared_wait_cancelled", started)
         raise
     finally:
         entry["waiters"] -= 1
-    _observe_guest_auth("shared_wait", started)
+    observe_guest_auth("shared_wait", started)
     observer = _guest_auth_observer.get()
     if observer is not None and not entry["reported"]:
         entry["reported"] = True
         for name, ms in entry["observations"]:
             observer(name, ms)
     if joined and result is not None:
-        _observe_guest_auth("cache_hit_after_shared_wait")
+        observe_guest_auth("cache_hit_after_shared_wait")
     return result
 
 
@@ -310,10 +310,10 @@ async def _initialize_guest_auth(
     cache = cast(dict[str, Any], cache)
 
     cached = cache.get(cache_key)
-    if cached and _is_guest_auth(cached):
-        cached_proxy = _get_auth_proxy_url(cached)
+    if cached and is_guest_auth(cached):
+        cached_proxy = get_auth_proxy_url(cached)
         if cached_proxy == normalized_proxy:
-            _observe_guest_auth("cache_hit")
+            observe_guest_auth("cache_hit")
             return cached
 
     locks_attr = "_guest_auth_locks"
@@ -334,32 +334,32 @@ async def _initialize_guest_auth(
     try:
         await lock.acquire()
     except asyncio.CancelledError:
-        _observe_guest_auth("lock_wait_cancelled", wait_started)
+        observe_guest_auth("lock_wait_cancelled", wait_started)
         raise
-    _observe_guest_auth("lock_wait", wait_started)
+    observe_guest_auth("lock_wait", wait_started)
     try:
         cached = cache.get(cache_key)
-        if cached and _is_guest_auth(cached):
-            cached_proxy = _get_auth_proxy_url(cached)
+        if cached and is_guest_auth(cached):
+            cached_proxy = get_auth_proxy_url(cached)
             if cached_proxy == normalized_proxy:
-                _observe_guest_auth("cache_hit_after_lock")
+                observe_guest_auth("cache_hit_after_lock")
                 return cached
 
         for authed in _iter_site_auths(site_api):
-            if not _is_guest_auth(authed):
+            if not is_guest_auth(authed):
                 continue
             if session_key is not None and getattr(
                 getattr(authed, "auth_session", None), "guest_session_key", None
             ) != session_key:
                 continue
-            if _get_auth_proxy_url(authed) == normalized_proxy:
+            if get_auth_proxy_url(authed) == normalized_proxy:
                 cache[cache_key] = authed
-                _observe_guest_auth("existing_auth")
+                observe_guest_auth("existing_auth")
                 return authed
 
         login_fn = getattr(site_api, "login", None)
         if not callable(login_fn):
-            _observe_guest_auth("no_login_method")
+            observe_guest_auth("no_login_method")
             logger.error(
                 "[%s] [guest_sessions] Site API has no login() for guest auth resolution",
                 worker_id,
@@ -377,7 +377,7 @@ async def _initialize_guest_auth(
                 **({"guest_session_key": session_key} if session_key else {}),
             )
             if not inspect.isawaitable(result):
-                _observe_guest_auth("nonawaitable_login")
+                observe_guest_auth("nonawaitable_login")
                 logger.error(
                     "[%s] [guest_sessions] Guest login returned non-awaitable result",
                     worker_id,
@@ -385,10 +385,10 @@ async def _initialize_guest_auth(
                 return None
             authed = await result
         except asyncio.CancelledError:
-            _observe_guest_auth("login_cancelled")
+            observe_guest_auth("login_cancelled")
             raise
         except Exception as exc:
-            _observe_guest_auth("login_timeout" if isinstance(exc, TimeoutError) else "login_error")
+            observe_guest_auth("login_timeout" if isinstance(exc, TimeoutError) else "login_error")
             logger.exception(
                 "[%s] [guest_sessions] Failed guest login (proxy=%s)",
                 worker_id,
@@ -397,13 +397,13 @@ async def _initialize_guest_auth(
             return None
 
         finally:
-            _observe_guest_auth("login_wall", login_started)
+            observe_guest_auth("login_wall", login_started)
 
         if authed is None:
-            _observe_guest_auth("empty_login_result")
+            observe_guest_auth("empty_login_result")
             return None
 
-        _observe_guest_auth("login_success")
+        observe_guest_auth("login_success")
         cache[cache_key] = authed
         logger.debug(
             "[%s] [guest_sessions] Created guest auth for proxy=%s",

@@ -6,14 +6,16 @@ Provides endpoints for listing performer/creator subscriptions.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import and_, case, func, or_
+from sqlalchemy import RowMapping, Subquery, and_, case, func, or_
+from sqlalchemy import select as sa_select
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel import select
+from sqlmodel.sql.expression import Select as SQLModelSelect
 from ultima_scraper_db_archive import (
     SubscriptionModel,
     UserAuthModel,
@@ -26,6 +28,9 @@ from ...database.factory import MultiSiteDatabaseManager
 from ...services import favourites_service
 from ...services.profile_refresh import queue_cached_profile_refresh
 from ...sites import ENABLED_SITE_KEYS
+
+if TYPE_CHECKING:
+    from ...database.base_manager import BaseDatabaseManager
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +53,7 @@ def _is_expired(expires_at: datetime | None) -> bool:
 
 
 def _load_latest_profile_media_map(
-    site_db: object,
+    site_db: BaseDatabaseManager,
     user_ids: set[int],
 ) -> dict[int, UserProfileMediaModel]:
     if not user_ids:
@@ -133,7 +138,7 @@ async def get_subscription_sites() -> list[str]:
 
 @router.get("/", response_model=SubscriptionListResponse)
 def list_subscriptions(
-    background_tasks: BackgroundTasks = None,
+    background_tasks: BackgroundTasks,
     site: str | None = Query(None, description="Filter by site"),
     search: str | None = Query(
         None, description="Search by identifier (username or user ID) or name"
@@ -165,14 +170,17 @@ def list_subscriptions(
         db_manager = MultiSiteDatabaseManager()
         sites_to_query = [site.lower()] if site else list(ENABLED_SITE_KEYS)
         single_site_query = len(sites_to_query) == 1
-        raw_rows: list[tuple[str, Mapping[str, object]]] = []
+        raw_rows: list[tuple[str, RowMapping]] = []
         total_count = 0
 
         trimmed_search = search.strip() if search else ""
         search_pattern = f"%{trimmed_search}%" if trimmed_search else None
         search_id = int(trimmed_search) if trimmed_search.isdigit() else None
 
-        def _apply_order(stmt: object, query_source: object) -> object:
+        def _apply_order(
+            stmt: SQLModelSelect[Any], query_source: Subquery
+        ) -> SQLModelSelect[Any]:
+            column: ColumnElement[Any]
             if order_by == "expires_at":
                 column = query_source.c.expires_at
                 if order_dir.lower() == "desc":
@@ -180,13 +188,13 @@ def list_subscriptions(
                 return stmt.order_by(column.asc().nullslast())
             if order_by == "created_at":
                 column = query_source.c.created_at
-            if order_by == "price":
+            elif order_by == "price":
                 column = query_source.c.price
             elif order_by == "post_count":
                 column = query_source.c.post_count
             elif order_by == "username":
                 column = func.lower(func.coalesce(query_source.c.username, ""))
-            elif order_by != "created_at":
+            else:
                 column = query_source.c.user_id
 
             if order_dir.lower() == "desc":
@@ -205,8 +213,9 @@ def list_subscriptions(
                 )
                 auth_active_rank = case((UserAuthModel.active.is_(True), 1), else_=0)
 
+                # Wider than sqlmodel.select's overloads, so this is a Core select.
                 query = (
-                    select(
+                    sa_select(
                         UserModel.id.label("user_id"),
                         UserModel.username.label("username"),
                         UserModel.ignored.label("ignored"),
@@ -284,7 +293,7 @@ def list_subscriptions(
 
                 ranked_query = query.subquery()
                 deduped_query = (
-                    select(ranked_query)
+                    sa_select(ranked_query)
                     .where(ranked_query.c.subscription_rank == 1)
                     .subquery()
                 )
@@ -297,16 +306,17 @@ def list_subscriptions(
                 if site_total <= 0:
                     continue
 
-                page_query = _apply_order(select(deduped_query), deduped_query)
+                page_query = _apply_order(SQLModelSelect(deduped_query), deduped_query)
                 if single_site_query:
                     page_query = page_query.offset(offset).limit(limit)
-                site_rows = session.execute(page_query).all()
-                raw_rows.extend((site_name, row._mapping) for row in site_rows)
+                raw_rows.extend(
+                    (site_name, row._mapping) for row in session.exec(page_query).all()
+                )
 
         # Sort the results based on order_by and order_dir
         reverse = order_dir.lower() == "desc"
 
-        def get_sort_key(item: tuple[str, Mapping[str, object]]):
+        def get_sort_key(item: tuple[str, RowMapping]):
             _, row = item
             if order_by == "expires_at":
                 expires_at = row["expires_at"]
@@ -334,8 +344,6 @@ def list_subscriptions(
         latest_media_by_site: dict[str, dict[int, UserProfileMediaModel]] = {}
         for site_name, user_ids in user_ids_by_site.items():
             site_db = db_manager.get_or_create_manager(site_name)
-            if site_db is None:
-                continue
             latest_media_by_site[site_name] = _load_latest_profile_media_map(
                 site_db, user_ids
             )

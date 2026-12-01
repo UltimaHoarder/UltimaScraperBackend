@@ -1442,7 +1442,7 @@ async def test_database_connection(
         return DatabaseConnectionResponse(success=False, message=str(exc))
 
 
-def _configured_database_request() -> DatabaseConnectionRequest | None:
+def configured_database_request() -> DatabaseConnectionRequest | None:
     configured = archive_database_url()
     if not configured:
         return None
@@ -1463,7 +1463,7 @@ async def test_configured_database() -> DatabaseConnectionResponse:
     Choosing the configured connection skips the form, but the schema must
     still exist before setup can store the configuration.
     """
-    request = _configured_database_request()
+    request = configured_database_request()
     if request is None:
         raise HTTPException(
             status_code=400,
@@ -1472,7 +1472,7 @@ async def test_configured_database() -> DatabaseConnectionResponse:
     return await test_database_connection(request)
 
 
-def _configured_redis_request() -> RedisConnectionRequest | None:
+def configured_redis_request() -> RedisConnectionRequest | None:
     host = (runtime_env_value("REDIS_HOST") or "").strip()
     if not host:
         return None
@@ -1485,14 +1485,14 @@ def _configured_redis_request() -> RedisConnectionRequest | None:
 
 
 def _configured_redis_target() -> str | None:
-    request = _configured_redis_request()
+    request = configured_redis_request()
     return f"{request.host}:{request.port}" if request else None
 
 
 @router.post("/test-configured-redis", response_model=RedisConnectionResponse)
 async def test_configured_redis() -> RedisConnectionResponse:
     """Test the Redis connection the deployment already configures."""
-    request = _configured_redis_request()
+    request = configured_redis_request()
     if request is None:
         raise HTTPException(
             status_code=400,

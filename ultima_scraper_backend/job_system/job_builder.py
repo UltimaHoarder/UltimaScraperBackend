@@ -46,9 +46,9 @@ from ultima_scraper_api import CONTENT_VALUES, SUPPORTED_SITES_LITERALS, Content
 
 from ..database import create_usr_database_manager
 from .auth_expansion import (
-    _create_download_task_for_scrape,
-    _should_create_download_task,
+    create_download_task_for_scrape,
     iter_scrape_tasks_by_db_subscriptions,
+    should_create_download_task,
 )
 from .dependency_rules import apply_dependency_rules
 from .models import Job, Task, TaskType
@@ -442,8 +442,8 @@ def iter_expanded_tasks(
                 payload = task.payload
                 if isinstance(payload, ScrapeTaskPayload) and payload.use_guest_auth:
                     yield task
-                    if _should_create_download_task(task):
-                        yield _create_download_task_for_scrape(task)
+                    if should_create_download_task(task):
+                        yield create_download_task_for_scrape(task)
                 else:
                     yield from iter_scrape_tasks_by_db_subscriptions(
                         db_manager=manager, task=task,

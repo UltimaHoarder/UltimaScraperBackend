@@ -53,7 +53,7 @@ ACTIVE_MATERIALIZATION_STATUSES = frozenset(
 )
 
 
-def _extract_int(value: Any) -> int | None:
+def extract_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -68,10 +68,10 @@ def _extract_int(value: Any) -> int | None:
     return None
 
 
-def _first_int(mapping: dict[str, Any], keys: list[str]) -> int | None:
+def first_int(mapping: dict[str, Any], keys: list[str]) -> int | None:
     for key in keys:
         if key in mapping:
-            candidate = _extract_int(mapping.get(key))
+            candidate = extract_int(mapping.get(key))
             if candidate is not None:
                 return candidate
     return None
@@ -83,18 +83,18 @@ def _stringify_mapping(value: Mapping[Any, Any] | None) -> dict[str, object]:
     return {str(key): item for key, item in value.items()}
 
 
-def _enum_value(value: object) -> str:
+def enum_value(value: object) -> str:
     raw_value = getattr(value, "value", value)
     return raw_value if isinstance(raw_value, str) else str(raw_value)
 
 
-def _optional_enum_value(value: object | None) -> str | None:
+def optional_enum_value(value: object | None) -> str | None:
     if value is None:
         return None
-    return _enum_value(value)
+    return enum_value(value)
 
 
-def _task_result_output(task: Task | Any) -> dict[str, object]:
+def task_result_output(task: Task | Any) -> dict[str, object]:
     if not task.result:
         return {}
     raw_output: object = task.result.output
@@ -103,7 +103,7 @@ def _task_result_output(task: Task | Any) -> dict[str, object]:
     return {}
 
 
-def _coerce_iso_datetime(value: object) -> str | None:
+def coerce_iso_datetime(value: object) -> str | None:
     if value is None:
         return None
     isoformat = getattr(value, "isoformat", None)
@@ -140,7 +140,7 @@ def _coerce_datetime(value: object) -> datetime | None:
     return None
 
 
-def _is_stale_incomplete_active_job(
+def is_stale_incomplete_active_job(
     *,
     status: object,
     created_at: object,
@@ -150,10 +150,10 @@ def _is_stale_incomplete_active_job(
     materialization_status: object = None,
     last_activity_at: object = None,
 ) -> bool:
-    normalized_status = _enum_value(status).lower()
+    normalized_status = enum_value(status).lower()
     if normalized_status not in ACTIVE_LIVE_JOB_STATUSES:
         return False
-    if _enum_value(materialization_status).lower() in ACTIVE_MATERIALIZATION_STATUSES:
+    if enum_value(materialization_status).lower() in ACTIVE_MATERIALIZATION_STATUSES:
         return False
     if has_canonical_artifacts:
         return False
@@ -170,7 +170,7 @@ def _is_stale_incomplete_active_job(
     return datetime.now(UTC) - created_at_dt >= GHOST_JOB_GRACE_PERIOD
 
 
-def _build_task_stats_model(raw_stats: Mapping[str, object] | None) -> TaskStats:
+def build_task_stats_model(raw_stats: Mapping[str, object] | None) -> TaskStats:
     stats = dict(raw_stats or {})
     type_counts = stats.get("task_type_counts")
     normalized_type_counts = (
@@ -182,18 +182,18 @@ def _build_task_stats_model(raw_stats: Mapping[str, object] | None) -> TaskStats
         else {}
     )
     return TaskStats(
-        total=_extract_int(stats.get("total")) or 0,
-        ready=_extract_int(stats.get("ready")) or 0,
-        blocked=_extract_int(stats.get("blocked")) or 0,
-        inflight=_extract_int(stats.get("inflight")) or 0,
-        deferred=_extract_int(stats.get("deferred")) or 0,
-        completed=_extract_int(stats.get("completed")) or 0,
-        failed=_extract_int(stats.get("failed")) or 0,
+        total=extract_int(stats.get("total")) or 0,
+        ready=extract_int(stats.get("ready")) or 0,
+        blocked=extract_int(stats.get("blocked")) or 0,
+        inflight=extract_int(stats.get("inflight")) or 0,
+        deferred=extract_int(stats.get("deferred")) or 0,
+        completed=extract_int(stats.get("completed")) or 0,
+        failed=extract_int(stats.get("failed")) or 0,
         task_type_counts=normalized_type_counts,
     )
 
 
-def _normalize_error_group(error: object) -> str | None:
+def normalize_error_group(error: object) -> str | None:
     if error is None:
         return None
     text = str(error).strip()
@@ -203,11 +203,11 @@ def _normalize_error_group(error: object) -> str | None:
     return normalized[:120]
 
 
-def _build_error_stats_from_task_details(tasks: Sequence[TaskDetail]) -> JobErrorStats:
+def build_error_stats_from_task_details(tasks: Sequence[TaskDetail]) -> JobErrorStats:
     groups: dict[str, int] = {}
     total = 0
     for task in tasks:
-        error_group = _normalize_error_group(task.error)
+        error_group = normalize_error_group(task.error)
         if error_group is None:
             continue
         groups[error_group] = groups.get(error_group, 0) + 1
@@ -215,7 +215,7 @@ def _build_error_stats_from_task_details(tasks: Sequence[TaskDetail]) -> JobErro
     return JobErrorStats(total=total, groups=groups)
 
 
-def _job_to_response(job: Job) -> JobResponse:
+def job_to_response(job: Job) -> JobResponse:
     task_stats = TaskStats(
         total=job.total_tasks,
         completed=job.completed_tasks,
@@ -227,7 +227,7 @@ def _job_to_response(job: Job) -> JobResponse:
         job_name=job.name,
         status=JobStatus.DELETING if job.metadata.get("deletion_pending") else cast(JobStatus, job.state),
         deletion_progress=job.metadata.get("deletion_progress", {}) if job.metadata.get("deletion_pending") else None,
-        priority=_extract_int(job.metadata.get("priority")) or 0,
+        priority=extract_int(job.metadata.get("priority")) or 0,
         created_at=job.created_at,
         updated_at=job.updated_at,
         started_at=job.started_at,
@@ -243,7 +243,7 @@ def _job_to_response(job: Job) -> JobResponse:
         scheduled_for=job.schedule.scheduled_for if job.schedule else None,
         interval_seconds=job.schedule.interval_seconds if job.schedule else None,
         cron=job.schedule.cron if job.schedule else None,
-        run_count=_extract_int(job.metadata.get("run_count")) or 0,
+        run_count=extract_int(job.metadata.get("run_count")) or 0,
         last_ran_at=(
             str(job.metadata.get("last_ran_at"))
             if job.metadata.get("last_ran_at") is not None
@@ -258,8 +258,8 @@ def _job_to_response(job: Job) -> JobResponse:
             if job.metadata.get("materialization_status") is not None
             else None
         ),
-        materialized_tasks=_extract_int(job.metadata.get("materialized_tasks")),
-        materialization_total=_extract_int(job.metadata.get("materialization_total")),
+        materialized_tasks=extract_int(job.metadata.get("materialized_tasks")),
+        materialization_total=extract_int(job.metadata.get("materialization_total")),
         materialization_error=(
             str(job.metadata.get("materialization_error"))
             if job.metadata.get("materialization_error") is not None
@@ -268,7 +268,7 @@ def _job_to_response(job: Job) -> JobResponse:
     )
 
 
-def _central_task_row_to_detail(
+def central_task_row_to_detail(
     row: CentralTaskModel,
     definition_json: str | None = None,
 ) -> TaskDetail:
@@ -290,7 +290,7 @@ def _central_task_row_to_detail(
         try:
             raw_result_json = getattr(row, "result_json", None)
         except Exception:
-            logger.debug("Ignoring a failure in _central_task_row_to_detail", exc_info=True)
+            logger.debug("Ignoring a failure in central_task_row_to_detail", exc_info=True)
             raw_result_json = None
 
     if isinstance(raw_result_json, str) and raw_result_json:
@@ -311,7 +311,7 @@ def _central_task_row_to_detail(
         try:
             archived_message = getattr(row, "message", None)
         except Exception:
-            logger.debug("Ignoring a failure in _central_task_row_to_detail", exc_info=True)
+            logger.debug("Ignoring a failure in central_task_row_to_detail", exc_info=True)
             archived_message = None
 
     if isinstance(archived_message, str) and archived_message:
@@ -331,7 +331,7 @@ def _central_task_row_to_detail(
             try:
                 raw_definition_json = getattr(row, "definition_json", None)
             except Exception:
-                logger.debug("Ignoring a failure in _central_task_row_to_detail", exc_info=True)
+                logger.debug("Ignoring a failure in central_task_row_to_detail", exc_info=True)
                 raw_definition_json = None
 
     if isinstance(raw_definition_json, str) and raw_definition_json:
@@ -376,12 +376,12 @@ def _central_task_row_to_detail(
             "guest_proxy_url" in archived_payload
             or "guest_fallback_proxy_urls" in archived_payload
         ):
-            from ...job_system.handlers.scrape.handler import _build_guest_proxy_routes
+            from ...job_system.handlers.scrape.handler import build_guest_proxy_routes
 
             g_proxy = archived_payload.get("guest_proxy_url")
             g_fallbacks = archived_payload.get("guest_fallback_proxy_urls") or []
             g_direct_idx = archived_payload.get("guest_direct_route_index")
-            proxy_routes = _build_guest_proxy_routes(
+            proxy_routes = build_guest_proxy_routes(
                 guest_proxy_url=str(g_proxy) if g_proxy else None,
                 guest_fallback_proxy_urls=[str(f) for f in g_fallbacks if f],
                 guest_direct_route_index=(
@@ -408,7 +408,7 @@ def _central_task_row_to_detail(
         try:
             archived_worker_id = getattr(row, "worker_id", None)
         except Exception:
-            logger.debug("Ignoring a failure in _central_task_row_to_detail", exc_info=True)
+            logger.debug("Ignoring a failure in central_task_row_to_detail", exc_info=True)
             archived_worker_id = None
 
     return TaskDetail(
@@ -433,7 +433,7 @@ def _central_task_row_to_detail(
     )
 
 
-def _durable_task_stats(header: dict[str, Any]) -> TaskStats:
+def durable_task_stats(header: dict[str, Any]) -> TaskStats:
     if header.get("execution_stats"):
         return TaskStats(**header["execution_stats"])
     return TaskStats(total=header["total"], completed=header["completed"], failed=header["failed"],
@@ -451,7 +451,7 @@ def _task_download_results(task: TaskDetail) -> list[dict[str, Any]]:
     return [item for item in download_results if isinstance(item, dict)]
 
 
-def _resolve_task_download_file(
+def resolve_task_download_file(
     task: TaskDetail,
     result_index: int,
     config: UltimaScraperCollectionConfig,
@@ -495,7 +495,7 @@ def _resolve_task_download_file(
     return resolved_candidate
 
 
-def _normalize_task_type_filter(task_type: str | None) -> str | None:
+def normalize_task_type_filter(task_type: str | None) -> str | None:
     if task_type is None:
         return None
     normalized = task_type.strip().lower()
@@ -524,7 +524,7 @@ def _ui_task_type(
     return task_type
 
 
-def _empty_task_page(*, offset: int, limit: int) -> TaskPageResponse:
+def empty_task_page(*, offset: int, limit: int) -> TaskPageResponse:
     return TaskPageResponse(
         tasks=[],
         next_cursor=None,
@@ -535,7 +535,7 @@ def _empty_task_page(*, offset: int, limit: int) -> TaskPageResponse:
     )
 
 
-def _task_detail_matches_filters(
+def task_detail_matches_filters(
     task: TaskDetail,
     *,
     state: str | None,
@@ -543,19 +543,19 @@ def _task_detail_matches_filters(
     error_only: bool,
 ) -> bool:
     normalized_state = state.strip().lower() if state else None
-    normalized_task_type = _normalize_task_type_filter(task_type)
+    normalized_task_type = normalize_task_type_filter(task_type)
 
     if normalized_state and task.status.strip().lower() != normalized_state:
         return False
     if (
         normalized_task_type
-        and _normalize_task_type_filter(task.task_type) != normalized_task_type
+        and normalize_task_type_filter(task.task_type) != normalized_task_type
     ):
         return False
     return not (error_only and not (task.error or task.status in {TaskState.FAILED.value, TaskState.CANCELLED.value}))
 
 
-def _build_task_page_response(
+def build_task_page_response(
     tasks: Sequence[TaskDetail],
     *,
     offset: int,
@@ -574,7 +574,7 @@ def _build_task_page_response(
     )
 
 
-def _merge_event_task_metadata(
+def merge_event_task_metadata(
     task_state: dict[str, Any],
     event_data: Mapping[str, Any],
 ) -> None:
@@ -590,18 +590,18 @@ def _merge_event_task_metadata(
     if username:
         task_state["username"] = str(username)
 
-    content_type = _optional_enum_value(event_data.get("content_type"))
+    content_type = optional_enum_value(event_data.get("content_type"))
     if content_type:
         task_state["content_type"] = content_type
 
-    auth_id = _extract_int(event_data.get("auth_id"))
+    auth_id = extract_int(event_data.get("auth_id"))
     if auth_id is None:
-        auth_id = _extract_int(event_data.get("account_id"))
+        auth_id = extract_int(event_data.get("account_id"))
     if auth_id is not None:
         task_state["auth_id"] = auth_id
 
 
-def _event_task_sort_key(item: tuple[str, Mapping[str, Any]]) -> tuple[datetime, str]:
+def event_task_sort_key(item: tuple[str, Mapping[str, Any]]) -> tuple[datetime, str]:
     task_id, task_state = item
     sort_at = (
         _coerce_datetime(task_state.get("first_event_at"))
@@ -613,12 +613,12 @@ def _event_task_sort_key(item: tuple[str, Mapping[str, Any]]) -> tuple[datetime,
     return sort_at, task_id
 
 
-def _event_task_state_to_detail(
+def event_task_state_to_detail(
     task_id: str,
     task_state: Mapping[str, Any],
 ) -> TaskDetail:
     status = str(task_state.get("status") or TaskState.PENDING.value)
-    content_type = _optional_enum_value(task_state.get("content_type"))
+    content_type = optional_enum_value(task_state.get("content_type"))
     raw_task_type = str(task_state.get("task_type") or "unknown")
 
     return TaskDetail(
@@ -632,8 +632,8 @@ def _event_task_state_to_detail(
         worker_id=(
             str(task_state["worker_id"]) if task_state.get("worker_id") else None
         ),
-        started_at=_coerce_iso_datetime(task_state.get("started_at")),
-        completed_at=_coerce_iso_datetime(task_state.get("completed_at")),
+        started_at=coerce_iso_datetime(task_state.get("started_at")),
+        completed_at=coerce_iso_datetime(task_state.get("completed_at")),
         progress=1.0 if status == TaskState.COMPLETED.value else 0.0,
         items_processed=0,
         items_total=None,

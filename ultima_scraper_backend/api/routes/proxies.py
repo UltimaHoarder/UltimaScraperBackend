@@ -80,7 +80,7 @@ def _own_downloads(proxy: Proxy, network: Network) -> DownloadSettings:
     return proxy.downloads
 
 
-def _persist_proxy_config(config: UltimaScraperCollectionConfig) -> None:
+def persist_proxy_config(config: UltimaScraperCollectionConfig) -> None:
     """Persist proxy edits to canonical settings in PostgreSQL."""
     if not getattr(config, "is_configured", False) or getattr(config, "_settings_version", None) is None:
         return
@@ -2110,7 +2110,7 @@ async def add_proxy(
         config.settings.network.proxies = []
 
     config.settings.network.proxies.append(new_proxy)
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
 
     return ProxyResponse(
         id=new_proxy.url,
@@ -2232,7 +2232,7 @@ async def bulk_add_proxies(
             _logger.debug("Ignoring a failure in bulk_add_proxies", exc_info=True)
             errors.append(f"Error processing {item.url}: {exc}")
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
     return ProxyBulkCreateResponse(
         status="success",
         added=added,
@@ -2393,7 +2393,7 @@ async def bulk_sync_proxies(
     config.settings.network.proxies = [
         p for p in config.settings.network.proxies if p.url not in set(deleted_urls)
     ] + added_proxies
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
 
     kept_responses = [
         ProxyResponse(
@@ -2442,7 +2442,7 @@ async def bulk_assign_group(
             proxy.group = request.group or None
             updated_count += 1
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
     return ProxyBulkGroupResponse(
         status="success",
         message=f"Assigned {updated_count} proxies to group '{request.group or 'none'}'",
@@ -2486,7 +2486,7 @@ async def update_group_settings(
         else:
             network.proxy_groups.pop(group_name, None)
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
     group_settings = (getattr(network, "proxy_groups", None) or {}).get(group_name)
     return GroupSettingsUpdateResponse(
         status="success",
@@ -2529,7 +2529,7 @@ async def bulk_update_proxy_state(
             proxy.enabled = request.enabled
             updated_count += 1
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
     return BulkProxyStateResponse(
         status="success",
         message=f"{'Enabled' if request.enabled else 'Disabled'} {updated_count} proxies",
@@ -2569,7 +2569,7 @@ async def bulk_edit_proxies(
                 proxy.guest_lookup_timeout = request.guest_lookup_timeout
             updated_count += 1
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
 
     parts = []
     if request.max_connections is not None:
@@ -2606,7 +2606,7 @@ async def bulk_delete_proxies(
     ]
     deleted_count = initial_count - len(config.settings.network.proxies)
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
     return BulkProxyDeleteResponse(
         status="success",
         message=f"Deleted {deleted_count} proxies",
@@ -2631,7 +2631,7 @@ async def remove_proxy(
     if len(config.settings.network.proxies) == initial_count:
         raise HTTPException(status_code=404, detail="Proxy not found")
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
     return {"status": "success", "message": "Proxy removed"}
 
 
@@ -2685,7 +2685,7 @@ async def update_network_settings(
     if update_data.guest_route_timeout is not None:
         config.settings.network.guest_route_timeout = update_data.guest_route_timeout
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
     return {
         "status": "success",
         "message": "Network settings updated",
@@ -2733,7 +2733,7 @@ async def update_proxy(
     if "guest_lookup_timeout" in update_data.model_fields_set:
         proxy.guest_lookup_timeout = update_data.guest_lookup_timeout
 
-    _persist_proxy_config(config)
+    persist_proxy_config(config)
     return ProxyUpdateResponse(
         status="success",
         message="Proxy settings updated",

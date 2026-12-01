@@ -15,13 +15,13 @@ def _get_auth_event_publisher(
     if redis is None:
         return None
 
-    publisher = getattr(backend_manager, "_auth_event_publisher", None)
+    publisher = getattr(backend_manager, "auth_event_publisher", None)
     if isinstance(publisher, AuthEventPublisher):
         return publisher
 
     try:
         publisher = AuthEventPublisher(redis)
-        backend_manager._auth_event_publisher = publisher
+        backend_manager.auth_event_publisher = publisher
         return publisher
     except Exception as exc:
         logger.warning("Failed to initialize auth event publisher: %s", exc, exc_info=True)

@@ -36,7 +36,7 @@ def _coerce_positive_media_size(value: object) -> int | None:
     return normalized if normalized > 0 else None
 
 
-def _resolve_usapi_media_size(media_item: object) -> int | None:
+def resolve_usapi_media_size(media_item: object) -> int | None:
     """Return a positive media size from USAPI payloads, or ``None`` if unknown."""
 
     def _read_attr(value: object, key: str) -> object | None:
@@ -54,7 +54,7 @@ def _resolve_usapi_media_size(media_item: object) -> int | None:
     return None
 
 
-def _resolve_usapi_media_duration(media_item: object) -> float | None:
+def resolve_usapi_media_duration(media_item: object) -> float | None:
     """Return a positive duration in seconds from a USAPI media payload."""
 
     raw_duration = (
@@ -117,7 +117,7 @@ class ContentPersistenceMixin:
         return None
 
     @staticmethod
-    def _extract_drm_manifest_payload(
+    def extract_drm_manifest_payload(
         media: object,
     ) -> tuple[bool, dict[str, str]]:
         """Extract DRM manifest fields from parsed USAPI media objects."""
@@ -221,7 +221,7 @@ class ContentPersistenceMixin:
         return True, payload
 
     @classmethod
-    def _extract_nested_user_id(cls, value: object) -> int | None:
+    def extract_nested_user_id(cls, value: object) -> int | None:
         """Extract a user identifier from an object, dict, or raw scalar value."""
         normalized = cls._normalise_identifier(value)
         if normalized is not None:
@@ -241,7 +241,7 @@ class ContentPersistenceMixin:
         return None
 
     @classmethod
-    def _extract_content_author_id(
+    def extract_content_author_id(
         cls,
         content: object,
         fallback_user_id: int | None = None,
@@ -249,12 +249,12 @@ class ContentPersistenceMixin:
         """Best-effort author extraction across post/message API payload shapes."""
         get_author = getattr(content, "get_author", None)
         if callable(get_author):
-            author_id = cls._extract_nested_user_id(get_author())
+            author_id = cls.extract_nested_user_id(get_author())
             if author_id is not None:
                 return author_id
 
         for field_name in ("author", "fromUser", "from_user", "sender"):
-            author_id = cls._extract_nested_user_id(
+            author_id = cls.extract_nested_user_id(
                 cls._read_content_field(content, field_name)
             )
             if author_id is not None:
@@ -268,14 +268,14 @@ class ContentPersistenceMixin:
         return cls._normalise_identifier(fallback_user_id)
 
     @classmethod
-    def _extract_message_receiver_id(
+    def extract_message_receiver_id(
         cls,
         content: object,
         owner_user_id: int,
         auth_user_id: int | None,
     ) -> int | None:
         """Infer the other side of a message when the API payload omits it."""
-        explicit_receiver = cls._extract_nested_user_id(
+        explicit_receiver = cls.extract_nested_user_id(
             cls._read_content_field(content, "receiver", "toUser", "to_user")
         )
         if explicit_receiver is not None:
@@ -301,7 +301,7 @@ class ContentPersistenceMixin:
         if normalized_auth_id is None:
             return None
 
-        author_id = cls._extract_content_author_id(
+        author_id = cls.extract_content_author_id(
             content, fallback_user_id=owner_user_id
         )
         owner_id = cls._normalise_identifier(owner_user_id)
@@ -312,7 +312,7 @@ class ContentPersistenceMixin:
         return normalized_auth_id
 
     @classmethod
-    def _extract_message_queue_id(cls, content: object) -> int | None:
+    def extract_message_queue_id(cls, content: object) -> int | None:
         """Extract queue linkage for queued/mass messages when present."""
         return cls._normalise_identifier(
             cls._read_content_field(content, "queueId", "queue_id", "queueID")
@@ -345,7 +345,7 @@ class ContentPersistenceMixin:
         return None
 
     @staticmethod
-    def _resolve_media_created_at(media: object, content: object) -> datetime | None:
+    def resolve_media_created_at(media: object, content: object) -> datetime | None:
         """Resolve media.created_at with content.created_at as the only fallback."""
 
         raw_media_created_at = (
@@ -378,7 +378,7 @@ class ContentPersistenceMixin:
         return preview_media_ids
 
     @staticmethod
-    def _normalize_price(content: content_types) -> float:
+    def normalize_price(content: content_types) -> float:
         """Extract price from content, ensuring it's never None (database constraint).
 
         Args:
@@ -391,7 +391,7 @@ class ContentPersistenceMixin:
         return float(price_value) if price_value is not None else 0.0
 
     @staticmethod
-    def _extract_paid_status(
+    def extract_paid_status(
         content: content_types,
         *,
         record_bought_content: bool = False,
@@ -405,7 +405,7 @@ class ContentPersistenceMixin:
         if isinstance(explicit_paid, bool):
             return explicit_paid
 
-        price_value = ContentPersistenceMixin._normalize_price(content)
+        price_value = ContentPersistenceMixin.normalize_price(content)
         if price_value <= 0:
             return False
 
@@ -547,7 +547,7 @@ class ContentPersistenceMixin:
                         if existing_media is None
                         else bool(existing_media.preview) or incoming_is_preview
                     )
-                    has_drm, drm_payload = self._extract_drm_manifest_payload(media)
+                    has_drm, drm_payload = self.extract_drm_manifest_payload(media)
 
                     media_url = None
                     parsed_url = content.url_picker(media)
@@ -555,10 +555,10 @@ class ContentPersistenceMixin:
                     if parsed_url:
                         media_url = parsed_url.geturl()
 
-                    media_size = _resolve_usapi_media_size(media)
-                    media_duration = _resolve_usapi_media_duration(media)
+                    media_size = resolve_usapi_media_size(media)
+                    media_duration = resolve_usapi_media_duration(media)
 
-                    media_created_at = self._resolve_media_created_at(media, content)
+                    media_created_at = self.resolve_media_created_at(media, content)
 
                     if not existing_media:
                         # Create new media record
@@ -714,11 +714,11 @@ class ContentPersistenceMixin:
 
             # Determine content type
             content_type = type(content).__name__
-            supplier_user_id = self._extract_content_author_id(
+            supplier_user_id = self.extract_content_author_id(
                 content, fallback_user_id=user_id
             )
             buyer_user_id = self._normalise_identifier(auth_user_id)
-            paid_status = self._extract_paid_status(
+            paid_status = self.extract_paid_status(
                 content, record_bought_content=record_bought_content
             )
 
@@ -751,7 +751,7 @@ class ContentPersistenceMixin:
                 if not is_item_sequence(mentions):
                     return
                 for mention in mentions:
-                    mentioned_user_id = self._extract_nested_user_id(mention)
+                    mentioned_user_id = self.extract_nested_user_id(mention)
                     raw_mention = self._read_content_field(mention, "username", "name")
                     if not isinstance(raw_mention, str) or not raw_mention.strip():
                         raw_mention = (
@@ -800,7 +800,7 @@ class ContentPersistenceMixin:
                     if linked_post_id is None or linked_post_id == post_id:
                         continue
 
-                    linked_user_id = self._extract_content_author_id(
+                    linked_user_id = self.extract_content_author_id(
                         linked_content,
                         fallback_user_id=user_id,
                     )
@@ -815,8 +815,8 @@ class ContentPersistenceMixin:
                             id=linked_post_id,
                             user_id=linked_user_id,
                             text=self._get_content_text(linked_content),
-                            price=self._normalize_price(linked_content),
-                            paid=self._extract_paid_status(linked_content),
+                            price=self.normalize_price(linked_content),
+                            paid=self.extract_paid_status(linked_content),
                             media_count=len(linked_media),
                             created_at=self._normalize_datetime(
                                 getattr(linked_content, "created_at", None)
@@ -894,7 +894,7 @@ class ContentPersistenceMixin:
                     _persist(session)
 
             def _resolve_message_queue_id(session: Session) -> int | None:
-                raw_queue_id = self._extract_message_queue_id(content)
+                raw_queue_id = self.extract_message_queue_id(content)
                 if raw_queue_id is None:
                     return None
                 existing_queue = session.get(DBMassMessageModel, raw_queue_id)
@@ -919,7 +919,7 @@ class ContentPersistenceMixin:
                     if existing:
                         # Update existing post
                         existing.text = self._get_content_text(content)
-                        existing.price = self._normalize_price(content)
+                        existing.price = self.normalize_price(content)
                         existing.paid = self._merge_paid_status(
                             existing.paid, paid_status
                         )
@@ -955,7 +955,7 @@ class ContentPersistenceMixin:
                         id=content.id,
                         user_id=user_id,
                         text=self._get_content_text(content),
-                        price=self._normalize_price(content),
+                        price=self.normalize_price(content),
                         paid=paid_status,
                         media_count=len(content.media),
                         created_at=self._normalize_datetime(content.created_at),
@@ -1001,7 +1001,7 @@ class ContentPersistenceMixin:
 
                     if existing:
                         existing.text = self._get_content_text(content)
-                        existing.price = self._normalize_price(content)
+                        existing.price = self.normalize_price(content)
                         existing.media_count = len(getattr(content, "media", []) or [])
                         if existing.media_count == 0:
                             existing.media_count = int(
@@ -1025,7 +1025,7 @@ class ContentPersistenceMixin:
                         id=content.id,
                         user_id=user_id,
                         text=self._get_content_text(content),
-                        price=self._normalize_price(content),
+                        price=self.normalize_price(content),
                         media_count=(
                             len(getattr(content, "media", []) or [])
                             or int(getattr(content, "media_count", 0) or 0)
@@ -1043,7 +1043,7 @@ class ContentPersistenceMixin:
                     )
 
                 elif "Message" in content_type:
-                    receiver_id = self._extract_message_receiver_id(
+                    receiver_id = self.extract_message_receiver_id(
                         content,
                         user_id,
                         buyer_user_id,
@@ -1060,7 +1060,7 @@ class ContentPersistenceMixin:
                     if existing:
                         # Update existing message
                         existing.text = self._get_content_text(content)
-                        existing.price = self._normalize_price(content)
+                        existing.price = self.normalize_price(content)
                         existing.paid = self._merge_paid_status(
                             existing.paid, paid_status
                         )
@@ -1100,7 +1100,7 @@ class ContentPersistenceMixin:
                         receiver_id=receiver_id,
                         queue_id=queue_id,
                         text=self._get_content_text(content),
-                        price=self._normalize_price(content),
+                        price=self.normalize_price(content),
                         paid=paid_status,
                         media_count=len(content.media),
                         created_at=self._normalize_datetime(content.created_at),

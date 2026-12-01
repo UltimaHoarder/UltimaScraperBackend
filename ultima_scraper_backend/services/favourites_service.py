@@ -17,10 +17,15 @@ from ultima_scraper_db_archive.favourites_models import SITES, TARGETS, Favourit
 
 
 class _Identified(Protocol):
-    """An archived user (or a test stand-in) identified by ``id``."""
+    """A test stand-in for an archived user, identified by ``id``."""
 
     @property
     def id(self) -> int: ...
+
+
+# Type checkers read UserModel.id as Mapped[int], which matches no protocol
+# property, so archived users are named alongside stand-ins.
+_User = UserModel | _Identified
 
 
 def validate_key(site: str, entity_type: str, entity_id: int | None = None) -> None:
@@ -45,7 +50,7 @@ def user_expression(site: str) -> Exists:
     return exists(select(1).where(FavouriteModel.site == site, FavouriteModel.entity_type == "user", FavouriteModel.entity_id == UserModel.id))
 
 
-def user_states(session: Session, site: str, users: Iterable[_Identified]) -> set[int]:
+def user_states(session: Session, site: str, users: Iterable[_User]) -> set[int]:
     users = list(users)
     ensure_active(session, site)
     ids = [u.id for u in users]
@@ -54,7 +59,7 @@ def user_states(session: Session, site: str, users: Iterable[_Identified]) -> se
     return set(session.execute(select(FavouriteModel.entity_id).where(FavouriteModel.site == site, FavouriteModel.entity_type == "user", FavouriteModel.entity_id.in_(ids))).scalars())
 
 
-def user_state(session: Session, site: str, user: _Identified) -> bool:
+def user_state(session: Session, site: str, user: _User) -> bool:
     return user.id in user_states(session, site, [user])
 
 
@@ -92,7 +97,7 @@ def set_state(session: Session, site: str, entity_type: str, entity_id: int, des
     return state(session, site, entity_type, entity_id)
 
 
-def set_user_state(session: Session, site: str, user: _Identified, desired: bool) -> None:
+def set_user_state(session: Session, site: str, user: _User, desired: bool) -> None:
     ensure_active(session, site)
     set_state(session, site, "user", user.id, desired)
 

@@ -662,7 +662,7 @@ async def _update_staged(
                 "tasks_changed": tasks is not None,
                 "schedule_changed": schedule is not None,
                 "route": route_immediate_job,
-                "backend_id": await manager._resolve_backend_assignment(job_id),
+                "backend_id": await manager.resolve_backend_assignment(job_id),
             }
             if name is not None:
                 job.name = name.strip()

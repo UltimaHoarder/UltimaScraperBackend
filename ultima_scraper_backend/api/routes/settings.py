@@ -185,7 +185,7 @@ def _extract_attempted_patch(update: SettingsUpdateRequest) -> dict[str, JsonVal
     return data
 
 
-def _merge_model_update(
+def merge_model_update(
     target: BaseModel,
     patch: BaseModel,
     raw_patch: dict[str, Any],
@@ -200,7 +200,7 @@ def _merge_model_update(
             and isinstance(value, BaseModel)
             and isinstance(current_value, BaseModel)
         ):
-            _merge_model_update(current_value, value, raw_value)
+            merge_model_update(current_value, value, raw_value)
             continue
         if field_name == "password" and value in (SECRET_MASK, "***"):
             continue
@@ -217,7 +217,7 @@ def _merge_model_update(
         setattr(target, field_name, value)
 
 
-async def _publish_settings_updated_event(
+async def publish_settings_updated_event(
     backend: BackendInstance | None,
     *,
     settings_id: int,
@@ -298,7 +298,7 @@ async def _publish_worker_pool_runtime_events(
         )
 
 
-def _config_to_response(config: UltimaScraperCollectionConfig) -> SettingsResponse:
+def config_to_response(config: UltimaScraperCollectionConfig) -> SettingsResponse:
     """Convert config object to response model."""
     settings = config.settings
     redis = settings.redis.model_copy(deep=True)
@@ -415,7 +415,7 @@ async def get_settings() -> SettingsResponse:
     """Get current application settings."""
     try:
         config = UltimaScraperCollectionConfig.load_or_create_default_config()
-        return _config_to_response(config)
+        return config_to_response(config)
     except Exception as e:
         logger.exception("Failed to load settings")
         raise HTTPException(status_code=500, detail=str(e)) from e
@@ -447,7 +447,7 @@ async def update_runtime_redis_settings(redis: RedisConfig) -> SettingsResponse:
 
         update_env(_redis_environment_values(redis))
         config = UltimaScraperCollectionConfig.load_or_create_default_config()
-        return _config_to_response(config)
+        return config_to_response(config)
     except HTTPException:
         raise
     except Exception as exc:
@@ -500,7 +500,7 @@ def _apply_settings_update_to_config(
 
     # Update worker pool
     if update.worker_pool is not None:
-        _merge_model_update(
+        merge_model_update(
             settings.worker_pool,
             update.worker_pool,
             cast(dict[str, Any], raw_update.get("worker_pool", {})),
@@ -509,7 +509,7 @@ def _apply_settings_update_to_config(
 
     # Update backend
     if update.backend is not None:
-        _merge_model_update(
+        merge_model_update(
             settings.backend,
             update.backend,
             cast(dict[str, Any], raw_update.get("backend", {})),
@@ -517,7 +517,7 @@ def _apply_settings_update_to_config(
         changed_sections.append("backend")
 
     if update.job_execution is not None:
-        _merge_model_update(
+        merge_model_update(
             settings.job_execution,
             update.job_execution,
             cast(dict[str, Any], raw_update.get("job_execution", {})),
@@ -526,7 +526,7 @@ def _apply_settings_update_to_config(
 
     # Update network
     if update.network is not None:
-        _merge_model_update(
+        merge_model_update(
             settings.network,
             update.network,
             cast(dict[str, Any], raw_update.get("network", {})),
@@ -535,7 +535,7 @@ def _apply_settings_update_to_config(
 
     # Update download setup
     if update.download_setup is not None:
-        _merge_model_update(
+        merge_model_update(
             settings.download_setup,
             update.download_setup,
             cast(dict[str, Any], raw_update.get("download_setup", {})),
@@ -544,7 +544,7 @@ def _apply_settings_update_to_config(
 
     # Update metadata setup
     if update.metadata_setup is not None:
-        _merge_model_update(
+        merge_model_update(
             settings.metadata_setup,
             update.metadata_setup,
             cast(dict[str, Any], raw_update.get("metadata_setup", {})),
@@ -585,7 +585,7 @@ def _apply_settings_update_to_config(
 
     # Update sites
     if update.sites is not None:
-        _merge_model_update(
+        merge_model_update(
             config.site_apis,
             update.sites,
             cast(dict[str, Any], raw_update.get("sites", {})),
@@ -623,7 +623,7 @@ async def update_settings(
 
         # Nothing to persist.
         if not changed_sections:
-            return _config_to_response(config)
+            return config_to_response(config)
 
         target_scope = _current_config_scope(config)
         try:
@@ -648,7 +648,7 @@ async def update_settings(
                     decrypt_config_secrets(latest_payload)
                     latest_config = UltimaScraperCollectionConfig(**latest_payload)
                     latest_config._settings_backend = latest_row.backend
-                    current_state = _config_to_response(latest_config).model_dump(
+                    current_state = config_to_response(latest_config).model_dump(
                         mode="json"
                     )
                 except Exception:
@@ -715,7 +715,7 @@ async def update_settings(
             },
         )
 
-        await _publish_settings_updated_event(
+        await publish_settings_updated_event(
             backend,
             settings_id=persisted_snapshot.settings_id,
             settings_scope=persisted_snapshot.settings_scope,
@@ -727,7 +727,7 @@ async def update_settings(
             target_backend_id=backend.instance_id,
         )
 
-        response = _config_to_response(config)
+        response = config_to_response(config)
         response.storage_propagation = storage_propagation
         return response
 
@@ -1043,7 +1043,7 @@ async def upsert_db_setting(
         session.expunge(row)
 
     service.invalidate()
-    await _publish_settings_updated_event(
+    await publish_settings_updated_event(
         backend,
         settings_id=row.id,
         settings_scope=row.backend,
@@ -1153,7 +1153,7 @@ async def patch_db_setting(
         session.expunge(row)
 
     service.invalidate()
-    await _publish_settings_updated_event(
+    await publish_settings_updated_event(
         backend,
         settings_id=row.id,
         settings_scope=row.backend,
@@ -1196,7 +1196,7 @@ async def delete_db_setting(
 
     service.invalidate()
     if deleted and deleted_scope and deleted_key:
-        await _publish_settings_updated_event(
+        await publish_settings_updated_event(
             backend,
             settings_id=setting_id,
             settings_scope=deleted_scope,
@@ -1554,7 +1554,7 @@ async def get_remote_settings(
             config = UltimaScraperCollectionConfig.load_or_create_default_config()
             return RemoteSettingsResponse(
                 backend_id=backend_id,
-                settings=_config_to_response(config),
+                settings=config_to_response(config),
             )
         except Exception as e:
             logger.debug("Ignoring a failure in get_remote_settings", exc_info=True)
@@ -1567,7 +1567,7 @@ async def get_remote_settings(
         # 1. Canonical source of truth: PostgreSQL database
         config, _row, _ = _load_backend_config(backend_id)
         if config is not None:
-            settings = _config_to_response(config)
+            settings = config_to_response(config)
             if settings.redis.password:
                 settings.redis.password = SECRET_MASK
             for proxy in settings.network.proxies:
@@ -1652,7 +1652,7 @@ async def update_remote_settings(
                 local_config = (
                     UltimaScraperCollectionConfig.load_or_create_default_config()
                 )
-                local_response = _config_to_response(local_config)
+                local_response = config_to_response(local_config)
                 local_update = local_update.model_copy(
                     update={"expected_version": local_response.config_version}
                 )
@@ -1741,7 +1741,7 @@ async def update_remote_settings(
         if backend.redis and backend.redis.is_connected:
             request_id = str(uuid4())
             try:
-                await _publish_settings_updated_event(
+                await publish_settings_updated_event(
                     backend,
                     settings_id=persisted.settings_id,
                     settings_scope=target_scope,
@@ -1831,7 +1831,7 @@ async def sync_settings_to_all(
         local_update = update
         if local_update.expected_version is None:
             local_config = UltimaScraperCollectionConfig.load_or_create_default_config()
-            local_response = _config_to_response(local_config)
+            local_response = config_to_response(local_config)
             local_update = local_update.model_copy(
                 update={"expected_version": local_response.config_version}
             )

@@ -28,10 +28,10 @@ from ...usapi_initializer import (
 )
 from ..dependencies import get_backend_manager
 from .orders import (
-    _execute_ppv,
-    _execute_subscription,
     _extract_balance,
-    _refresh_spender_balance_after_purchase,
+    execute_ppv,
+    execute_subscription,
+    refresh_spender_balance_after_purchase,
 )
 
 logger = logging.getLogger(__name__)
@@ -336,14 +336,14 @@ async def execute_account_purchase(
                 )
             execution_started = True
             if payload.purchase_type == "subscription":
-                ok, _error, actual = await _execute_subscription(
+                ok, _error, actual = await execute_subscription(
                     authed,
                     int(payload.creator_id),
                     payload.creator_username,
                     payload.site,
                 )
             else:
-                ok, _error, actual, _username = await _execute_ppv(
+                ok, _error, actual, _username = await execute_ppv(
                     authed,
                     int(payload.creator_id),
                     int(payload.post_id or 0),
@@ -365,7 +365,7 @@ async def execute_account_purchase(
                     actual_usd=actual_price,
                     error_code="actual_charge_unconfirmed",
                 )
-            refreshed_balance = await _refresh_spender_balance_after_purchase(
+            refreshed_balance = await refresh_spender_balance_after_purchase(
                 site=payload.site,
                 authed=authed,
                 auth_id=payload.site_account_user_id,

@@ -91,7 +91,7 @@ class PluginActivationRequest(BaseModel):
     approve_permissions: bool = False
 
 
-def _get_runtime_identity(
+def get_runtime_identity(
     request: Request, platform: Annotated[PluginPlatform, Depends(_get_platform)]
 ) -> str:
     authorization = request.headers.get("authorization", "")
@@ -165,7 +165,7 @@ async def cancel_plugin_install(request: PluginInstallConfirmation, platform: An
 async def uninstall_plugin(plugin_id: str, request: PluginUninstallRequest, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         result = await run_database_call(platform.uninstall_plugin, plugin_id, delete_data=request.delete_data, confirmation=request.confirmation)
-        await platform._stop_plugin_supervisors(plugin_id)
+        await platform.stop_plugin_supervisors(plugin_id)
         return result
     except (ValueError, OSError, KeyError) as error:
         raise _installation_error(error) from error
@@ -176,7 +176,7 @@ class PluginHTTPQuery(BaseModel):
 
 
 @router.post("/runtime/http/{service_id}")
-async def runtime_http_get(service_id: str, request: PluginHTTPQuery, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
+async def runtime_http_get(service_id: str, request: PluginHTTPQuery, plugin_id: Annotated[str, Depends(get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return await platform.scoped_http_get(plugin_id, service_id, request.query)
     except (PermissionError, ValueError) as error:
@@ -184,9 +184,9 @@ async def runtime_http_get(service_id: str, request: PluginHTTPQuery, plugin_id:
 
 
 @router.post("/runtime/proxies/sync")
-async def runtime_sync_proxies(request: Request, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
+async def runtime_sync_proxies(request: Request, plugin_id: Annotated[str, Depends(get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     from ..api.routes._auth_event_utils import publish_auth_updated
-    from ..api.routes.settings import _publish_settings_updated_event
+    from ..api.routes.settings import publish_settings_updated_event
     from ..database.threads import run_database_call
     from ..services.plugin_proxies import ProxySyncRequest, sync_plugin_proxies
     try:
@@ -208,7 +208,7 @@ async def runtime_sync_proxies(request: Request, plugin_id: Annotated[str, Depen
         backend = platform._backend
         # Re-publish on receipt replay too: the process may have died after the
         # canonical commit but before notifying workers.
-        await _publish_settings_updated_event(backend, settings_id=config._settings_id, settings_scope=config.config_write_backend(), version=config._settings_version, updated_at=config._settings_updated_at, changed_fields=["network"], actor_backend_id=None, request_id=snapshot.idempotency_key)
+        await publish_settings_updated_event(backend, settings_id=config._settings_id, settings_scope=config.config_write_backend(), version=config._settings_version, updated_at=config._settings_updated_at, changed_fields=["network"], actor_backend_id=None, request_id=snapshot.idempotency_key)
         if accounts:
             from ..api.dependencies import get_backend_manager
             manager = get_backend_manager()
@@ -248,7 +248,7 @@ async def run_plugin_schedule(plugin_id: str, schedule_id: str, platform: Annota
 
 
 @router.post("/runtime/invoke")
-async def invoke_runtime_operation(request: PluginJobSubmitRequest, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
+async def invoke_runtime_operation(request: PluginJobSubmitRequest, plugin_id: Annotated[str, Depends(get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     if request.plugin_id is not None and request.plugin_id != plugin_id:
         raise HTTPException(status_code=403, detail="Plugin identity does not match its token")
     try:
@@ -262,7 +262,7 @@ async def invoke_runtime_operation(request: PluginJobSubmitRequest, plugin_id: A
 
 
 @router.post("/runtime/jobs")
-async def submit_runtime_job(request: PluginJobSubmitRequest, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
+async def submit_runtime_job(request: PluginJobSubmitRequest, plugin_id: Annotated[str, Depends(get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     from ..database.threads import run_database_call
     if request.plugin_id is not None and request.plugin_id != plugin_id:
         raise HTTPException(status_code=403, detail="Plugin identity does not match its token")
@@ -273,7 +273,7 @@ async def submit_runtime_job(request: PluginJobSubmitRequest, plugin_id: Annotat
 
 
 @router.get("/runtime/state/{key}")
-def read_runtime_state(key: str, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
+def read_runtime_state(key: str, plugin_id: Annotated[str, Depends(get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return platform.scoped_state(plugin_id, key)
     except (PermissionError, ValueError) as exc:
@@ -281,7 +281,7 @@ def read_runtime_state(key: str, plugin_id: Annotated[str, Depends(_get_runtime_
 
 
 @router.put("/runtime/state")
-def write_runtime_state(request: PluginStateSetRequest, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
+def write_runtime_state(request: PluginStateSetRequest, plugin_id: Annotated[str, Depends(get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         if len(json.dumps(request.value).encode()) > 65536:
             raise ValueError("State value exceeds 64 KiB")
@@ -291,7 +291,7 @@ def write_runtime_state(request: PluginStateSetRequest, plugin_id: Annotated[str
 
 
 @router.get("/runtime/profiles/{site}/{user_id}")
-def read_runtime_profile(site: str, user_id: int, plugin_id: Annotated[str, Depends(_get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
+def read_runtime_profile(site: str, user_id: int, plugin_id: Annotated[str, Depends(get_runtime_identity)], platform: Annotated[PluginPlatform, Depends(_get_platform)]):
     try:
         return platform.scoped_profile(plugin_id, site, user_id)
     except (KeyError, PermissionError, ValueError) as exc:

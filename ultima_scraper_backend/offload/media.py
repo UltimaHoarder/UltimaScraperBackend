@@ -17,7 +17,7 @@ import shutil
 from pathlib import Path
 
 from ..config import DownloadPathSetup, StagingPolicy, StagingUsage
-from ..job_system.download_manager import _staging_free_bytes
+from ..job_system.download_manager import staging_free_bytes
 from . import store
 from .placement import meter
 
@@ -53,7 +53,7 @@ def stream_dir(setup: DownloadPathSetup, key: str, size: int) -> Path:
         if StagingUsage.DRM not in directory.usage:
             continue
         # Room for the encrypted streams and their decrypted copies.
-        if _staging_free_bytes(root) - directory.min_free_bytes >= 2 * size:
+        if staging_free_bytes(root) - directory.min_free_bytes >= 2 * size:
             return root / "offload" / key
     raise store.OffloadRejected("no staging directory here has room for these streams")
 

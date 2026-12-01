@@ -19,15 +19,15 @@ from .job_views import (
     ACTIVE_LIVE_JOB_STATUSES,
     ACTIVE_MATERIALIZATION_STATUSES,
     GHOST_JOB_ERROR,
-    _central_task_row_to_detail,
-    _enum_value,
-    _optional_enum_value,
+    central_task_row_to_detail,
+    enum_value,
+    optional_enum_value,
 )
 
 logger = logging.getLogger(__name__)
 
 
-def _mark_central_jobs_failed_sync(
+def mark_central_jobs_failed_sync(
     job_ids: Sequence[str],
     *,
     error_message: str = GHOST_JOB_ERROR,
@@ -67,7 +67,7 @@ def _mark_central_jobs_failed_sync(
             session.commit()
 
 
-def _restore_central_ghost_jobs_sync(job_statuses: Mapping[str, str]) -> None:
+def restore_central_ghost_jobs_sync(job_statuses: Mapping[str, str]) -> None:
     """Clear a stale ghost verdict once live Redis proves the job is real."""
 
     from ultima_scraper_db_archive.global_db import (
@@ -76,9 +76,9 @@ def _restore_central_ghost_jobs_sync(job_statuses: Mapping[str, str]) -> None:
     )
 
     normalized_statuses = {
-        job_id: _enum_value(status).lower()
+        job_id: enum_value(status).lower()
         for job_id, status in job_statuses.items()
-        if _enum_value(status).lower() in ACTIVE_LIVE_JOB_STATUSES
+        if enum_value(status).lower() in ACTIVE_LIVE_JOB_STATUSES
     }
     if not normalized_statuses:
         return
@@ -107,7 +107,7 @@ def _restore_central_ghost_jobs_sync(job_statuses: Mapping[str, str]) -> None:
             session.commit()
 
 
-def _normalize_supported_site_name(site: object) -> SupportedSiteName:
+def normalize_supported_site_name(site: object) -> SupportedSiteName:
     return cast(SupportedSiteName, _normalize_site_name(str(site)))
 
 
@@ -115,7 +115,7 @@ CENTRAL_TASK_INSERT_BATCH_SIZE = 1000
 
 
 def _task_to_central_row(job_id: str, task: Task) -> dict[str, Any]:
-    task_type_value = _enum_value(task.task_type)
+    task_type_value = enum_value(task.task_type)
     if (
         task.task_type == TaskType.SCRAPE
         and isinstance(task.payload, ScrapeTaskPayload)
@@ -126,17 +126,17 @@ def _task_to_central_row(job_id: str, task: Task) -> dict[str, Any]:
         "task_id": task.task_id,
         "job_id": job_id,
         "task_type": task_type_value,
-        "status": _enum_value(task.state),
+        "status": enum_value(task.state),
         "site": task.site_name,
         "username": task.user_username,
-        "content_type": _optional_enum_value(task.content_type),
+        "content_type": optional_enum_value(task.content_type),
         "auth_id": task.auth_id,
         "definition_json": (json.dumps(task.to_dict(include_result=False))
                             if task.mps_task_manifest is None else None),
     }
 
 
-def _central_task_insert_batch_size(value: int | None = None) -> int:
+def central_task_insert_batch_size(value: int | None = None) -> int:
     from ...database.write_queue import _positive_int_env
 
     return _positive_int_env(
@@ -144,7 +144,7 @@ def _central_task_insert_batch_size(value: int | None = None) -> int:
     )
 
 
-def _central_task_row_batches(
+def central_task_row_batches(
     *, job_id: str, tasks: Iterable[Task], batch_size: int,
     max_bytes: int | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
@@ -167,7 +167,7 @@ def _central_task_row_batches(
         yield rows
 
 
-def _fetch_central_task_details_sync(
+def fetch_central_task_details_sync(
     job_id: str,
     *,
     offset: int = 0,
@@ -191,10 +191,10 @@ def _fetch_central_task_details_sync(
 
         rows = list(session.exec(query).all())
 
-    return [_central_task_row_to_detail(row) for row in rows]
+    return [central_task_row_to_detail(row) for row in rows]
 
 
-def _fetch_central_task_detail_sync(
+def fetch_central_task_detail_sync(
     job_id: str,
     task_id: str,
 ) -> TaskDetail | None:
@@ -209,7 +209,7 @@ def _fetch_central_task_detail_sync(
     return record_detail(records[0]) if records else None
 
 
-def _job_requires_cancellation_before_delete(
+def job_requires_cancellation_before_delete(
     job: object | None,
     *,
     mps_plan_status: str | None = None,
@@ -221,7 +221,7 @@ def _job_requires_cancellation_before_delete(
         JobStatus.CANCELLED.value,
     }
     if job is not None:
-        state = _enum_value(getattr(job, "state", None)).lower()
+        state = enum_value(getattr(job, "state", None)).lower()
         if state not in terminal_states:
             return True
         metadata = getattr(job, "metadata", {}) or {}
@@ -230,7 +230,7 @@ def _job_requires_cancellation_before_delete(
         # again would raise "Job is already cancelled" and prevent deletion.
         if (
             state != JobStatus.CANCELLED.value
-            and _enum_value(metadata.get("materialization_status")).lower()
+            and enum_value(metadata.get("materialization_status")).lower()
             in ACTIVE_MATERIALIZATION_STATUSES
         ):
             return True
@@ -239,7 +239,7 @@ def _job_requires_cancellation_before_delete(
     return False
 
 
-def _find_job_ids_older_than_sync(cutoff: datetime) -> list[str]:
+def find_job_ids_older_than_sync(cutoff: datetime) -> list[str]:
     from sqlmodel import select as sql_select
     from ultima_scraper_db_archive.global_db import CentralJobModel, global_session
 
@@ -252,7 +252,7 @@ def _find_job_ids_older_than_sync(cutoff: datetime) -> list[str]:
     return [str(job_id) for job_id in rows]
 
 
-def _purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
+def purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
     """Purge tasks in bounded batches with intermediate commits to avoid locking."""
     import time
 
@@ -282,7 +282,7 @@ def _purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
                 with session.begin_nested():
                     count = session.execute(query, {"job_id": job_id, "limit": batch_size}).rowcount
             except Exception:
-                logger.debug("Ignoring a failure in _purge_job_tasks_sync", exc_info=True)
+                logger.debug("Ignoring a failure in purge_job_tasks_sync", exc_info=True)
                 subq = session.execute(
                     sql_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(batch_size)
                 ).scalars().all()

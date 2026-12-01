@@ -106,12 +106,12 @@ _KEEP_TASK = """
 
 def retention_days(session: Session) -> int:
     """job_execution.task_history_retention_days, read live; ``0`` disables."""
-    from ..job_system.resources import _persisted_job_execution_setting
+    from ..job_system.resources import persisted_job_execution_setting
 
     try:
         # A savepoint keeps a failed settings read from aborting the cycle.
         with session.begin_nested():
-            days = _persisted_job_execution_setting(SETTING, db_session=session)
+            days = persisted_job_execution_setting(SETTING, db_session=session)
     except Exception:
         logger.debug("Task history retention setting unreadable; using the default", exc_info=True)
         days = None

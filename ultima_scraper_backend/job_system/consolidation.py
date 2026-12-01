@@ -31,12 +31,12 @@ from typing import Literal
 
 from ultima_scraper_backend.config import DownloadPathSetup, Drive
 from ultima_scraper_backend.job_system.drive_selection import (
-    _child_directories,
-    _compile_segment_matcher,
-    _flatten_drive_directories,
-    _get_performer_root_format,
-    _prepare_drive_root_for_scan,
-    _prepare_drive_root_for_storage,
+    child_directories,
+    compile_segment_matcher,
+    flatten_drive_directories,
+    get_performer_root_format,
+    prepare_drive_root_for_scan,
+    prepare_drive_root_for_storage,
 )
 
 logger = logging.getLogger(__name__)
@@ -151,9 +151,9 @@ def _usable_site_names(setup: DownloadPathSetup, site_name: str) -> list[str]:
 
 def _segment_matchers(template_part: str, site_names: Iterable[str]) -> list[re.Pattern[str]]:
     if "{site_name}" not in template_part:
-        return [_compile_segment_matcher(template_part, {})]
+        return [compile_segment_matcher(template_part, {})]
     return [
-        re.compile(_compile_segment_matcher(template_part, {"site_name": name}).pattern, re.IGNORECASE)
+        re.compile(compile_segment_matcher(template_part, {"site_name": name}).pattern, re.IGNORECASE)
         for name in site_names
     ]
 
@@ -165,10 +165,10 @@ class ScanCancelled(Exception):
 def scan_roots(setup: DownloadPathSetup) -> list[tuple[Path, Drive]]:
     """The drive roots a scan reads, once each."""
     roots: dict[Path, Drive] = {}
-    for drive_dir in _flatten_drive_directories(setup):
+    for drive_dir in flatten_drive_directories(setup):
         if not drive_dir.drive.scan_existing:
             continue
-        root = _prepare_drive_root_for_scan(drive_dir.path)
+        root = prepare_drive_root_for_scan(drive_dir.path)
         if root is not None:
             roots.setdefault(root, drive_dir.drive)
     return list(roots.items())
@@ -186,7 +186,7 @@ def find_split_performers(
     block to pause the scan or raise ScanCancelled to stop it.
     """
     # Without a performer folder in the format, downloads use the legacy layout.
-    root_format = _get_performer_root_format(setup.directory_format) or _LEGACY_PERFORMER_ROOT
+    root_format = get_performer_root_format(setup.directory_format) or _LEGACY_PERFORMER_ROOT
     template_parts = [part for part in root_format.parts if part and part != "."]
     matchers = [_segment_matchers(part, _usable_site_names(setup, site_name)) for part in template_parts]
     listings: dict[Path, list[str]] = {}
@@ -196,7 +196,7 @@ def find_split_performers(
         def children(parent: Path, root: Path = root, roots_done: int = roots_done) -> list[str]:
             if checkpoint is not None:
                 checkpoint(root, roots_done)
-            return _child_directories(parent, listings)
+            return child_directories(parent, listings)
 
         relatives = [Path()]
         for part_matchers in matchers:
@@ -303,7 +303,7 @@ def plan_consolidation(
     # (keeps its reserve, priority, bytes already there): the highest wins.
     best: tuple[tuple[bool, int, int], PerformerFolder] | None = None
     for folder in candidates:
-        if _prepare_drive_root_for_storage(folder.root) is None:
+        if prepare_drive_root_for_storage(folder.root) is None:
             if target_root is not None:
                 plan.reason = f"{folder.root} is not available for storage"
             continue

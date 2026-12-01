@@ -61,16 +61,16 @@ from ...redis_events import publish_ws_event
 from ..dependencies import get_backend_instance, get_backend_manager, get_config
 from ..job_update_body import read_job_update, request_body_schema
 from .job_central_store import (
-    _central_task_insert_batch_size,
-    _central_task_row_batches,
-    _fetch_central_task_detail_sync,
-    _fetch_central_task_details_sync,
-    _find_job_ids_older_than_sync,
-    _job_requires_cancellation_before_delete,
-    _mark_central_jobs_failed_sync,
-    _normalize_supported_site_name,
-    _purge_job_tasks_sync,
-    _restore_central_ghost_jobs_sync,
+    central_task_insert_batch_size,
+    central_task_row_batches,
+    fetch_central_task_detail_sync,
+    fetch_central_task_details_sync,
+    find_job_ids_older_than_sync,
+    job_requires_cancellation_before_delete,
+    mark_central_jobs_failed_sync,
+    normalize_supported_site_name,
+    purge_job_tasks_sync,
+    restore_central_ghost_jobs_sync,
 )
 from .job_schemas import (
     ActiveTaskDetail,
@@ -102,44 +102,44 @@ from .job_schemas import (
 from .job_template_requests import (
     ALL_SCRAPABLE_TYPES,
     CONTENT_TYPE_MAP,
-    _build_schedule_from_request,
-    _coerce_json_mapping,
-    _normalize_bool,
     _normalize_content_type,
-    _normalize_max_items,
-    _normalize_nonnegative_int,
-    _normalize_paid_feed_content_types,
-    _parameter_definitions_from_payloads,
-    _payload_to_template,
-    _payload_to_template_payload,
-    _template_to_response,
+    build_schedule_from_request,
+    coerce_json_mapping,
+    normalize_bool,
+    normalize_max_items,
+    normalize_nonnegative_int,
+    normalize_paid_feed_content_types,
+    parameter_definitions_from_payloads,
+    payload_to_template,
+    payload_to_template_payload,
+    template_to_response,
 )
 from .job_views import (
     ACTIVE_LIVE_JOB_STATUSES,
     ACTIVE_MATERIALIZATION_STATUSES,
     GHOST_JOB_ERROR,
-    _build_error_stats_from_task_details,
-    _build_task_page_response,
-    _build_task_stats_model,
-    _central_task_row_to_detail,
-    _coerce_iso_datetime,
-    _durable_task_stats,
-    _empty_task_page,
-    _enum_value,
-    _event_task_sort_key,
-    _event_task_state_to_detail,
-    _extract_int,
-    _first_int,
-    _is_stale_incomplete_active_job,
-    _job_to_response,
-    _merge_event_task_metadata,
-    _normalize_error_group,
-    _normalize_task_type_filter,
-    _optional_enum_value,
-    _resolve_task_download_file,
-    _task_detail_matches_filters,
-    _task_result_output,
     _ui_task_type,
+    build_error_stats_from_task_details,
+    build_task_page_response,
+    build_task_stats_model,
+    central_task_row_to_detail,
+    coerce_iso_datetime,
+    durable_task_stats,
+    empty_task_page,
+    enum_value,
+    event_task_sort_key,
+    event_task_state_to_detail,
+    extract_int,
+    first_int,
+    is_stale_incomplete_active_job,
+    job_to_response,
+    merge_event_task_metadata,
+    normalize_error_group,
+    normalize_task_type_filter,
+    optional_enum_value,
+    resolve_task_download_file,
+    task_detail_matches_filters,
+    task_result_output,
 )
 
 if TYPE_CHECKING:
@@ -199,7 +199,7 @@ def _fetch_central_error_stats_sync(job_id: str) -> JobErrorStats:
     groups: dict[str, int] = {}
     total = 0
     for error, count in rows:
-        normalized = _normalize_error_group(error)
+        normalized = normalize_error_group(error)
         if normalized is None:
             continue
         groups[normalized] = groups.get(normalized, 0) + int(count)
@@ -216,7 +216,7 @@ async def _mark_central_jobs_failed(
         return
     try:
         await asyncio.to_thread(
-            _mark_central_jobs_failed_sync,
+            mark_central_jobs_failed_sync,
             job_ids,
             error_message=error_message,
         )
@@ -228,7 +228,7 @@ async def _restore_central_ghost_jobs(job_statuses: Mapping[str, str]) -> None:
     if not job_statuses:
         return
     try:
-        await asyncio.to_thread(_restore_central_ghost_jobs_sync, job_statuses)
+        await asyncio.to_thread(restore_central_ghost_jobs_sync, job_statuses)
     except Exception as exc:
         logger.warning("Failed to restore recovered ghost jobs in central DB: %s", exc, exc_info=True)
 
@@ -291,7 +291,7 @@ def _persist_central_job_submission_sync(
         global_session,
     )
 
-    effective_batch_size = _central_task_insert_batch_size(batch_size)
+    effective_batch_size = central_task_insert_batch_size(batch_size)
     effective_max_bytes = _central_task_insert_max_bytes(max_bytes)
     if windowed:
         from ...database.task_admission import prepare_task_plan
@@ -324,7 +324,7 @@ def _persist_central_job_submission_sync(
             if job_config is not None:
                 existing.job_config_json = json.dumps(job_config)
             session.add(existing)
-            for rows in _central_task_row_batches(
+            for rows in central_task_row_batches(
                 job_id=job_id, tasks=tasks, batch_size=effective_batch_size, max_bytes=effective_max_bytes
             ):
                 session.execute(insert(CentralTaskModel), rows)
@@ -374,9 +374,9 @@ def _task_progress(task: Task | Any) -> tuple[float, int, int | None]:
     output: dict[str, Any] = {}
     if task.result:
         metrics = dict(task.result.metrics or {})
-        output = _task_result_output(task)
+        output = task_result_output(task)
 
-    processed_candidate = _first_int(
+    processed_candidate = first_int(
         metrics,
         [
             "items_processed",
@@ -388,7 +388,7 @@ def _task_progress(task: Task | Any) -> tuple[float, int, int | None]:
         ],
     )
     if processed_candidate is None:
-        processed_candidate = _first_int(
+        processed_candidate = first_int(
             output,
             [
                 "items_processed",
@@ -400,7 +400,7 @@ def _task_progress(task: Task | Any) -> tuple[float, int, int | None]:
             ],
         )
 
-    total_candidate = _first_int(
+    total_candidate = first_int(
         metrics,
         [
             "items_total",
@@ -411,7 +411,7 @@ def _task_progress(task: Task | Any) -> tuple[float, int, int | None]:
         ],
     )
     if total_candidate is None:
-        total_candidate = _first_int(
+        total_candidate = first_int(
             output,
             [
                 "items_total",
@@ -444,9 +444,9 @@ def _task_progress(task: Task | Any) -> tuple[float, int, int | None]:
     return progress, items_processed, items_total
 
 
-def _task_to_detail(task: Task) -> TaskDetail:
+def task_to_detail(task: Task) -> TaskDetail:
     """Convert a domain Task object to an API TaskDetail response model."""
-    content_type = _optional_enum_value(task.content_type)
+    content_type = optional_enum_value(task.content_type)
     progress, items_processed, items_total = _task_progress(task)
 
     error_message = None
@@ -483,7 +483,7 @@ def _task_to_detail(task: Task) -> TaskDetail:
                 if key not in task_payload:
                     task_payload[key] = value
         except Exception:
-            logger.debug("Ignoring a failure in _task_to_detail", exc_info=True)
+            logger.debug("Ignoring a failure in task_to_detail", exc_info=True)
 
     is_paid_content_feed = (
         isinstance(task.payload, ScrapeTaskPayload) and task.payload.paid_content_feed
@@ -531,12 +531,12 @@ def _task_to_detail(task: Task) -> TaskDetail:
     elif isinstance(result_metrics, dict) and "proxy_routes" in result_metrics:
         proxy_routes = cast(list[str | None] | None, result_metrics.get("proxy_routes"))
     elif "guest_proxy_url" in task_payload or "guest_fallback_proxy_urls" in task_payload:
-        from ...job_system.handlers.scrape.handler import _build_guest_proxy_routes
+        from ...job_system.handlers.scrape.handler import build_guest_proxy_routes
 
         g_proxy = task_payload.get("guest_proxy_url")
         g_fallbacks = task_payload.get("guest_fallback_proxy_urls") or []
         g_direct_idx = task_payload.get("guest_direct_route_index")
-        proxy_routes = _build_guest_proxy_routes(
+        proxy_routes = build_guest_proxy_routes(
             guest_proxy_url=str(g_proxy) if g_proxy else None,
             guest_fallback_proxy_urls=[str(f) for f in g_fallbacks if f],
             guest_direct_route_index=(
@@ -637,13 +637,13 @@ async def _fetch_job_task_detail(
         from ...database.job_history import history_byte_limit
 
         try:
-            tasks, _ = await storage._fetch_task_prefix_by_ids(job_id, [task_id], max_bytes=history_byte_limit())
+            tasks, _ = await storage.fetch_task_prefix_by_ids(job_id, [task_id], max_bytes=history_byte_limit())
         except TaskLoadLimitExceeded as exc:
             raise HTTPException(413, str(exc)) from exc
         if tasks and tasks[0] is not None:
-            return _task_to_detail(tasks[0])
+            return task_to_detail(tasks[0])
     try:
-        return await run_database_call(_fetch_central_task_detail_sync, job_id, task_id)
+        return await run_database_call(fetch_central_task_detail_sync, job_id, task_id)
     except TaskLoadLimitExceeded as exc:
         raise HTTPException(413, str(exc)) from exc
 
@@ -664,7 +664,7 @@ def _fetch_central_task_page_sync(
     )
 
     normalized_state = state.strip().lower() if state else None
-    normalized_task_type = _normalize_task_type_filter(task_type)
+    normalized_task_type = normalize_task_type_filter(task_type)
 
     with global_session() as session:
         query = sql_select(CentralTaskModel).where(CentralTaskModel.job_id == job_id)
@@ -693,7 +693,7 @@ def _fetch_central_task_page_sync(
     page_rows = rows[:limit]
     next_cursor = str(offset + len(page_rows)) if has_more else None
     return TaskPageResponse(
-        tasks=[_central_task_row_to_detail(row) for row in page_rows],
+        tasks=[central_task_row_to_detail(row) for row in page_rows],
         next_cursor=next_cursor,
         has_more=has_more,
         scanned_count=offset + len(page_rows),
@@ -715,7 +715,7 @@ async def _fetch_event_log_task_page(
     event_log = EventLog(cast(Any, redis_manager))
     events = await event_log.read_events(job_id)
     if not events:
-        return _empty_task_page(offset=offset, limit=limit)
+        return empty_task_page(offset=offset, limit=limit)
 
     task_states: dict[str, dict[str, Any]] = {}
     for event in events:
@@ -741,7 +741,7 @@ async def _fetch_event_log_task_page(
             },
         )
         task_state["worker_id"] = task_state.get("worker_id") or event.worker_id
-        _merge_event_task_metadata(task_state, event.data)
+        merge_event_task_metadata(task_state, event.data)
 
         if event.event_type == EventType.TASK_CLAIMED:
             task_state["status"] = "claimed"
@@ -769,16 +769,16 @@ async def _fetch_event_log_task_page(
             task_state["status"] = TaskState.PENDING.value
 
     filtered_tasks = [
-        _event_task_state_to_detail(task_id, task_state)
-        for task_id, task_state in sorted(task_states.items(), key=_event_task_sort_key)
-        if _task_detail_matches_filters(
-            _event_task_state_to_detail(task_id, task_state),
+        event_task_state_to_detail(task_id, task_state)
+        for task_id, task_state in sorted(task_states.items(), key=event_task_sort_key)
+        if task_detail_matches_filters(
+            event_task_state_to_detail(task_id, task_state),
             state=state,
             task_type=task_type,
             error_only=error_only,
         )
     ]
-    return _build_task_page_response(filtered_tasks, offset=offset, limit=limit)
+    return build_task_page_response(filtered_tasks, offset=offset, limit=limit)
 
 
 def _tasks_to_template_definitions(
@@ -794,7 +794,7 @@ def _tasks_to_template_definitions(
     definitions: list[JobTemplateTaskDefinition] = []
     for task in tasks:
         task_type = JobSystemTaskType(task.task_type.value)
-        content_type = _optional_enum_value(task.content_type) or ""
+        content_type = optional_enum_value(task.content_type) or ""
         depends_on = [
             alias_by_task_id[task_id]
             for task_id in task.depends_on
@@ -817,7 +817,7 @@ def _tasks_to_template_definitions(
                 site_name_template=str(task.site_name),
                 user_id_template=str(task.user_id),
                 content_type_template=content_type,
-                payload_template=_payload_to_template_payload(task.payload),
+                payload_template=payload_to_template_payload(task.payload),
                 capabilities=list(task.capabilities),
                 depends_on=depends_on,
                 ip_lock_key_template=task.ip_lock_key,
@@ -860,7 +860,7 @@ def _build_template_from_request(
         description=request.description,
         created_by=request.created_by,
         tasks=_tasks_to_template_definitions(tasks),
-        parameters=_parameter_definitions_from_payloads(request.parameters),
+        parameters=parameter_definitions_from_payloads(request.parameters),
         default_priority=request.default_priority,
         retry_policy=retry_policy,
         backend_strategy=backend_strategy,
@@ -887,7 +887,7 @@ def _build_template_tasks(tasks: list[Task]) -> list[JobTemplateTaskDefinition]:
                     "Missing task dependency %s while building template", dependency
                 )
 
-        content_type_template = _optional_enum_value(task.content_type) or ""
+        content_type_template = optional_enum_value(task.content_type) or ""
 
         template_tasks.append(
             JobTemplateTaskDefinition(
@@ -900,7 +900,7 @@ def _build_template_tasks(tasks: list[Task]) -> list[JobTemplateTaskDefinition]:
                     str(task.auth_id) if task.auth_id is not None else None
                 ),
                 content_type_template=content_type_template,
-                payload_template=_payload_to_template(task.payload),
+                payload_template=payload_to_template(task.payload),
                 capabilities=list(task.capabilities or []),
                 depends_on=depends_on,
                 ip_lock_key_template=task.ip_lock_key,
@@ -1126,7 +1126,7 @@ async def _normalize_auth_id_for_site(
     Accepts either ``UserAuthModel.user_id`` or ``UserAuthModel.id`` and returns
     ``user_id`` for task routing.
     """
-    parsed_auth_id = _extract_int(raw_auth_id)
+    parsed_auth_id = extract_int(raw_auth_id)
     if parsed_auth_id is None:
         logger.warning("Invalid auth_id value: %s", raw_auth_id)
         return None
@@ -1211,7 +1211,7 @@ async def _build_task_from_payload(
     """
     params = payload.params
     task_type_str = payload.task_type
-    task_ignore_space_requirements = _normalize_bool(
+    task_ignore_space_requirements = normalize_bool(
         params.get("ignore_space_requirements"),
         default=ignore_space_requirements,
     )
@@ -1219,7 +1219,7 @@ async def _build_task_from_payload(
     # Map task type string to TaskType enum
     if task_type_str == "scrape_and_download":
         # Create both scrape and download tasks
-        site_name = _normalize_supported_site_name(params.get("site", "OnlyFans"))
+        site_name = normalize_supported_site_name(params.get("site", "OnlyFans"))
         # Resolve user
         user_id_raw = params.get("user_id")
         username = params.get("username")
@@ -1257,8 +1257,8 @@ async def _build_task_from_payload(
         if "all" in content_types:
             content_types = ALL_SCRAPABLE_TYPES
 
-        max_items = _normalize_max_items(params.get("max_items"))
-        rescrape_existing = _normalize_bool(
+        max_items = normalize_max_items(params.get("max_items"))
+        rescrape_existing = normalize_bool(
             params.get("rescrape_existing"), default=True
         )
 
@@ -1319,7 +1319,7 @@ async def _build_task_from_payload(
         return all_tasks
 
     elif task_type_str == "scrape_user":
-        site_name = _normalize_supported_site_name(params.get("site", "OnlyFans"))
+        site_name = normalize_supported_site_name(params.get("site", "OnlyFans"))
         user_id_raw = params.get("user_id")
         username = params.get("username")
         user_id: int | None = None
@@ -1353,8 +1353,8 @@ async def _build_task_from_payload(
         else:
             content_types = [_normalize_content_type(raw_content_types)]
         download_media = params.get("download_media", True)
-        max_items = _normalize_max_items(params.get("max_items"))
-        use_guest_auth = _normalize_bool(params.get("use_guest_auth"), default=False)
+        max_items = normalize_max_items(params.get("max_items"))
+        use_guest_auth = normalize_bool(params.get("use_guest_auth"), default=False)
         guest_proxy_url_raw = params.get("guest_proxy_url")
         guest_proxy_url = (
             str(guest_proxy_url_raw).strip()
@@ -1372,7 +1372,7 @@ async def _build_task_from_payload(
                         and normalized_fallback not in guest_fallback_proxy_urls
                     ):
                         guest_fallback_proxy_urls.append(normalized_fallback)
-        guest_direct_route_index = _normalize_nonnegative_int(
+        guest_direct_route_index = normalize_nonnegative_int(
             params.get("guest_direct_route_index")
         )
         guest_proxy_alternatives: dict[str, list[str]] = {}
@@ -1391,13 +1391,13 @@ async def _build_task_from_payload(
                 )
                 if reserves:
                     guest_proxy_alternatives[raw_route.strip()] = reserves
-        track_invalid_user = _normalize_bool(
+        track_invalid_user = normalize_bool(
             params.get("track_invalid_user"), default=False
         )
-        conclusive_miss_threshold = _normalize_nonnegative_int(
+        conclusive_miss_threshold = normalize_nonnegative_int(
             params.get("conclusive_miss_threshold")
         )
-        max_route_hops = _normalize_nonnegative_int(
+        max_route_hops = normalize_nonnegative_int(
             params.get("max_route_hops")
         )
 
@@ -1451,7 +1451,7 @@ async def _build_task_from_payload(
         return all_tasks[0] if len(all_tasks) == 1 else all_tasks
 
     elif task_type_str == "scrape_paid_content":
-        site_name = _normalize_supported_site_name(params.get("site", "OnlyFans"))
+        site_name = normalize_supported_site_name(params.get("site", "OnlyFans"))
         raw_auth_id = params.get("auth_id")
         if raw_auth_id is None:
             logger.warning("scrape_paid_content task requires auth_id")
@@ -1469,9 +1469,9 @@ async def _build_task_from_payload(
         if raw_performer is not None:
             performer_lookup = str(raw_performer).strip() or None
 
-        content_types = _normalize_paid_feed_content_types(params.get("content_types"))
-        download_media = _normalize_bool(params.get("download_media"), default=True)
-        max_items = _normalize_max_items(params.get("max_items"))
+        content_types = normalize_paid_feed_content_types(params.get("content_types"))
+        download_media = normalize_bool(params.get("download_media"), default=True)
+        max_items = normalize_max_items(params.get("max_items"))
 
         task = build_task(
             TaskType.SCRAPE,
@@ -1490,7 +1490,7 @@ async def _build_task_from_payload(
         return task
 
     elif task_type_str == "download_media":
-        site_name = _normalize_supported_site_name(params.get("site", "OnlyFans"))
+        site_name = normalize_supported_site_name(params.get("site", "OnlyFans"))
         user_id_raw = params.get("user_id")
         username = params.get("username")
         user_id: int | None = None
@@ -1565,7 +1565,7 @@ async def _build_task_from_payload(
         return all_tasks[0] if len(all_tasks) == 1 else all_tasks
 
     elif task_type_str == "refresh_subscriptions":
-        site_name = _normalize_supported_site_name(params.get("site", "OnlyFans"))
+        site_name = normalize_supported_site_name(params.get("site", "OnlyFans"))
         requested_auth_id: int | None = None
         raw_requested_auth_id = params.get("auth_id")
         if raw_requested_auth_id is not None:
@@ -1731,7 +1731,7 @@ async def _create_job(
                 job.metadata["dispatch_backend_id"] = backend.instance_id
 
             if request.schedule:
-                job.schedule = _build_schedule_from_request(request.schedule)
+                job.schedule = build_schedule_from_request(request.schedule)
                 if (
                     job.schedule.scheduled_for
                     or job.schedule.interval_seconds
@@ -1789,8 +1789,8 @@ async def _create_job(
             created_at = getattr(job, "created_at", None)
             updated_at = getattr(job, "updated_at", None)
 
-            created_at_str = _coerce_iso_datetime(created_at) or ""
-            updated_at_str = _coerce_iso_datetime(updated_at)
+            created_at_str = coerce_iso_datetime(created_at) or ""
+            updated_at_str = coerce_iso_datetime(updated_at)
 
             await publish_ws_event(
                 backend.redis,
@@ -1805,7 +1805,7 @@ async def _create_job(
                 },
             )
 
-            response = _job_to_response(job)
+            response = job_to_response(job)
             response.job_name = job_name
             response.status = status
             response.created_at = created_at_str
@@ -1848,7 +1848,7 @@ async def create_job_template_from_tasks(
     if not tasks:
         raise HTTPException(status_code=400, detail="No valid tasks provided")
 
-    metadata = _coerce_json_mapping(request.metadata)
+    metadata = coerce_json_mapping(request.metadata)
     metadata.setdefault("source", "tasks")
     metadata.setdefault("task_count", len(tasks))
 
@@ -1867,7 +1867,7 @@ async def create_job_template_from_tasks(
             status_code=500, detail="Failed to create job template"
         ) from exc
 
-    return _template_to_response(saved)
+    return template_to_response(saved)
 
 
 @router.post("/templates/from-job", response_model=JobTemplateResponse)
@@ -1904,7 +1904,7 @@ async def create_job_template_from_job(
             _raise_archived_terminal_job_payload_error("template creation")
         raise HTTPException(status_code=400, detail="Job has no tasks")
 
-    metadata = _coerce_json_mapping(request.metadata)
+    metadata = coerce_json_mapping(request.metadata)
     metadata.setdefault("source", "job")
     metadata.setdefault("source_job_id", request.job_id)
     metadata.setdefault("task_count", len(job.tasks))
@@ -1922,7 +1922,7 @@ async def create_job_template_from_job(
             status_code=500, detail="Failed to create job template"
         ) from exc
 
-    return _template_to_response(saved)
+    return template_to_response(saved)
 
 
 @router.get("/templates", response_model=list[JobTemplateResponse])
@@ -1934,7 +1934,7 @@ async def list_templates(
         return []
     store = JobTemplateStore(cast(Any, backend.redis))
     templates = await store.list_templates()
-    return [_template_to_response(t) for t in templates]
+    return [template_to_response(t) for t in templates]
 
 
 @router.get("/templates/{template_id}", response_model=JobTemplateResponse)
@@ -1951,7 +1951,7 @@ async def get_template(
         raise HTTPException(
             status_code=404, detail=f"Template '{template_id}' not found"
         )
-    return _template_to_response(template)
+    return template_to_response(template)
 
 
 @router.post("/templates/{template_id}/instantiate", response_model=JobResponse)
@@ -2062,7 +2062,7 @@ async def instantiate_template(
         job.metadata.update(first_instantiation.metadata)
 
     if request.schedule:
-        job.schedule = _build_schedule_from_request(request.schedule)
+        job.schedule = build_schedule_from_request(request.schedule)
 
     # Persist to central DB with owned SQL admission before activation.
     try:
@@ -2114,7 +2114,7 @@ async def instantiate_template(
         },
     )
 
-    response = _job_to_response(job)
+    response = job_to_response(job)
     response.job_name = job_name or ""
     response.created_by = request.created_by
     response.task_count = job.total_tasks
@@ -2171,7 +2171,7 @@ async def _execution_control(job_id: str, action: str):
         raise HTTPException(409, str(exc)) from exc
     if config is None:
         raise HTTPException(404, "Execution ledger run not found")
-    return _job_to_response(Job.from_dict(config))
+    return job_to_response(Job.from_dict(config))
 
 
 @router.post("/{job_id}/pause", response_model=JobResponse)
@@ -2437,7 +2437,7 @@ async def list_jobs(
             )
 
             run_count_value = (
-                _extract_int(metadata.get("run_count")) if metadata else None
+                extract_int(metadata.get("run_count")) if metadata else None
             )
             run_count = run_count_value if run_count_value is not None else 0
             last_ran_at = (
@@ -2458,7 +2458,7 @@ async def list_jobs(
                     or redis_state.get("created_at")
                 )
             if last_activity_at is None:
-                last_activity_at = _coerce_iso_datetime(
+                last_activity_at = coerce_iso_datetime(
                     getattr(job, "last_event_at", None)
                     or job.completed_at
                     or job.started_at
@@ -2466,10 +2466,10 @@ async def list_jobs(
 
             # Get task count and completion counters
             task_count = (
-                _extract_int(args_data.get("task_count")) if args_data else None
+                extract_int(args_data.get("task_count")) if args_data else None
             )
             if task_count is None and metadata:
-                task_count = _extract_int(metadata.get("total_tasks_count_override"))
+                task_count = extract_int(metadata.get("total_tasks_count_override"))
             if task_count is None and config and getattr(config, "total_tasks", 0) > 0:
                 task_count = getattr(config, "total_tasks", 0)
             if task_count is None:
@@ -2485,7 +2485,7 @@ async def list_jobs(
             )
 
             if durable_header is not None and is_ledger_or_durable:
-                task_stats = _durable_task_stats(durable_header)
+                task_stats = durable_task_stats(durable_header)
                 task_count, completed_tasks, failed_tasks = (
                     task_stats.total,
                     task_stats.completed,
@@ -2513,7 +2513,7 @@ async def list_jobs(
                     failed_tasks = int(redis_state.get("failed_tasks", "0"))
                 except (ValueError, TypeError):
                     pass
-                task_stats = _build_task_stats_model(
+                task_stats = build_task_stats_model(
                     {
                         "total": redis_state.get("total_tasks", task_count),
                         "ready": redis_state.get("ready_tasks", 0),
@@ -2532,7 +2532,7 @@ async def list_jobs(
                     }
                 )
             elif durable_header is not None:
-                task_stats = _durable_task_stats(durable_header)
+                task_stats = durable_task_stats(durable_header)
                 task_count, completed_tasks, failed_tasks = (
                     task_stats.total,
                     task_stats.completed,
@@ -2551,12 +2551,12 @@ async def list_jobs(
                 created_by = cast(str | None, args_data.get("created_by"))
 
             configured_priority = (
-                _extract_int(metadata.get("priority")) if metadata else None
+                extract_int(metadata.get("priority")) if metadata else None
             )
             effective_priority = (
                 configured_priority
                 if configured_priority is not None
-                else (_extract_int(getattr(job, "priority", 0)) or 0)
+                else (extract_int(getattr(job, "priority", 0)) or 0)
             )
 
             materialization_status = (
@@ -2568,20 +2568,20 @@ async def list_jobs(
                 if metadata and metadata.get("materialization_status") is not None
                 else None
             )
-            materialized_tasks = _extract_int(
+            materialized_tasks = extract_int(
                 redis_state.get("materialized_tasks")
                 if redis_state is not None
                 else None
             )
             if materialized_tasks is None and metadata:
-                materialized_tasks = _extract_int(metadata.get("materialized_tasks"))
-            materialization_total = _extract_int(
+                materialized_tasks = extract_int(metadata.get("materialized_tasks"))
+            materialization_total = extract_int(
                 redis_state.get("materialization_total")
                 if redis_state is not None
                 else None
             )
             if materialization_total is None and metadata:
-                materialization_total = _extract_int(
+                materialization_total = extract_int(
                     metadata.get("materialization_total")
                 )
             materialization_error = (
@@ -2605,7 +2605,7 @@ async def list_jobs(
                 redis_config_present.get(job.job_id, False)
                 or redis_state is not None
             )
-            is_stale_incomplete = durable_header is None and _is_stale_incomplete_active_job(
+            is_stale_incomplete = durable_header is None and is_stale_incomplete_active_job(
                 status=effective_status,
                 created_at=(
                     redis_state.get("created_at")
@@ -2635,14 +2635,14 @@ async def list_jobs(
                 materialization_error = GHOST_JOB_ERROR
             elif (
                 getattr(job, "result_error", None) == GHOST_JOB_ERROR
-                and _enum_value(effective_status).lower() in ACTIVE_LIVE_JOB_STATUSES
+                and enum_value(effective_status).lower() in ACTIVE_LIVE_JOB_STATUSES
                 and (
                     has_canonical_artifacts
-                    or _enum_value(materialization_status).lower()
+                    or enum_value(materialization_status).lower()
                     in ACTIVE_MATERIALIZATION_STATUSES
                 )
             ):
-                recovered_ghost_jobs[job.job_id] = _enum_value(
+                recovered_ghost_jobs[job.job_id] = enum_value(
                     effective_status
                 ).lower()
 
@@ -2847,7 +2847,7 @@ async def list_jobs(
                                     else JobStatus.PENDING
                                 ),
                                 priority=(
-                                    _extract_int(cfg_obj.metadata.get("priority"))
+                                    extract_int(cfg_obj.metadata.get("priority"))
                                     if cfg_obj and cfg_obj.metadata
                                     else 0
                                 )
@@ -2885,10 +2885,10 @@ async def list_jobs(
                                 or st.get("started_at")
                                 or st.get("created_at"),
                                 materialization_status=materialization_status,
-                                materialized_tasks=_extract_int(
+                                materialized_tasks=extract_int(
                                     st.get("materialized_tasks")
                                 ),
-                                materialization_total=_extract_int(
+                                materialization_total=extract_int(
                                     st.get("materialization_total")
                                 ),
                                 materialization_error=st.get("materialization_error"),
@@ -3053,10 +3053,10 @@ async def get_job(
         task_stats_observed_at_ms: int | None = None
         mps_refill_trace: list[dict[str, Any]] = []
         error_stats = JobErrorStats()
-        last_activity_at = _coerce_iso_datetime(
+        last_activity_at = coerce_iso_datetime(
             getattr(job, "last_event_at", None) or job.completed_at or job.started_at
         )
-        completed_at_value = _coerce_iso_datetime(job.completed_at)
+        completed_at_value = coerce_iso_datetime(job.completed_at)
         runtime_telemetry: dict[str, Any] | None = None
 
         if backend.redis is not None:
@@ -3089,7 +3089,7 @@ async def get_job(
                     include_tasks=include_tasks and task_plan is None,
                     max_include_tasks=MAX_INLINE_TASK_LOAD,
                 )
-                task_stats = _build_task_stats_model(
+                task_stats = build_task_stats_model(
                     await storage.get_job_task_stats(job_id)
                 )
                 task_stats_observed_at_ms = int(datetime.now(UTC).timestamp() * 1000)
@@ -3117,7 +3117,7 @@ async def get_job(
             durable_header = (await run_database_call(_fetch_durable_headers_sync, [job_id])).get(job_id)
             if durable_header is not None:
                 redis_job = Job.from_dict(durable_header["config"])
-                task_stats = _durable_task_stats(durable_header)
+                task_stats = durable_task_stats(durable_header)
                 effective_status = redis_job.state.value
 
         if runtime_telemetry is None and redis_job is not None:
@@ -3154,7 +3154,7 @@ async def get_job(
                             "Use /jobs/{job_id}/tasks pagination or /tasks/stream."
                         ),
                     )
-            return _fetch_central_task_details_sync(job_id)
+            return fetch_central_task_details_sync(job_id)
 
         if include_tasks:
             plan = task_plan
@@ -3165,7 +3165,7 @@ async def get_job(
                 page = await run_database_call(ExecutionLedger().task_page, job_id, limit=MAX_INLINE_TASK_LOAD)
                 if page["has_more"]:
                     raise HTTPException(413, "Inline task history exceeds the byte allowance; use task pagination")
-                redis_tasks = [_task_to_detail(Task.from_dict(payload)) for payload in page["tasks"]]
+                redis_tasks = [task_to_detail(Task.from_dict(payload)) for payload in page["tasks"]]
             elif plan is not None:
                 from .mps_history import task_page
 
@@ -3177,7 +3177,7 @@ async def get_job(
                 redis_tasks = history.tasks
             else:
                 if redis_job:
-                    redis_tasks = [_task_to_detail(task) for task in redis_job.tasks or []]
+                    redis_tasks = [task_to_detail(task) for task in redis_job.tasks or []]
                 if not redis_tasks:
                     redis_tasks = await run_database_call(_fetch_db_tasks)
 
@@ -3198,7 +3198,7 @@ async def get_job(
                 result_message = str(redis_job.metadata.get("result_message"))
 
         if redis_tasks:
-            error_stats = _build_error_stats_from_task_details(redis_tasks)
+            error_stats = build_error_stats_from_task_details(redis_tasks)
         else:
             try:
                 error_stats = await asyncio.to_thread(
@@ -3219,7 +3219,7 @@ async def get_job(
         run_count_value = None
         last_ran_at_value: str | None = None
         if redis_job is not None:
-            run_count_value = _extract_int(redis_job.metadata.get("run_count"))
+            run_count_value = extract_int(redis_job.metadata.get("run_count"))
             last_ran_at_value = (
                 str(redis_job.metadata.get("last_ran_at"))
                 if redis_job.metadata.get("last_ran_at") is not None
@@ -3238,14 +3238,14 @@ async def get_job(
             and redis_job.metadata.get("materialization_status") is not None
             else None
         )
-        materialized_tasks = _extract_int(redis_state.get("materialized_tasks"))
+        materialized_tasks = extract_int(redis_state.get("materialized_tasks"))
         if materialized_tasks is None and redis_job is not None:
-            materialized_tasks = _extract_int(
+            materialized_tasks = extract_int(
                 redis_job.metadata.get("materialized_tasks")
             )
-        materialization_total = _extract_int(redis_state.get("materialization_total"))
+        materialization_total = extract_int(redis_state.get("materialization_total"))
         if materialization_total is None and redis_job is not None:
-            materialization_total = _extract_int(
+            materialization_total = extract_int(
                 redis_job.metadata.get("materialization_total")
             )
         materialization_error = redis_state.get("materialization_error") or (
@@ -3257,7 +3257,7 @@ async def get_job(
 
         expected_task_count = task_stats.total
         if expected_task_count <= 0 and args_data:
-            expected_task_count = _extract_int(args_data.get("task_count")) or 0
+            expected_task_count = extract_int(args_data.get("task_count")) or 0
 
         has_redis_artifact = (
             bool(redis_state) or redis_config_present or redis_has_task_records
@@ -3265,7 +3265,7 @@ async def get_job(
         has_canonical_artifacts = redis_has_task_records and (
             redis_config_present or bool(redis_state)
         )
-        is_stale_incomplete = durable_header is None and _is_stale_incomplete_active_job(
+        is_stale_incomplete = durable_header is None and is_stale_incomplete_active_job(
             status=effective_status,
             created_at=redis_state.get("created_at") or job.created_at,
             has_redis_artifact=has_redis_artifact,
@@ -3292,10 +3292,10 @@ async def get_job(
             await _mark_central_jobs_failed([job_id], error_message=result_error)
         elif (
             result_error == GHOST_JOB_ERROR
-            and _enum_value(effective_status).lower() in ACTIVE_LIVE_JOB_STATUSES
+            and enum_value(effective_status).lower() in ACTIVE_LIVE_JOB_STATUSES
             and (
                 has_canonical_artifacts
-                or _enum_value(materialization_status).lower()
+                or enum_value(materialization_status).lower()
                 in ACTIVE_MATERIALIZATION_STATUSES
             )
         ):
@@ -3307,7 +3307,7 @@ async def get_job(
             result_error = None
             completed_at_value = None
             await _restore_central_ghost_jobs(
-                {job_id: _enum_value(effective_status).lower()}
+                {job_id: enum_value(effective_status).lower()}
             )
 
         # Build response
@@ -3389,8 +3389,8 @@ async def get_job_tasks(
         after = ledger_cursor.removeprefix("ledger:") if ledger_cursor.startswith("ledger:") else ""
         page = await run_database_call(ledger.task_page, job_id, after=after,
             offset=0 if after else effective_offset, limit=effective_limit)
-        details = [_task_to_detail(Task.from_dict(payload)) for payload in page["tasks"]]
-        details = [detail for detail in details if _task_detail_matches_filters(
+        details = [task_to_detail(Task.from_dict(payload)) for payload in page["tasks"]]
+        details = [detail for detail in details if task_detail_matches_filters(
             detail, state=effective_state, task_type=effective_task_type, error_only=effective_error_only)]
         return TaskPageResponse(**{**page, "tasks": details}, offset=effective_offset, limit=effective_limit)
 
@@ -3416,12 +3416,12 @@ async def get_job_tasks(
             cursor=effective_cursor,
             limit=effective_limit,
             state=effective_state,
-            task_type=_normalize_task_type_filter(effective_task_type),
+            task_type=normalize_task_type_filter(effective_task_type),
             error_only=effective_error_only,
         )
         if page.tasks or page.has_more or page.next_cursor is not None:
             return TaskPageResponse(
-                tasks=[_task_to_detail(task) for task in page.tasks],
+                tasks=[task_to_detail(task) for task in page.tasks],
                 next_cursor=page.next_cursor,
                 has_more=page.has_more,
                 scanned_count=page.scanned_count,
@@ -3523,7 +3523,7 @@ async def stream_job_task_download_file(
         result_index = 0
 
     file_path = await asyncio.to_thread(
-        _resolve_task_download_file,
+        resolve_task_download_file,
         task,
         result_index,
         config,
@@ -3589,11 +3589,11 @@ async def stream_job_tasks(
                     effective_batch_size,
                     cursor=effective_cursor,
                     state=effective_state,
-                    task_type=_normalize_task_type_filter(effective_task_type),
+                    task_type=normalize_task_type_filter(effective_task_type),
                     error_only=effective_error_only,
                 ):
                     emitted = True
-                    detail = _task_to_detail(task)
+                    detail = task_to_detail(task)
                     yield f"data: {detail.model_dump_json()}\n\n"
 
             if not emitted:
@@ -3671,7 +3671,7 @@ async def create_job_template_from_job_id(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    return _template_to_response(created)
+    return template_to_response(created)
 
 
 @router.patch(
@@ -3758,7 +3758,7 @@ async def _update_job(
                     yield task
 
     schedule = (
-        _build_schedule_from_request(request.schedule)
+        build_schedule_from_request(request.schedule)
         if request.schedule is not None
         else None
     )
@@ -3795,7 +3795,7 @@ async def _update_job(
         logger.exception("Job edit %s could not finish; pending publication can recover", job_id)
         raise HTTPException(status_code=503, detail="Job edit could not finish; any committed inputs are retained for recovery") from exc
 
-    return _job_to_response(job)
+    return job_to_response(job)
 
 
 @router.post("/{job_id}/retry", response_model=JobResponse)
@@ -3842,7 +3842,7 @@ async def retry_job(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if retried is None:
             raise HTTPException(status_code=404, detail="Job was deleted before retry")
-        return _job_to_response(Job.from_dict(retried))
+        return job_to_response(Job.from_dict(retried))
     if header is None or header.metadata.get("mps_manifest"):
         from ...database.mps_manifest import MPSManifestStore
         from . import mps_durable
@@ -3859,7 +3859,7 @@ async def retry_job(
 
     from ...database.write_queue import _positive_int_env
 
-    insert_batch_size = _central_task_insert_batch_size()
+    insert_batch_size = central_task_insert_batch_size()
     auth_batch_size = _positive_int_env(
         "ULTIMA_JOB_AUTH_VALIDATION_BATCH_SIZE", insert_batch_size
     )
@@ -3962,7 +3962,7 @@ async def retry_job(
                         site=site_name,
                     )
                     session.add(db_job)
-                    for rows in _central_task_row_batches(
+                    for rows in central_task_row_batches(
                         job_id=retry_job.job_id,
                         tasks=retry_job.tasks,
                         batch_size=insert_batch_size,
@@ -4021,9 +4021,9 @@ async def retry_job(
         },
     )
 
-    response = _job_to_response(retry_job)
+    response = job_to_response(retry_job)
     response.task_count = len(retry_job.tasks)
-    response.task_stats = _build_task_stats_model(
+    response.task_stats = build_task_stats_model(
         await storage.get_job_task_stats(retry_job.job_id)
     )
     response.error_stats = JobErrorStats(total=0, groups={})
@@ -4193,7 +4193,7 @@ async def cancel_job(
 async def _purge_remaining_tasks_background(job_id: str, storage: Any = None) -> None:
     """Asynchronously purge remaining task rows in bounded background batches."""
     try:
-        total = await asyncio.to_thread(_purge_job_tasks_sync, job_id)
+        total = await asyncio.to_thread(purge_job_tasks_sync, job_id)
         if total:
             logger.info("Background task purge removed %d task(s) for deleted job %s", total, job_id)
         if storage is not None and getattr(storage, "redis", None) is not None:
@@ -4226,7 +4226,7 @@ async def _bulk_delete_jobs(request, backend: BackendInstance, progress=None) ->
     if request.older_than_hours is not None:
         cutoff = datetime.now(UTC) - timedelta(hours=request.older_than_hours)
         try:
-            job_ids = await run_database_call(_find_job_ids_older_than_sync, cutoff)
+            job_ids = await run_database_call(find_job_ids_older_than_sync, cutoff)
         except SQLAlchemyError as exc:
             raise HTTPException(status_code=503, detail="Could not find jobs for deletion") from exc
 
@@ -4388,7 +4388,7 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
                 status_code=409, detail="MPS job is changing; retry deletion"
             )
 
-    if storage is not None and _job_requires_cancellation_before_delete(
+    if storage is not None and job_requires_cancellation_before_delete(
         stored_job,
         mps_plan_status=mps_plan_status if manifest_id is not None else None,
     ):
@@ -4464,7 +4464,7 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
             if manifest_id is not None or identity is not None:
                 if storage is None:
                     raise HTTPException(status_code=503, detail="Redis is required to serialize MPS deletion")
-                key, owner = await stack.enter_async_context(mps_durable._schedule_edit_lock(storage, job_id))
+                key, owner = await stack.enter_async_context(mps_durable.schedule_edit_lock(storage, job_id))
                 await mps_durable._check_owner(storage._client(), key, owner)
             found_in_db, more_tasks_remain = await asyncio.to_thread(delete_from_db)
             if identity is not None:

@@ -174,9 +174,9 @@ class LifecycleBatcher:
 
 
 def worker_batcher(pool: Worker, ledger: ExecutionLedger) -> LifecycleBatcher:
-    batcher = getattr(pool, "_ledger_lifecycle_batcher", None)
+    batcher = getattr(pool, "ledger_lifecycle_batcher", None)
     if batcher is None:
-        batcher = pool._ledger_lifecycle_batcher = LifecycleBatcher(ledger)
+        batcher = pool.ledger_lifecycle_batcher = LifecycleBatcher(ledger)
     elif batcher.ledger is not ledger:
         raise ValueError("Worker lifecycle queue belongs to another ledger")
     return batcher

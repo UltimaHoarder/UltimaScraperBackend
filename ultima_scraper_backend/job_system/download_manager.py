@@ -459,7 +459,7 @@ def _memory_available_bytes() -> int | None:
     return None
 
 
-def _staging_free_bytes(path: Path) -> int:
+def staging_free_bytes(path: Path) -> int:
     free = _free_space_bytes(path)
     # A tmpfs reports its size cap, not the RAM left to back it.
     if _is_tmpfs(path):
@@ -776,7 +776,7 @@ class DownloadManager:
 
     def _staging_headroom_bytes(self, directory: StagingDirectory) -> int:
         return (
-            _staging_free_bytes(directory.path)
+            staging_free_bytes(directory.path)
             - directory.min_free_bytes
             - self._staging_reserved.get(directory.path, 0)
         )

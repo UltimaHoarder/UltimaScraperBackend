@@ -105,7 +105,7 @@ async def _publish_retry_job(prepared: dict[str, Any], *, backend: Any) -> Any:
             "retry_auth_id": retry.metadata.get("retry_auth_id"),
         },
     )
-    response = jobs._job_to_response(job)
+    response = jobs.job_to_response(job)
     response.task_count = prepared["total"]
     return response
 
@@ -113,7 +113,7 @@ async def _publish_retry_job(prepared: dict[str, Any], *, backend: Any) -> Any:
 async def retry_job(plan: dict[str, Any], *, request: Any, backend: Any) -> Any:
     storage = JobStorage(backend.redis)
     try:
-        async with durable._schedule_edit_lock(storage, plan["job_id"]):
+        async with durable.schedule_edit_lock(storage, plan["job_id"]):
             prepared = await _prepare_retry_job(plan, request=request, backend=backend)
     except RuntimeError as exc:
         if "is materializing" in str(exc):
@@ -130,10 +130,10 @@ async def create_job(
     from . import jobs, mps
 
     scope_started = time.monotonic()
-    scope = await mps._resolve_analysis_scope(request, backend_manager)
+    scope = await mps.resolve_analysis_scope(request, backend_manager)
     logging.getLogger(__name__).info("MPS create scope_ms=%.1f", (time.monotonic() - scope_started) * 1000)
     proxies, proxy_capacity = await asyncio.to_thread(
-        lambda: mps._resolve_mps_proxies(
+        lambda: mps.resolve_mps_proxies(
             request=request, config=config, backend_manager=backend_manager
         )
     )
@@ -167,7 +167,7 @@ async def create_job(
     selection.update(start_id=scope.start_id, end_id=scope.end_id)
     candidate_hint = request.candidate_count_hint
     if candidate_hint is None:
-        cached_users = mps._USER_COUNT_CACHE.get(("users", scope.start_id, scope.end_id))
+        cached_users = mps.USER_COUNT_CACHE.get(("users", scope.start_id, scope.end_id))
         if cached_users is not None and not request.ignore_missing_ids:
             candidate_hint = max(0, scope.end_id - scope.start_id + 1 - cached_users[1])
     prepare_started = time.monotonic()
@@ -196,7 +196,7 @@ async def create_job(
     if persisted_job is None:
         raise HTTPException(status_code=409, detail="MPS job was deleted before publication")
     summary = plan["summary"]
-    batch_plan = mps._build_batch_plan(
+    batch_plan = mps.build_batch_plan(
         candidate_count=summary["candidate_count"],
         candidate_offset=request.candidate_offset,
         requested_batch_size=request.max_profiles,
@@ -223,7 +223,7 @@ async def create_job(
         },
     )
     return mps.MPSCreateJobResponse(
-        job=jobs._job_to_response(persisted_job),
+        job=jobs.job_to_response(persisted_job),
         candidate_offset=request.candidate_offset,
         selected_profiles=plan["total"],
         total_missing_in_range=summary["missing_count"],

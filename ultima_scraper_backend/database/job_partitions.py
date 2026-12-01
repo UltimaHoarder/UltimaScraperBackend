@@ -60,7 +60,7 @@ def partition_ddl_functions_available(session: Session) -> bool:
     return available
 
 
-def _drop_partition(session: Session, run_id: str, table: str) -> bool:
+def drop_partition(session: Session, run_id: str, table: str) -> bool:
     """Drop a run's own leaf; the caller holds the DDL fence and checked ownership."""
     if partition_ddl_functions_available(session):
         return bool(session.scalar(
@@ -121,7 +121,7 @@ def _ensure_partitions(
         if leaf_existed or session.scalar(
             text("SELECT to_regclass(:name)"), {"name": "management." + name}
         ):
-            if not _owned_partition(session, run_id, table):
+            if not owned_partition(session, run_id, table):
                 raise RuntimeError(
                     "History partition name is already owned by another relation"
                 )
@@ -157,7 +157,7 @@ def _ensure_partitions(
     return owned
 
 
-def _owned_partition(
+def owned_partition(
     session: Session, run_id: str, table: str = "execution_mutations"
 ) -> bool:
     return (
@@ -206,13 +206,13 @@ def drop_history_partition(
             state = "cancelled"
     if state not in {"completed", "failed", "cancelled"}:
         raise ValueError("History partition disposal requires a terminal fenced run")
-    if not _owned_partition(session, run_id, table):
+    if not owned_partition(session, run_id, table):
         return False
     # Give short relay/replay transactions time to drain without an unbounded
     # DDL wait. Restore the caller's timeout after successful disposal.
     previous_timeout = session.scalar(text("SHOW lock_timeout"))
     session.execute(text("SET LOCAL lock_timeout='2s'"))
-    dropped = _drop_partition(session, run_id, table)
+    dropped = drop_partition(session, run_id, table)
     session.execute(
         text("SELECT set_config('lock_timeout', :timeout, true)"),
         {"timeout": previous_timeout},

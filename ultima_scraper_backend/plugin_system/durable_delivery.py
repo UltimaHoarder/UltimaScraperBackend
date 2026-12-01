@@ -130,7 +130,7 @@ class DurableDeliveryRuntime:
                     return committed
 
                 for raw in events:
-                    normalized = self.platform._normalize_local_job_event(raw)
+                    normalized = self.platform.normalize_local_job_event(raw)
                     deliveries: list[tuple[str, dict[str, Any]]] = []
                     if normalized is not None:
                         event: dict[str, Any] = {
@@ -144,7 +144,7 @@ class DurableDeliveryRuntime:
                         deliveries = self.deliveries(manifest, event)
                         job_id = normalized.get("job_id")
                         correlation_id = (
-                            self.platform._local_job_index.get(job_id) if job_id else None
+                            self.platform.local_job_index.get(job_id) if job_id else None
                         )
                         correlation = (
                             self.platform._submissions.get(correlation_id)
@@ -157,7 +157,7 @@ class DurableDeliveryRuntime:
                         ):
                             # Remote adapters already carry stable correlation /
                             # job identities and must tolerate repeated updates.
-                            await self.platform._apply_local_job_event(
+                            await self.platform.apply_local_job_event(
                                 correlation, normalized
                             )
                     if not deliveries:

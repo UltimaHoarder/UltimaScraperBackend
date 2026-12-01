@@ -218,7 +218,7 @@ class BackendInstance:
             await self._publish_config_to_redis()
 
     @staticmethod
-    def _resolve_local_ip() -> str | None:
+    def resolve_local_ip() -> str | None:
         """Best-effort local IP discovery for backend inventory rows."""
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -227,13 +227,13 @@ class BackendInstance:
                 if resolved:
                     return resolved
         except Exception:
-            logger.debug("Ignoring a failure in _resolve_local_ip", exc_info=True)
+            logger.debug("Ignoring a failure in resolve_local_ip", exc_info=True)
 
         try:
             resolved = socket.gethostbyname(socket.gethostname())
             return resolved or None
         except Exception:
-            logger.debug("Ignoring a failure in _resolve_local_ip", exc_info=True)
+            logger.debug("Ignoring a failure in resolve_local_ip", exc_info=True)
             return None
 
     async def _sync_backend_inventory(self) -> None:
@@ -275,7 +275,7 @@ class BackendInstance:
         if not hostname:
             hostname = socket.gethostname()
         backend_name = str(self.instance_id or hostname).strip()
-        local_ip = self._resolve_local_ip()
+        local_ip = self.resolve_local_ip()
 
         with get_global_session() as session:
             settings_row = session.exec(
@@ -480,7 +480,7 @@ class BackendInstance:
             assert self.redis is not None, "config broadcasts arrive over Redis"
             await mps_state.sync_runtime_settings(self.redis.client, settings)
 
-            from ..api.routes.settings import SettingsUpdateRequest, _merge_model_update
+            from ..api.routes.settings import SettingsUpdateRequest, merge_model_update
 
             patch = SettingsUpdateRequest.model_validate(updates)
             old_max_claimed_jobs = settings.worker_pool.max_claimed_jobs
@@ -489,9 +489,9 @@ class BackendInstance:
                 if field in updates and updates[field] is not None:
                     current: BaseModel = getattr(settings, field)
                     parsed = type(current).model_validate(updates[field])
-                    _merge_model_update(current, parsed, updates[field])
+                    merge_model_update(current, parsed, updates[field])
             if patch.sites is not None:
-                _merge_model_update(config.site_apis, patch.sites, updates["sites"])
+                merge_model_update(config.site_apis, patch.sites, updates["sites"])
             for field in ("infinite_loop", "exit_on_completion"):
                 if field in updates:
                     setattr(settings, field, getattr(patch, field))
@@ -586,9 +586,9 @@ class BackendInstance:
 
         try:
             config = UltimaScraperCollectionConfig.load_or_create_default_config()
-            from ..api.routes.settings import _config_to_response
+            from ..api.routes.settings import config_to_response
 
-            config_data = _config_to_response(config).model_dump(mode="json")
+            config_data = config_to_response(config).model_dump(mode="json")
 
             # Store in Redis with TTL
             key = f"{CONFIG_KEY_PREFIX}{self.instance_id}"

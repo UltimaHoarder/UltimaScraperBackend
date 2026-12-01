@@ -78,7 +78,7 @@ class BackendRouter:
 
         payload = json.dumps(envelope.to_dict())
         await self.redis.set(
-            self._job_envelope_key(envelope.job.job_id),
+            self.job_envelope_key(envelope.job.job_id),
             payload,
             ex=self.task_owner_ttl,
         )
@@ -128,7 +128,7 @@ class BackendRouter:
 
         member = self._encode_ready_member(job_id, task_id)
         queue_key = self._queue_key(backend_id)
-        sequence = await self._client().incr(self._ready_sequence_key(backend_id))
+        sequence = await self._client().incr(self.ready_sequence_key(backend_id))
         score = priority * self.READY_SCORE_SCALE + sequence
         from .mps_attempt import control_mutation
         from .storage import JobStorage
@@ -146,7 +146,7 @@ class BackendRouter:
 
         client = self._client()
         sequence_end = int(
-            await client.incrby(self._ready_sequence_key(backend_id), len(items))
+            await client.incrby(self.ready_sequence_key(backend_id), len(items))
         )
         sequence_start = sequence_end - len(items) + 1
         queue_members = {
@@ -324,7 +324,7 @@ return claimed
 
         rescored = 0
         for member in matching_members:
-            sequence = await self._client().incr(self._ready_sequence_key(backend_id))
+            sequence = await self._client().incr(self.ready_sequence_key(backend_id))
             score = priority * self.READY_SCORE_SCALE + sequence
             await self._client().zadd(queue_key, {member: score})
             rescored += 1
@@ -355,7 +355,7 @@ return claimed
         from .mps_attempt import control_mutation
         from .storage import JobStorage
 
-        return int(await control_mutation(JobStorage(self.redis), job_id, "return redis.call('LREM',KEYS[1],0,ARGV[1])", [self._claimed_jobs_key(backend_id)], [job_id]))
+        return int(await control_mutation(JobStorage(self.redis), job_id, "return redis.call('LREM',KEYS[1],0,ARGV[1])", [self.claimed_jobs_key(backend_id)], [job_id]))
 
     async def delete_job_envelope(self, job_id: str) -> int:
         """Delete the stored dispatch envelope for a job."""
@@ -363,7 +363,7 @@ return claimed
         from .mps_attempt import control_mutation
         from .storage import JobStorage
 
-        return int(await control_mutation(JobStorage(self.redis), job_id, "return redis.call('DEL',KEYS[1])", [self._job_envelope_key(job_id)], []))
+        return int(await control_mutation(JobStorage(self.redis), job_id, "return redis.call('DEL',KEYS[1])", [self.job_envelope_key(job_id)], []))
 
     async def clear_job_routing(
         self,
@@ -380,9 +380,9 @@ return claimed
         if mps_task_manifest is None and attempt is not None:
             mps_task_manifest = attempt.manifest_id
         if mps_task_manifest is not None or retention.current(job_id) is not None:
-            keys = [self.UNCLAIMED_JOBS_KEY, self._job_envelope_key(job_id)]
+            keys = [self.UNCLAIMED_JOBS_KEY, self.job_envelope_key(job_id)]
             if backend_id:
-                keys.extend([self._backend_jobs_key(backend_id), self._claimed_jobs_key(backend_id)])
+                keys.extend([self._backend_jobs_key(backend_id), self.claimed_jobs_key(backend_id)])
             identity = (
                 mps_attempt.Identity(job_id, "", mps_task_manifest)
                 if mps_task_manifest is not None else None
@@ -544,13 +544,13 @@ return tostring(score)
     def _queue_key(self, backend_id: str) -> str:
         return f"{self.QUEUE_PREFIX}{backend_id}"
 
-    def _ready_sequence_key(self, backend_id: str) -> str:
+    def ready_sequence_key(self, backend_id: str) -> str:
         return f"{self.READY_SEQUENCE_PREFIX}{backend_id}"
 
     def _backend_jobs_key(self, backend_id: str) -> str:
         return f"{self.BACKEND_ACTIVE_JOBS_PREFIX}{backend_id}"
 
-    def _claimed_jobs_key(self, backend_id: str) -> str:
+    def claimed_jobs_key(self, backend_id: str) -> str:
         return f"{self.CLAIMED_JOBS_PREFIX}{backend_id}"
 
     def backend_jobs_key(self, backend_id: str) -> str:
@@ -558,7 +558,7 @@ return tostring(score)
 
         return self._backend_jobs_key(backend_id)
 
-    def _job_envelope_key(self, job_id: str) -> str:
+    def job_envelope_key(self, job_id: str) -> str:
         return f"{self.JOB_ENVELOPE_PREFIX}{job_id}"
 
     def _encode_ready_member(self, job_id: str, task_id: str) -> str:

@@ -193,7 +193,7 @@ class TerminalJobReconciler:
             if not await client.exists(*artifact_keys):
                 continue
 
-            await self.manager._finalize_terminal_job_cleanup(
+            await self.manager.finalize_terminal_job_cleanup(
                 job_id, terminal_state=terminal_state
             )
             processed += 1
@@ -203,8 +203,8 @@ class TerminalJobReconciler:
             pending_purge_ids = await client.smembers(storage.PENDING_TASK_PURGE_KEY)
             for raw_id in pending_purge_ids:
                 purge_job_id = raw_id.decode() if isinstance(raw_id, bytes) else str(raw_id)
-                from ..api.routes.job_central_store import _purge_job_tasks_sync
-                total = await asyncio.to_thread(_purge_job_tasks_sync, purge_job_id)
+                from ..api.routes.job_central_store import purge_job_tasks_sync
+                total = await asyncio.to_thread(purge_job_tasks_sync, purge_job_id)
                 await client.srem(storage.PENDING_TASK_PURGE_KEY, purge_job_id)
                 if total:
                     logger.info("Terminal reconciler resumed and purged %d task(s) for %s", total, purge_job_id)

@@ -17,7 +17,7 @@ from ..models.backend import BackendInstance
 from ..redis_channels import KEY_PREFIX
 from ..redis_events import publish_ws_event
 from . import Job, JobManager, JobStorage, TaskState, TaskType, mps_state
-from .mps_tasks import _build_mps_task_batch
+from .mps_tasks import build_mps_task_batch
 from .resources import recovery_page_size
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ class _MPSMaterializationBusy(RuntimeError):
     """Another control process currently owns this materialization plan."""
 
 
-class _MPSMaterializationLockLost(RuntimeError):
+class MPSMaterializationLockLost(RuntimeError):
     """The current owner lost its lock before another owner appeared."""
 
 
@@ -54,7 +54,7 @@ def _mps_materialization_plan_key(job_id: str) -> str:
     return MPS_MATERIALIZATION_PLAN_KEY.format(job_id=job_id)
 
 
-def _mps_materialization_lock_key(job_id: str) -> str:
+def mps_materialization_lock_key(job_id: str) -> str:
     return MPS_MATERIALIZATION_LOCK_KEY.format(job_id=job_id)
 
 
@@ -90,7 +90,7 @@ async def _ensure_mps_job_is_active(storage: JobStorage, job_id: str) -> Job:
     return job
 
 
-async def _refresh_mps_materialization_lock(
+async def refresh_mps_materialization_lock(
     client: Any,
     *,
     lock_key: str,
@@ -123,7 +123,7 @@ async def _ensure_mps_materialization_lock(
 ) -> None:
     current_owner = await client.get(lock_key)
     if current_owner is None:
-        raise _MPSMaterializationLockLost("MPS materialization lock expired")
+        raise MPSMaterializationLockLost("MPS materialization lock expired")
     if _decode_redis_value(current_owner) != owner:
         raise _MPSMaterializationBusy("MPS materialization lock ownership was lost")
 
@@ -193,13 +193,13 @@ async def _acquire_mps_materialization_lock(
         # Successful acquisition already removed the intent atomically. Avoid
         # an await between acquiring the lease and starting its owner heartbeat.
         if not owns_lock:
-            await _release_mps_materialization_lock(client, lock_key=waiting_key, owner=owner)
+            await release_mps_materialization_lock(client, lock_key=waiting_key, owner=owner)
             # Cancellation can interrupt an acquisition reply after Lua took
             # the lease. Ownership checks preserve another consumer's lease.
-            await _release_mps_materialization_lock(client, lock_key=lock_key, owner=owner)
+            await release_mps_materialization_lock(client, lock_key=lock_key, owner=owner)
 
 
-async def _release_mps_materialization_lock(
+async def release_mps_materialization_lock(
     client: Any,
     *,
     lock_key: str,
@@ -217,7 +217,7 @@ async def _release_mps_materialization_lock(
     except Exception:
         # Lightweight Redis implementations may not support Lua. Preserve the
         # same atomic ownership check with WATCH/MULTI instead.
-        logger.debug("Ignoring a failure in _release_mps_materialization_lock", exc_info=True)
+        logger.debug("Ignoring a failure in release_mps_materialization_lock", exc_info=True)
 
     while True:
         pipe = client.pipeline(transaction=True)
@@ -244,7 +244,7 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
     manager = JobManager(backend.redis)
     client = storage._client()
     plan_key = _mps_materialization_plan_key(job_id)
-    lock_key = _mps_materialization_lock_key(job_id)
+    lock_key = mps_materialization_lock_key(job_id)
     lock_owner = f"{backend.instance_id}:{uuid4().hex}"
     acquired = await _acquire_mps_materialization_lock(
         client,
@@ -255,7 +255,7 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
         raise _MPSMaterializationBusy(job_id)
 
     lock_task = asyncio.create_task(
-        _refresh_mps_materialization_lock(
+        refresh_mps_materialization_lock(
             client,
             lock_key=lock_key,
             owner=lock_owner,
@@ -352,7 +352,7 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
             )
             await _ensure_mps_job_is_active(storage, job_id)
             batch_end = min(cursor + MPS_MATERIALIZATION_BATCH_SIZE, total)
-            tasks = _build_mps_task_batch(
+            tasks = build_mps_task_batch(
                 job_id=job_id,
                 site_display=site_display,
                 target_user_ids=target_user_ids[cursor:batch_end],
@@ -401,7 +401,7 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
                 total=total,
             )
             if inline_state_index:
-                await storage._write_task_stats(
+                await storage.write_task_stats(
                     job_id,
                     total=total,
                     ready=ready_count,
@@ -453,7 +453,7 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
             and ready_count + deferred_count == total
         )
         if state_index_is_complete:
-            await storage._write_task_stats(
+            await storage.write_task_stats(
                 job_id,
                 total=total,
                 ready=ready_count,
@@ -527,7 +527,7 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
                 exc_info=True,
             )
         try:
-            await _release_mps_materialization_lock(
+            await release_mps_materialization_lock(
                 client,
                 lock_key=lock_key,
                 owner=lock_owner,
@@ -551,7 +551,7 @@ async def _recover_stale_mps_materializations(
     removed_count = 0
     for raw_job_id in raw_job_ids:
         job_id = _decode_redis_value(raw_job_id)
-        if await client.exists(_mps_materialization_lock_key(job_id)):
+        if await client.exists(mps_materialization_lock_key(job_id)):
             continue
         # A reliable-processing entry already occupies notification capacity.
         # Transfer it atomically: interruption between LREM and LPUSH used to
@@ -563,7 +563,7 @@ async def _recover_stale_mps_materializations(
                 redis.call('LPUSH', KEYS[3], ARGV[1])
             end
             return removed
-        """, 4, _mps_materialization_lock_key(job_id),
+        """, 4, mps_materialization_lock_key(job_id),
             MPS_MATERIALIZATION_PROCESSING_KEY, MPS_MATERIALIZATION_QUEUE_KEY,
             mps_state.SCHEDULED_KEY, job_id)
         if removed:

@@ -185,7 +185,7 @@ class PluginPlatform(PluginServices):
         self._delivery_workers: list[asyncio.Task[None]] = []
         self._ws_live_sessions: dict[str, Any] = {}
         self._ws_send_locks: dict[str, asyncio.Lock] = {}
-        self._local_job_index: dict[str, str] = {}
+        self.local_job_index: dict[str, str] = {}
         try:
             self._usr_version = package_version("ultimascraper")
         except PackageNotFoundError:
@@ -279,7 +279,7 @@ class PluginPlatform(PluginServices):
                     local_index[submission.local_job_id] = correlation_id
         self._submissions = loaded
         self._external_id_index = external_index
-        self._local_job_index = local_index
+        self.local_job_index = local_index
 
     # ── Bootstrap ─────────────────────────────────────────────────────────
 
@@ -405,7 +405,7 @@ class PluginPlatform(PluginServices):
                 )
         for plugin_id in plugin_ids:
             try:
-                await self._stop_plugin_supervisors(plugin_id)
+                await self.stop_plugin_supervisors(plugin_id)
             except Exception as error:
                 logger.warning(
                     "Plugin %s shutdown state could not be saved: %s",
@@ -528,7 +528,7 @@ class PluginPlatform(PluginServices):
         enabled_ids = {record.plugin_id for record in self.registry.list_enabled()}
         for plugin_id in list(self._supervisor_tasks):
             if plugin_id not in enabled_ids:
-                await self._stop_plugin_supervisors(plugin_id)
+                await self.stop_plugin_supervisors(plugin_id)
         for plugin_id in enabled_ids:
             if plugin_id not in self._supervisor_tasks:
                 await self._start_plugin_supervisors(plugin_id)
@@ -565,7 +565,7 @@ class PluginPlatform(PluginServices):
 
         self._supervisor_tasks[plugin_id] = tasks
 
-    async def _stop_plugin_supervisors(self, plugin_id: str) -> None:
+    async def stop_plugin_supervisors(self, plugin_id: str) -> None:
         tasks = self._supervisor_tasks.pop(plugin_id, [])
         for task in tasks:
             task.cancel()
@@ -2408,7 +2408,7 @@ class PluginPlatform(PluginServices):
         if rec.external_job_id:
             self._external_id_index[rec.external_job_id] = rec.correlation_id
         if rec.local_job_id:
-            self._local_job_index[rec.local_job_id] = rec.correlation_id
+            self.local_job_index[rec.local_job_id] = rec.correlation_id
         self.runtime_store.upsert_correlation(rec.to_runtime_record())
         try:
             self.state.set(
@@ -2474,7 +2474,7 @@ class PluginPlatform(PluginServices):
             raise ValueError(
                 f"Delegated auth export could not find auth_id={auth_id} for site {site!r}"
             )
-        return backend_manager._build_auth_payload(account, site)
+        return backend_manager.build_auth_payload(account, site)
 
     async def _import_auth_bundle(
         self,
@@ -2525,7 +2525,7 @@ class PluginPlatform(PluginServices):
         from ultima_scraper_backend.api.dependencies import get_backend_manager
 
         backend_manager = get_backend_manager()
-        account = await backend_manager._store_account(
+        account = await backend_manager.store_account(
             site,
             username,
             user_id,
@@ -3452,7 +3452,7 @@ class PluginPlatform(PluginServices):
             return None
         return cast(dict[str, Any], message)
 
-    def _normalize_local_job_event(
+    def normalize_local_job_event(
         self, event: dict[str, Any]
     ) -> dict[str, Any] | None:
         raw_event = event.get("event") or event.get("type")
@@ -3482,7 +3482,7 @@ class PluginPlatform(PluginServices):
         return normalized
 
     async def _process_local_job_event(self, event: dict[str, Any]) -> None:
-        normalized = self._normalize_local_job_event(event)
+        normalized = self.normalize_local_job_event(event)
         if normalized is None:
             return
 
@@ -3500,15 +3500,15 @@ class PluginPlatform(PluginServices):
 
         if not isinstance(job_id, str):
             return
-        correlation_id = self._local_job_index.get(job_id)
+        correlation_id = self.local_job_index.get(job_id)
         if correlation_id is None:
             return
         rec = self._submissions.get(correlation_id)
         if rec is None:
             return
-        await self._apply_local_job_event(rec, normalized)
+        await self.apply_local_job_event(rec, normalized)
 
-    async def _apply_local_job_event(
+    async def apply_local_job_event(
         self,
         rec: RemoteSubmissionRecord,
         event: dict[str, Any],

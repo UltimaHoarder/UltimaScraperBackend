@@ -54,7 +54,7 @@ def prepare_task_plan(
             from ..job_system.ledger import ExecutionLedger, owns, revise
             if owns(config):
                 ledger = ExecutionLedger()
-                run = ledger._locked_run(session, submission["job_id"])
+                run = ledger.locked_run(session, submission["job_id"])
                 plan_row = session.get(MPSPlanModel, submission["job_id"])
                 assert plan_row is not None, "admission created this plan"
                 plan = ledger.manifests._snapshot(plan_row)

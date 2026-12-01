@@ -36,14 +36,14 @@ from ultima_scraper_db_archive import (
 )
 
 from .user_sync import (
-    _HISTO_FIELDS,
-    _alias_candidate,
-    _extract_social_identifier,
-    _extract_social_site,
-    _fetch_socials,
-    _read_profile_fields,
-    _should_archive_user_info,
-    _UserSyncProfileCache,
+    HISTO_FIELDS,
+    UserSyncProfileCache,
+    alias_candidate,
+    extract_social_identifier,
+    extract_social_site,
+    fetch_socials,
+    read_profile_fields,
+    should_archive_user_info,
 )
 
 _DISABLED = {"0", "false", "off", "no"}
@@ -150,10 +150,10 @@ def _update(table: Any, key: str, keep: tuple[str, ...], always: tuple[str, ...]
 async def plan_bulk_profiles(
     session: Session,
     payloads: Sequence[Mapping[str, Any]],
-    cache: _UserSyncProfileCache,
+    cache: UserSyncProfileCache,
 ) -> BulkProfileWrite:
     """Choose the profiles that need no ORM work and build their rows."""
-    from ..write_executor import _QueuedUser
+    from ..write_executor import QueuedUser
 
     plan = BulkProfileWrite()
     counts = Counter(
@@ -166,20 +166,20 @@ async def plan_bulk_profiles(
         user_payload = payload["user"]
         if user_payload.get("id") is None or counts[int(user_payload["id"])] != 1:
             continue
-        queued = _QueuedUser(user_payload)
-        fields = await _read_profile_fields(queued)
+        queued = QueuedUser(user_payload)
+        fields = await read_profile_fields(queued)
         user_id = fields.user_id
         existing = cache.users.get(user_id)
         username = fields.username
         rename = existing is not None and bool(username) and existing.username != username
-        if rename and existing is not None and _alias_candidate(existing.username, username) is not None:
+        if rename and existing is not None and alias_candidate(existing.username, username) is not None:
             continue
         canonical = username if existing is None or rename else existing.username
         aliases = tuple(
             alias.replace("\x00", "") if isinstance(alias, str) else alias
             for alias in payload.get("observed_aliases") or ()
         )
-        if any(_alias_candidate(alias, canonical) is not None for alias in aliases):
+        if any(alias_candidate(alias, canonical) is not None for alias in aliases):
             continue
         # A differing stored site id is a hash collision; the ORM path raises it.
         if (
@@ -233,7 +233,7 @@ async def plan_bulk_profiles(
         if info is None:
             plan.infos_new.append({"user_id": user_id, **info_values})
         else:
-            if _should_archive_user_info(
+            if should_archive_user_info(
                 info,
                 incoming_name=fields.name,
                 incoming_description=fields.bio,
@@ -241,7 +241,7 @@ async def plan_bulk_profiles(
             ):
                 plan.histo.append({
                     "user_id": user_id,
-                    **{name: getattr(info, name, None) for name in _HISTO_FIELDS},
+                    **{name: getattr(info, name, None) for name in HISTO_FIELDS},
                 })
             plan.infos_update.append({"user_id": user_id, **info_values})
 
@@ -261,7 +261,7 @@ async def plan_bulk_profiles(
             plan.websites.append({"user_id": user_id, "url": fields.website})
 
         if payload.get("sync_socials"):
-            socials = await _fetch_socials(queued)
+            socials = await fetch_socials(queued)
             if socials:
                 pending_socials.append((user_payload, user_id, socials))
         plan.indices.add(index)
@@ -279,8 +279,8 @@ async def plan_bulk_profiles(
         for _, user_id, socials in pending_socials:
             keys = known[user_id]
             for social in socials:
-                site_name = _extract_social_site(social)
-                identifier = _extract_social_identifier(social)
+                site_name = extract_social_site(social)
+                identifier = extract_social_identifier(social)
                 if not site_name or not identifier:
                     continue
                 key = (site_name.strip().lower(), identifier.strip().lower())

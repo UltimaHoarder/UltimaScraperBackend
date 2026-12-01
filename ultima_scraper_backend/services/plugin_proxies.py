@@ -257,7 +257,7 @@ def reconcile_proxies(
 def sync_plugin_proxies(
     platform: PluginPlatform, plugin_id: str, request: ProxySyncRequest
 ) -> tuple[UltimaScraperCollectionConfig, dict[str, Any], list[AssignedAccount], bool]:
-    from ..api.routes.proxies import _persist_proxy_config
+    from ..api.routes.proxies import persist_proxy_config
 
     def require_permission() -> None:
         record = platform.require_scope(plugin_id, "proxy_sources", request.source)
@@ -305,7 +305,7 @@ def sync_plugin_proxies(
             "fingerprint": fingerprint,
             "result": result,
         }
-        _persist_proxy_config(config)
+        persist_proxy_config(config)
         return (
             config,
             result,

@@ -264,7 +264,7 @@ class JobManager:
                 job_id, "", job.metadata.get("mps_task_manifest") or ""
             )
         with mps_attempt.scope(identity):
-            backend_id = await self._resolve_backend_assignment(job_id)
+            backend_id = await self.resolve_backend_assignment(job_id)
             cancelled = await self.storage.mark_job_cancelled(job_id, reason=reason)
             await self.router.clear_job_routing(job_id=job_id, backend_id=backend_id)
             if wait_for_resource_cleanup:
@@ -282,7 +282,7 @@ class JobManager:
                     )
         return cancelled or job
 
-    async def _finalize_terminal_job_cleanup(
+    async def finalize_terminal_job_cleanup(
         self,
         job_id: str,
         *,
@@ -486,7 +486,7 @@ class JobManager:
     async def finalize_job_cancellation(self, job_id: str) -> None:
         """Release remaining resources for a cancelled job once routing is cleared."""
 
-        await self._finalize_terminal_job_cleanup(
+        await self.finalize_terminal_job_cleanup(
             job_id,
             terminal_state=JobState.CANCELLED,
         )
@@ -515,7 +515,7 @@ class JobManager:
             stats = await run_database_call(ledger.stats, job_id)
             return Job.from_dict(updated), stats["ready"]
 
-        backend_id = await self._resolve_backend_assignment(job_id)
+        backend_id = await self.resolve_backend_assignment(job_id)
         if not backend_id:
             raise RuntimeError("Job has not been assigned to a backend yet")
 
@@ -613,7 +613,7 @@ class JobManager:
     ) -> tuple[str | None, list[Task]]:
         """Cancel the original job and submit the retry clone."""
 
-        assigned_backend_id = await self._resolve_backend_assignment(
+        assigned_backend_id = await self.resolve_backend_assignment(
             original_job.job_id
         )
         await self.router.clear_job_routing(
@@ -737,7 +737,7 @@ class JobManager:
                     items=items,
                 )
 
-    async def _resolve_backend_assignment(self, job_id: str) -> str | None:
+    async def resolve_backend_assignment(self, job_id: str) -> str | None:
         """Resolve the backend currently responsible for a job, if any."""
 
         state_key = self.storage.JOB_STATE_KEY.format(job_id=job_id)
@@ -766,7 +766,7 @@ class JobManager:
                     if is_member:
                         return b_str
         except Exception:
-            logger.debug("Ignoring a failure in _resolve_backend_assignment", exc_info=True)
+            logger.debug("Ignoring a failure in resolve_backend_assignment", exc_info=True)
         return None
 
     async def _route_pending_job(

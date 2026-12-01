@@ -41,12 +41,12 @@ def retention_mode() -> str:
 
 def retention_minutes(session: Session) -> int:
     """job_execution.receipt_retention_minutes, read live from shared settings."""
-    from ..job_system.resources import _persisted_job_execution_setting
+    from ..job_system.resources import persisted_job_execution_setting
 
     try:
         # A savepoint keeps a failed settings read from aborting the purge.
         with session.begin_nested():
-            minutes = _persisted_job_execution_setting(RETENTION_SETTING, db_session=session)
+            minutes = persisted_job_execution_setting(RETENTION_SETTING, db_session=session)
     except Exception:
         logger.debug("Receipt retention setting unreadable; using the default", exc_info=True)
         minutes = None
@@ -118,7 +118,7 @@ async def _pending_commands(
             raise RuntimeError(
                 "Receipt cleanup queue inventory exceeds its safety budget"
             )
-    return [DatabaseWriterService._parse_entry(row)[1] for row in rows]
+    return [DatabaseWriterService.parse_entry(row)[1] for row in rows]
 
 
 # A finished run's commands fail their attempt fence, so its receipts go once

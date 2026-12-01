@@ -18,7 +18,7 @@ from . import mps_state
 logger = logging.getLogger(__name__)
 
 
-def _persisted_job_execution_setting(name: str, *, db_session: Session | None = None) -> int | None:
+def persisted_job_execution_setting(name: str, *, db_session: Session | None = None) -> int | None:
     """Read a live persisted setting, falling back safely to environment config."""
     if db_session is not None:
         from ..config_settings_sync import load_job_execution_settings
@@ -35,7 +35,7 @@ def _persisted_job_execution_setting(name: str, *, db_session: Session | None = 
         )
         return int(value) if value is not None else None
     except Exception:
-        logger.debug("Ignoring a failure in _persisted_job_execution_setting", exc_info=True)
+        logger.debug("Ignoring a failure in persisted_job_execution_setting", exc_info=True)
         return None
 
 
@@ -96,7 +96,7 @@ def window_policy(metadata, storage, *, db_session: Session | None = None) -> Wi
             "ULTIMA_JOB_WINDOW_MAX_TASKS", storage.DEFAULT_WRITE_BATCH_SIZE
         )
     else:
-        configured_tasks = _persisted_job_execution_setting(
+        configured_tasks = persisted_job_execution_setting(
             "window_max_tasks", db_session=db_session
         )
         tasks = configured_tasks or _positive_int_env(

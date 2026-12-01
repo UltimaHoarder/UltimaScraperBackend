@@ -29,10 +29,10 @@ def queue_cached_profile_refresh(background_tasks: BackgroundTasks | None, users
 
 
 async def refresh_cached_profiles(keys: list[tuple[str, int]]) -> None:
-    from ..api.routes.users import _ensure_profile_refresh_started
+    from ..api.routes.users import ensure_profile_refresh_started
     from ..database.factory import MultiSiteDatabaseManager
     managers = MultiSiteDatabaseManager()
     for site, user_id in keys:
         site_db = managers.get_or_create_manager(site)
         if site_db is not None:
-            _ensure_profile_refresh_started(site, user_id, site_db)
+            ensure_profile_refresh_started(site, user_id, site_db)

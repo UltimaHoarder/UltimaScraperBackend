@@ -36,11 +36,11 @@ from ...boundary_discovery import (
 from ...config import UltimaScraperCollectionConfig
 from ...job_system.mps_tasks import (
     MPS_MAX_ROUTE_HOPS,
-    _build_mps_route_alternatives,
-    _group_mps_proxy_countries,
-    _resolve_mps_task_routes,
+    build_mps_route_alternatives,
     get_cached_proxy_geo_map,
+    group_mps_proxy_countries,
     mps_proxy_connection_limit,
+    resolve_mps_task_routes,
 )
 from ...manager import BackendManager
 from ...models.backend import BackendInstance
@@ -572,7 +572,7 @@ def calculate_adaptive_batch_size(
     return max(effective_base, min(effective_max, raw_batch))
 
 
-def _build_batch_plan(
+def build_batch_plan(
     *,
     candidate_count: int,
     candidate_offset: int,
@@ -674,10 +674,10 @@ def _build_mps_task_payloads(
     tasks: list[TaskPayload] = []
     if proxy_geo_map is None:
         proxy_geo_map = get_cached_proxy_geo_map()
-    country_groups = _group_mps_proxy_countries(proxy_pool, proxy_geo_map)
+    country_groups = group_mps_proxy_countries(proxy_pool, proxy_geo_map)
     for index, target_user_id in enumerate(target_user_ids):
         guest_proxy_url, fallback_urls, guest_direct_route_index = (
-            _resolve_mps_task_routes(
+            resolve_mps_task_routes(
                 task_index=index,
                 proxy_pool=proxy_pool,
                 proxy_start_index=proxy_start_index,
@@ -704,7 +704,7 @@ def _build_mps_task_payloads(
             params["guest_proxy_url"] = guest_proxy_url
         if fallback_urls:
             params["guest_fallback_proxy_urls"] = fallback_urls
-        alternatives = _build_mps_route_alternatives(
+        alternatives = build_mps_route_alternatives(
             selected_proxy_urls=(
                 ([guest_proxy_url] if guest_proxy_url else []) + fallback_urls
             ),
@@ -770,7 +770,7 @@ async def _query_min_max(
     return await asyncio.to_thread(_run)
 
 
-async def _resolve_analysis_scope(
+async def resolve_analysis_scope(
     request: MPSAnalyzeRequest | MPSCreateJobRequest,
     backend_manager: BackendManager,
 ) -> _AnalysisScope:
@@ -945,7 +945,7 @@ async def _query_ids_in_range(
 MPS_ANALYSIS_COUNT_ID_SPAN: int | None = None
 MPS_ANALYSIS_SCAN_BLOCK_SIZE = 1_000_000
 _INVALID_COUNT_CACHE: dict[tuple[str, int, int], tuple[float, int]] = {}
-_USER_COUNT_CACHE: dict[tuple[str, int, int], tuple[float, int]] = {}
+USER_COUNT_CACHE: dict[tuple[str, int, int], tuple[float, int]] = {}
 _INVALID_ANALYSIS_FAILED_DETAIL = (
     "Invalid-profile analysis query failed. Analysis stopped because previously "
     "not-found profiles could not be filtered reliably. Check backend database "
@@ -1096,7 +1096,7 @@ async def _query_existing_count(
                 )
             cache_key = ("users", start_id, end_id)
             if bounded:
-                cached = _USER_COUNT_CACHE.get(cache_key)
+                cached = USER_COUNT_CACHE.get(cache_key)
                 if cached is not None and time.monotonic() - cached[0] < 300.0:
                     return cached[1]
 
@@ -1117,14 +1117,14 @@ async def _query_existing_count(
                     ).scalar()
                     if stat_val is not None and int(stat_val) > 0:
                         total = int(stat_val)
-                        _USER_COUNT_CACHE[cache_key] = (time.monotonic(), total)
+                        USER_COUNT_CACHE[cache_key] = (time.monotonic(), total)
                         return total
                     rel_val = session.execute(
                         text("SELECT c.reltuples::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = 'users'")
                     ).scalar()
                     if rel_val is not None and int(rel_val) > 0:
                         total = int(rel_val)
-                        _USER_COUNT_CACHE[cache_key] = (time.monotonic(), total)
+                        USER_COUNT_CACHE[cache_key] = (time.monotonic(), total)
                         return total
 
                 session.connection().exec_driver_sql("SET LOCAL enable_seqscan = off")
@@ -1140,7 +1140,7 @@ async def _query_existing_count(
                         )
                     ).first()
                     total += int(value or 0)
-                _USER_COUNT_CACHE[cache_key] = (time.monotonic(), total)
+                USER_COUNT_CACHE[cache_key] = (time.monotonic(), total)
                 return total
 
             value = session.exec(
@@ -1150,7 +1150,7 @@ async def _query_existing_count(
                 )
             ).first()
             total = int(value or 0)
-            _USER_COUNT_CACHE[cache_key] = (time.monotonic(), total)
+            USER_COUNT_CACHE[cache_key] = (time.monotonic(), total)
             return total
 
     return await asyncio.to_thread(_run)
@@ -2141,7 +2141,7 @@ async def _compute_analysis(
     request: MPSAnalyzeRequest | MPSCreateJobRequest,
     backend_manager: BackendManager,
 ) -> _AnalyzeComputation:
-    scope = await _resolve_analysis_scope(request, backend_manager)
+    scope = await resolve_analysis_scope(request, backend_manager)
 
     (
         existing_ids,
@@ -2293,7 +2293,7 @@ async def _compute_analysis_summary(
     backend_manager: BackendManager,
 ) -> MPSAnalyzeResponse:
     analysis_started = time.monotonic()
-    scope = await _resolve_analysis_scope(request, backend_manager)
+    scope = await resolve_analysis_scope(request, backend_manager)
 
     if request.bounded:
         fast_plan_data = await _query_recent_plan_preview(
@@ -2332,7 +2332,7 @@ async def _compute_analysis_summary(
             )
             candidate_ids_preview = list(missing_ids_preview)
             range_size = max(scope.end_id - scope.start_id + 1, 0)
-            existing_count = _USER_COUNT_CACHE.get(
+            existing_count = USER_COUNT_CACHE.get(
                 ("users", scope.start_id, scope.end_id),
                 (0, max(range_size - candidate_count, 0)),
             )[1]
@@ -2356,7 +2356,7 @@ async def _compute_analysis_summary(
                 else ranges_preview
             )
 
-            batch_plan = _build_batch_plan(
+            batch_plan = build_batch_plan(
                 candidate_count=candidate_count,
                 candidate_offset=request.candidate_offset,
                 requested_batch_size=request.batch_size,
@@ -2590,7 +2590,7 @@ async def _compute_analysis_summary(
         # Keep quick analysis' inventory caches warm, as the standalone
         # full-range counts did.
         counted_at = time.monotonic()
-        _USER_COUNT_CACHE[("users", scope.start_id, scope.end_id)] = (counted_at, existing_count)
+        USER_COUNT_CACHE[("users", scope.start_id, scope.end_id)] = (counted_at, existing_count)
         if invalid_table_ready:
             _INVALID_COUNT_CACHE[(scope.site_key, scope.start_id, scope.end_id)] = (counted_at, invalid_count)
 
@@ -2668,7 +2668,7 @@ async def _compute_analysis_summary(
     else:
         missing_range_count_exact = missing_range_count is not None
 
-    batch_plan = _build_batch_plan(
+    batch_plan = build_batch_plan(
         candidate_count=candidate_count,
         candidate_offset=request.candidate_offset,
         requested_batch_size=request.batch_size,
@@ -2914,7 +2914,7 @@ def _resolve_proxy_pool_capacity(
     return sum(weight_map.get(url, 8) for url in distinct_proxies)
 
 
-def _resolve_mps_proxies(
+def resolve_mps_proxies(
     *,
     request: MPSCreateJobRequest,
     config: UltimaScraperCollectionConfig,
@@ -2990,7 +2990,7 @@ async def preview_mps_proxies(
         include_direct_connection=request.include_direct_connection,
     )
     proxies, capacity = await asyncio.to_thread(
-        lambda: _resolve_mps_proxies(
+        lambda: resolve_mps_proxies(
             request=normalized_request,
             config=config,
             backend_manager=backend_manager,

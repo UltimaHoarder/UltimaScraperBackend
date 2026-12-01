@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from ..database.receipt_retention import ReceiptQueueSnapshot, pending_write_inventory
 from ..database.threads import run_database_call
 from ..job_system.ledger import ExecutionLedger
-from ..job_system.ledger_runtime import _ServiceRetry, database_unavailable
+from ..job_system.ledger_runtime import ServiceRetry, database_unavailable
 from ..job_system.storage import JobStorage
 
 if TYPE_CHECKING:
@@ -136,7 +136,7 @@ def _cleanup_pass(
                     saved = (
                         json.loads(raw).get("metadata", {}).get("deletion_progress", {})
                     )
-                    ledger._save_deletion_progress(
+                    ledger.save_deletion_progress(
                         job_id, {**saved, "error": str(exc)[:500]}
                     )
                 logger.exception(
@@ -155,7 +155,7 @@ def cleanup_pending(
 
 
 async def run_deletion_worker(redis_manager: RedisManager | None) -> None:
-    retry = _ServiceRetry("job deletion")
+    retry = ServiceRetry("job deletion")
     while True:
         try:
             inventory = None

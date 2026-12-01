@@ -9,7 +9,7 @@ from sqlalchemy import select, text, tuple_
 from sqlalchemy.orm import Session
 
 from . import run_turnstile
-from .ledger import Attempt, StaleAttempt, _attempt_timings, _dump, _task_event
+from .ledger import Attempt, StaleAttempt, _dump, attempt_timings, task_event
 from .models import TaskResult, TaskState
 from .profile_completion import PROFILE_COMPLETION_KEY
 
@@ -109,7 +109,7 @@ def completion_request(
         "payload": encoded,
         "retry_payload": retry_payload,
         "error": error,
-        "timings": _attempt_timings(timings),
+        "timings": attempt_timings(timings),
         "message": error or (task.result.message if task.result else ""),
     }
 
@@ -292,7 +292,7 @@ def finish_batch(
             accepted.update(_replayed(session, missing))
             for row in changed:
                 if row.state == "queued":
-                    _task_event(
+                    task_event(
                         session,
                         row.run_id,
                         "task_retry_scheduled",
@@ -301,7 +301,7 @@ def finish_batch(
                         error=row.error,
                     )
                 else:
-                    _task_event(
+                    task_event(
                         session,
                         row.run_id,
                         "task_completed" if row.success else "task_failed",

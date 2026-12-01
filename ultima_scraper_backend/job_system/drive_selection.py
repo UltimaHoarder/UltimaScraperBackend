@@ -172,7 +172,7 @@ def select_download_destination(
     required_space: int = 0,
     ignore_space_requirements: bool = False,
 ) -> DriveSelectionResult:
-    drive_directories = _flatten_drive_directories(setup)
+    drive_directories = flatten_drive_directories(setup)
     if not drive_directories:
         raise DriveSelectionError("No download directories configured")
 
@@ -229,7 +229,7 @@ def select_user_destination(
     """Select the destination drive and directory format for a user's downloads."""
 
     setup = _resolve_download_setup(user_manager, config=config)
-    drive_directories = _flatten_drive_directories(setup)
+    drive_directories = flatten_drive_directories(setup)
     if not drive_directories:
         raise DriveSelectionError("No download directories configured")
 
@@ -296,7 +296,7 @@ def _resolve_download_setup(
     return config.settings.download_setup
 
 
-def _flatten_drive_directories(setup: DownloadPathSetup) -> list[_DriveDirectory]:
+def flatten_drive_directories(setup: DownloadPathSetup) -> list[_DriveDirectory]:
     drive_directories: list[_DriveDirectory] = []
     for drive in setup.drives:
         for directory_path in drive.directories:
@@ -318,8 +318,8 @@ def has_usable_download_root(setup: DownloadPathSetup) -> bool:
     try:
         return any(
             drive_dir.drive.store
-            and _prepare_drive_root_for_storage(drive_dir.path) is not None
-            for drive_dir in _flatten_drive_directories(setup)
+            and prepare_drive_root_for_storage(drive_dir.path) is not None
+            for drive_dir in flatten_drive_directories(setup)
         )
     finally:
         _QUIET_DRIVE_PROBE.reset(token)
@@ -329,7 +329,7 @@ def directory_writable_here(path: Path) -> bool:
     """Whether this host can write under ``path``: an unmounted /mnt/<name> is not."""
     token = _QUIET_DRIVE_PROBE.set(True)
     try:
-        return _prepare_drive_root_for_storage(path) is not None
+        return prepare_drive_root_for_storage(path) is not None
     finally:
         _QUIET_DRIVE_PROBE.reset(token)
 
@@ -374,7 +374,7 @@ def _nearest_existing_directory(path: Path) -> Path | None:
     return None
 
 
-def _prepare_drive_root_for_scan(path: Path) -> Path | None:
+def prepare_drive_root_for_scan(path: Path) -> Path | None:
     root = path.expanduser()
     if _directory_state(root) != "existing":
         return None
@@ -385,7 +385,7 @@ def _prepare_drive_root_for_scan(path: Path) -> Path | None:
     return None
 
 
-def _prepare_drive_root_for_storage(path: Path) -> _DriveRootProbe | None:
+def prepare_drive_root_for_storage(path: Path) -> _DriveRootProbe | None:
     root = path.expanduser()
     root_state = _directory_state(root)
     if root_state == "existing":
@@ -603,7 +603,7 @@ def _find_existing_user_directory(
     if listings is None:
         listings = {}
     searchable_roots = [
-        _prepare_drive_root_for_scan(drive_dir.path)
+        prepare_drive_root_for_scan(drive_dir.path)
         for drive_dir in drive_directories
         if drive_dir.drive.scan_existing
     ]
@@ -616,7 +616,7 @@ def _find_existing_user_directory(
                 all_site_names.append(alias)
 
     for directory_format in directory_formats:
-        performer_root_format = _get_performer_root_format(directory_format)
+        performer_root_format = get_performer_root_format(directory_format)
         requires_full_directory_render = _requires_full_directory_render(
             directory_format
         )
@@ -722,7 +722,7 @@ def _build_performer_lookup_tokens(
     return tokens
 
 
-def _child_directories(parent: Path, listings: dict[Path, list[str]] | None) -> list[str]:
+def child_directories(parent: Path, listings: dict[Path, list[str]] | None) -> list[str]:
     """Subfolder names, sorted; scandir reads each entry's type from the listing
     itself instead of a stat per entry, so a big network folder lists in one call."""
     if listings is not None and parent in listings:
@@ -753,10 +753,10 @@ def _find_matching_relative_path(
     current_matches = [Path()]
     for template_part in template_parts:
         next_matches: list[Path] = []
-        matcher = _compile_segment_matcher(template_part, tokens)
+        matcher = compile_segment_matcher(template_part, tokens)
         for current in current_matches:
             parent = root / current
-            for child_name in _child_directories(parent, listings):
+            for child_name in child_directories(parent, listings):
                 if matcher.fullmatch(child_name):
                     next_matches.append(
                         current / child_name if current != Path() else Path(child_name)
@@ -767,7 +767,7 @@ def _find_matching_relative_path(
     return current_matches[0] if current_matches else None
 
 
-def _compile_segment_matcher(
+def compile_segment_matcher(
     template_part: str,
     tokens: Mapping[str, str],
 ) -> re.Pattern[str]:
@@ -788,7 +788,7 @@ def _compile_segment_matcher(
     return re.compile("^" + "".join(pattern_parts) + "$")
 
 
-def _get_performer_root_format(directory_format: Path) -> Path | None:
+def get_performer_root_format(directory_format: Path) -> Path | None:
     formatter = PathFormatter(directory_format=directory_format, filename_format=Path())
     user_directory_format = formatter.get_user_directory_format()
     if not user_directory_format:
@@ -803,7 +803,7 @@ def _build_preferred_performer_relative(
     performer_username: str,
     user_id: int | None,
 ) -> Path:
-    performer_root_format = _get_performer_root_format(directory_format)
+    performer_root_format = get_performer_root_format(directory_format)
     if performer_root_format is None:
         return _build_legacy_performer_relative(
             site_name, performer_username, uppercase=True
@@ -828,7 +828,7 @@ def _build_preferred_performer_relative(
 
 
 def _requires_full_directory_render(directory_format: Path) -> bool:
-    performer_root_format = _get_performer_root_format(directory_format)
+    performer_root_format = get_performer_root_format(directory_format)
     if performer_root_format is None:
         return False
 
@@ -860,7 +860,7 @@ def _select_root_by_capacity(
         if not drive_dir.drive.store:
             continue
 
-        prepared_root = _prepare_drive_root_for_storage(drive_dir.path)
+        prepared_root = prepare_drive_root_for_storage(drive_dir.path)
         if prepared_root is None:
             continue
 

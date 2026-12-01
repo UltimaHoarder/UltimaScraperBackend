@@ -290,10 +290,10 @@ def retry_batch_limits(job_config: dict[str, Any] | None = None) -> tuple[int, i
     from .write_queue import DatabaseWriteClient, _positive_int_env
 
     if job_config and job_config.get("metadata", {}).get("durable_job_kind") == "ordinary":
-        from ..api.routes.job_central_store import _central_task_insert_batch_size
+        from ..api.routes.job_central_store import central_task_insert_batch_size
         from ..api.routes.jobs import _central_task_insert_max_bytes
 
-        return _central_task_insert_batch_size(), _positive_int_env(
+        return central_task_insert_batch_size(), _positive_int_env(
             "ULTIMA_JOB_RETRY_BATCH_MAX_BYTES", 0
         ) or _central_task_insert_max_bytes()
 
@@ -312,7 +312,7 @@ def retry_batch_limits(job_config: dict[str, Any] | None = None) -> tuple[int, i
 
 def copy_graph_page(session: Any, source: Any, target: Any, state: dict[str, Any]) -> bool:
     """Copy and release one count/byte-bounded page in the caller's transaction."""
-    from ..job_system.mps_tasks import _build_mps_task_batch, get_cached_proxy_geo_map
+    from ..job_system.mps_tasks import build_mps_task_batch, get_cached_proxy_geo_map
     from .mps_definitions import MPSDefinitionBudgetExceeded
 
     target_config = json.loads(target.job_config_json)
@@ -380,7 +380,7 @@ def copy_graph_page(session: Any, source: Any, target: Any, state: dict[str, Any
     definition_bytes = 0
     for item in page:
         if item["range_ordinal"] is not None:
-            task = _build_mps_task_batch(
+            task = build_mps_task_batch(
                 job_id=source.job_id,
                 site_display=site_display,
                 target_user_ids=[item["task"]["user_id"]],

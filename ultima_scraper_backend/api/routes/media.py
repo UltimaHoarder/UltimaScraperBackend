@@ -54,11 +54,11 @@ from ...models.backend import BackendInstance
 from ...security import validate_outbound_url
 from ..dependencies import get_backend_instance, get_backend_manager, get_config
 from .files import (
-    _candidate_content_values,
-    _candidate_filenames,
-    _resolve_all_content_info,
-    _resolve_media_path,
+    candidate_content_values,
+    candidate_filenames,
     find_performer_media_file,
+    resolve_all_content_info,
+    resolve_media_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -530,7 +530,7 @@ def _iter_remote_stream_candidates(media: object) -> list[_RemoteStreamCandidate
 
 
 def _primary_content_info(session: Session, media_id: int) -> tuple[str | None, int | None]:
-    for content_type, content_id in _resolve_all_content_info(session, media_id):
+    for content_type, content_id in resolve_all_content_info(session, media_id):
         if content_id is not None:
             return content_type, content_id
     return None, None
@@ -877,7 +877,7 @@ def _build_media_resolution_context(
         }:
             usernames.append(cleaned)
 
-    content_entries = tuple(_resolve_all_content_info(session, media.id))
+    content_entries = tuple(resolve_all_content_info(session, media.id))
     primary_content = next(
         (
             (content_type, content_id)
@@ -984,7 +984,7 @@ async def _resolve_configured_media_file(
     if not media.url:
         return None
 
-    filenames = _candidate_filenames(
+    filenames = candidate_filenames(
         config,
         site,
         media.user_id,
@@ -1003,14 +1003,14 @@ async def _resolve_configured_media_file(
     def resolve_from_config() -> Path | None:
         for content_type_str, content_id in content_entries:
             try:
-                return _resolve_media_path(
+                return resolve_media_path(
                     config,
                     site,
                     media.user_id,
                     context.username,
                     filenames,
                     content_type_str,
-                    _candidate_content_values(content_id),
+                    candidate_content_values(content_id),
                     media_type,
                     media.id,
                     created_at if isinstance(created_at, datetime) else None,

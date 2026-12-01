@@ -142,7 +142,7 @@ async def replace_tasks(
         batch.append(task_dict)
     await flush()
 
-    async with mps_durable._schedule_edit_lock(manager.storage, job.job_id) as (
+    async with mps_durable.schedule_edit_lock(manager.storage, job.job_id) as (
         key,
         owner,
     ):
@@ -213,14 +213,14 @@ async def reconcile_definition(
     ):
         return
     if lock_key is None:
-        async with mps_durable._schedule_edit_lock(storage, job_id) as (key, owner):
+        async with mps_durable.schedule_edit_lock(storage, job_id) as (key, owner):
             await reconcile_definition(storage, plan, lock_key=key, lock_owner=owner)
         return
     await mps_durable._check_owner(client, lock_key, lock_owner)
     manager = JobManager(storage.redis)
     await manager.router.clear_job_routing(
         job_id=job_id,
-        backend_id=await manager._resolve_backend_assignment(job_id),
+        backend_id=await manager.resolve_backend_assignment(job_id),
     )
     index_key = storage.TASK_INDEX_KEY.format(job_id=job_id)
     while True:

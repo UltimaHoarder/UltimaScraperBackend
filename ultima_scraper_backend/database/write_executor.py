@@ -100,7 +100,7 @@ async def serialize_user_write_payload(
 ) -> dict[str, Any]:
     """Snapshot the API fields needed by ``sync_user_from_api``."""
 
-    from .helpers.user_sync import _fetch_socials, _get_value
+    from .helpers.user_sync import _get_value, fetch_socials
 
     user_id = getattr(user, "id", None)
     if user_id is None:
@@ -112,7 +112,7 @@ async def serialize_user_write_payload(
     if socials is not None:
         resolved_socials = _json_value(socials)
     elif sync_socials:
-        resolved_socials = _json_value(await _fetch_socials(user))
+        resolved_socials = _json_value(await fetch_socials(user))
     else:
         resolved_socials = []
 
@@ -199,7 +199,7 @@ def _sequence(value: object) -> list[Any]:
 def _serialize_user_ref(value: object) -> dict[str, Any] | None:
     from ..manager import BackendManager
 
-    user_id = BackendManager._extract_nested_user_id(value)
+    user_id = BackendManager.extract_nested_user_id(value)
     if user_id is None:
         return None
     return {
@@ -211,8 +211,8 @@ def _serialize_user_ref(value: object) -> dict[str, Any] | None:
 
 def _serialize_media(item: object, media: object) -> dict[str, Any]:
     from ..content_persistence import (
-        _resolve_usapi_media_duration,
-        _resolve_usapi_media_size,
+        resolve_usapi_media_duration,
+        resolve_usapi_media_size,
     )
     from ..manager import BackendManager
 
@@ -225,15 +225,15 @@ def _serialize_media(item: object, media: object) -> dict[str, Any]:
         raise InvalidValueTypeError(f"Content {getattr(item, 'id', 'unknown')} has no URL picker")
     parsed_url = picker(media)
     resolved_url = parsed_url.geturl() if isinstance(parsed_url, ParseResult) else None
-    has_drm, drm_payload = BackendManager._extract_drm_manifest_payload(media)
-    created_at = BackendManager._resolve_media_created_at(media, item)
+    has_drm, drm_payload = BackendManager.extract_drm_manifest_payload(media)
+    created_at = BackendManager.resolve_media_created_at(media, item)
     return {
         "id": media_id,
         "url": resolved_url,
         "type": _read_field(media, "type", "category"),
         "filename": _read_field(media, "filename", "file_name", "name"),
-        "size": _resolve_usapi_media_size(media),
-        "duration": _resolve_usapi_media_duration(media),
+        "size": resolve_usapi_media_size(media),
+        "duration": resolve_usapi_media_duration(media),
         "created_at": created_at.isoformat() if created_at else None,
         "drm": has_drm,
         "drm_payload": _json_value(drm_payload),
@@ -257,11 +257,11 @@ def serialize_content_write_item(
     content_id = BackendManager._normalise_identifier(_read_field(item, "id"))
     if content_id is None:
         raise ValueError("Cannot queue content without an id")
-    author_id = BackendManager._extract_content_author_id(
+    author_id = BackendManager.extract_content_author_id(
         item, fallback_user_id=user_id
     )
     receiver_id = (
-        BackendManager._extract_message_receiver_id(item, user_id, auth_user_id)
+        BackendManager.extract_message_receiver_id(item, user_id, auth_user_id)
         if kind == "message"
         else None
     )
@@ -279,7 +279,7 @@ def serialize_content_write_item(
                     linked,
                     content_type="post",
                     user_id=(
-                        BackendManager._extract_content_author_id(
+                        BackendManager.extract_content_author_id(
                             linked, fallback_user_id=user_id
                         )
                         or user_id
@@ -296,13 +296,13 @@ def serialize_content_write_item(
         "user_id": int(user_id),
         "author_id": author_id,
         "receiver_id": receiver_id,
-        "queue_id": BackendManager._extract_message_queue_id(item),
+        "queue_id": BackendManager.extract_message_queue_id(item),
         "response_type": str(
             _read_field(item, "responseType", "response_type") or kind
         ),
         "text": _read_field(item, "text", "rawText", "raw_text"),
-        "price": BackendManager._normalize_price(cast(Any, item)),
-        "paid": BackendManager._extract_paid_status(
+        "price": BackendManager.normalize_price(cast(Any, item)),
+        "paid": BackendManager.extract_paid_status(
             cast(Any, item), record_bought_content=record_bought_content
         ),
         "media_count": int(_read_field(item, "media_count", "mediaCount") or 0),
@@ -315,7 +315,7 @@ def serialize_content_write_item(
         "previews": [
             preview_id
             for raw_preview in previews
-            if (preview_id := BackendManager._extract_nested_user_id(raw_preview))
+            if (preview_id := BackendManager.extract_nested_user_id(raw_preview))
             is not None
         ],
         "can_view_media": _read_field(item, "canViewMedia", "can_view_media"),
@@ -357,7 +357,7 @@ def _postgres_session(session: object) -> bool:
         return False
 
 
-class _QueuedUser:
+class QueuedUser:
     def __init__(self, payload: Mapping[str, Any]) -> None:
         for key, value in payload.items():
             setattr(self, key, value)
@@ -711,7 +711,7 @@ class PostgreSQLWriteExecutor:
                         _event,
                         revise,
                     )
-                    ledger_run = ExecutionLedger()._locked_run(session, payload["job_id"])
+                    ledger_run = ExecutionLedger().locked_run(session, payload["job_id"])
                     if ledger_run is not None and operation in {
                         DatabaseWriteOperation.BEGIN_MPS_REPLACEMENT,
                         DatabaseWriteOperation.COMMIT_MPS_REPLACEMENT,
@@ -900,7 +900,7 @@ class PostgreSQLWriteExecutor:
             plan_bulk_profiles,
         )
         from .helpers.user_sync import (
-            _prefetch_user_sync_profile_cache,
+            prefetch_user_sync_profile_cache,
             sync_user_from_api,
         )
 
@@ -924,7 +924,7 @@ class PostgreSQLWriteExecutor:
                         time.perf_counter() - receipt_started
                     ) * 1000.0
                     profile_prefetch_started = time.perf_counter()
-                    profile_cache = _prefetch_user_sync_profile_cache(
+                    profile_cache = prefetch_user_sync_profile_cache(
                         session,
                         [
                             cast(Mapping[str, Any], command.payload["user"])
@@ -951,7 +951,7 @@ class PostgreSQLWriteExecutor:
                         synced = await sync_user_from_api(
                             manager,
                             cast(
-                                Any, _QueuedUser(cast(Mapping[str, Any], payload["user"]))
+                                Any, QueuedUser(cast(Mapping[str, Any], payload["user"]))
                             ),
                             site=site,
                             session=session,
@@ -1081,7 +1081,7 @@ class PostgreSQLWriteExecutor:
                                     )
                                 synced = await sync_user_from_api(
                                     manager,
-                                    cast(Any, _QueuedUser(user_payload)),
+                                    cast(Any, QueuedUser(user_payload)),
                                     site=site,
                                     session=session,
                                     sync_socials=bool(sync_payload.get("sync_socials")),
@@ -1341,7 +1341,7 @@ class PostgreSQLWriteExecutor:
                     if not sql_is_current(payload, definitions):
                         results[command.command_id] = {"synced": False, "stale": True}
                         continue
-                    synced = JobStorage._update_job_status_database_sync(
+                    synced = JobStorage.update_job_status_database_sync(
                         str(payload["job_id"]),
                         str(payload["status"]),
                         error=(str(payload["error"]) if payload.get("error") else None),
@@ -1456,7 +1456,7 @@ class PostgreSQLWriteExecutor:
                 command.command_id
             )
             if receipt is not None:
-                results[command.command_id] = DatabaseWriteClient._unwrap_result(
+                results[command.command_id] = DatabaseWriteClient.unwrap_result(
                     receipt
                 )
                 continue
@@ -1491,7 +1491,7 @@ class PostgreSQLWriteExecutor:
                     mps_attempt.scope(identity),
                     retention.scope(snapshot) if snapshot is not None else nullcontext(),
                 ):
-                    count = await storage._archive_job_tasks_to_db(
+                    count = await storage.archive_job_tasks_to_db(
                         job_id,
                         batch_size=command.payload.get("batch_size"),
                         max_bytes=command.payload.get("max_bytes"),
@@ -1535,7 +1535,7 @@ class PostgreSQLWriteExecutor:
         with global_session() as session:
             with receipt_batch(session, commands, results) as pending:
                 for command in pending:
-                    result = JobStorage._reconcile_database_jobs_sync(
+                    result = JobStorage.reconcile_database_jobs_sync(
                         batch_size=command.payload.get("batch_size"),
                         after_task_id=command.payload.get("after_task_id"),
                         db_session=session,
@@ -1545,7 +1545,7 @@ class PostgreSQLWriteExecutor:
                     # transaction; current workers explicitly request one page.
                     if "after_task_id" not in command.payload:
                         while result["next_task_id"] is not None:
-                            page = JobStorage._reconcile_database_jobs_sync(
+                            page = JobStorage.reconcile_database_jobs_sync(
                                 batch_size=command.payload.get("batch_size"),
                                 after_task_id=result["next_task_id"],
                                 db_session=session,

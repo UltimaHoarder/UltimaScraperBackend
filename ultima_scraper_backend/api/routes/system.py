@@ -42,8 +42,8 @@ from ..dependencies import get_backend_instance, get_config
 from .setup import (
     DatabaseConnectionRequest,
     RedisConnectionRequest,
-    _configured_database_request,
-    _configured_redis_request,
+    configured_database_request,
+    configured_redis_request,
     get_backend_startup_id,
 )
 
@@ -599,7 +599,7 @@ def _to_bool(value: object) -> bool:
     return bool(value)
 
 
-def _get_runtime_version() -> str:
+def get_runtime_version() -> str:
     """The release this backend runs (see cluster.runtime_version), with a safe fallback."""
     from ...cluster import runtime_version
 
@@ -1593,7 +1593,7 @@ async def get_backend_identity() -> BackendIdentityResponse:
         cluster_id=await run_database_call(get_cluster_id),
         api_url=public_api_url(),
         tls_fingerprint=tls_fingerprint(),
-        version=_get_runtime_version(),
+        version=get_runtime_version(),
         api_version=API_VERSION,
         capabilities=["clusters"],
     )
@@ -1630,8 +1630,8 @@ async def get_cluster_stores() -> ClusterStoresResponse:
     from ...cluster import get_cluster_id
     from ...models.backend import BackendInstance
 
-    db = _configured_database_request()
-    redis = _configured_redis_request()
+    db = configured_database_request()
+    redis = configured_redis_request()
     cluster_id = None
     try:
         cluster_id = await run_database_call(get_cluster_id)
@@ -1665,7 +1665,7 @@ async def get_cluster_stores() -> ClusterStoresResponse:
     except Exception:
         logger.debug("Ignoring a failure in get_cluster_stores", exc_info=True)
 
-    local_ip = BackendInstance._resolve_local_ip()
+    local_ip = BackendInstance.resolve_local_ip()
     api_port = int(
         runtime_env_value("CONTROL_PORT")
         or runtime_env_value("USR_BACKEND_PORT")
@@ -1899,7 +1899,7 @@ def get_system_bootstrap(
     return SystemBootstrapResponse(
         backend_id=backend.instance_id,
         hostname=socket.gethostname(),
-        version=_get_runtime_version(),
+        version=get_runtime_version(),
         supported_sites=supported_sites,
         setup=SetupSummary(
             is_configured=_to_bool(setup_state.get("is_configured", False)),

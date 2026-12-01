@@ -65,7 +65,7 @@ def database_unavailable(error: BaseException) -> bool:
     )
 
 
-class _ServiceRetry:
+class ServiceRetry:
     """Back off unavailable SQL passes without replaying an open transaction."""
 
     def __init__(self, operation: str) -> None:
@@ -111,7 +111,7 @@ def worker_claim_capacity(
     pool: Worker, active_count: int, concurrency: int, batch: int
 ) -> tuple[int, int]:
     """Fetch slots and bounded persistence slots share one owned-attempt set."""
-    persisting = len(getattr(pool, "_ledger_persisting_tasks", ()))
+    persisting = len(getattr(pool, "ledger_persisting_tasks", ()))
     extra = min(concurrency, batch)
     total_limit = concurrency + extra
     return max(
@@ -153,7 +153,7 @@ class LedgerRouterAdapter:
     def __init__(self, pool: Worker) -> None:
         self.pool, self.ledger = pool, ExecutionLedger()
         self.claims: dict[tuple[str, str], tuple[ExecutionLedger, Claim]] = {}
-        pool._ledger_claims = self.claims
+        pool.ledger_claims = self.claims
         self.downloads = DownloadAdmission(lambda: pool.config.settings.download_setup)
         self._owner_checked_at: float | None = None
         self._owner_reachable = False
@@ -669,7 +669,7 @@ def _transient(exc: BaseException) -> bool:
 
 async def _through_database_outage[T](operation: str, call: Callable[[], Awaitable[T]]) -> T:
     """Wait out an outage on fresh connections; SQL still fences a lost attempt."""
-    recovery = _ServiceRetry(operation)
+    recovery = ServiceRetry(operation)
     while True:
         try:
             result = await call()
@@ -708,13 +708,13 @@ async def execute(
     )
     registered = committed = False
     identity = (claim.run_id, claim.task_id)
-    if not hasattr(pool, "_ledger_persisting_tasks"):
-        pool._ledger_persisting_tasks = set()
+    if not hasattr(pool, "ledger_persisting_tasks"):
+        pool.ledger_persisting_tasks = set()
 
     def release_fetch_capacity():
         # Only the independent profile handler's final write releases a slot.
         if is_final_profile(task):
-            pool._ledger_persisting_tasks.add(identity)
+            pool.ledger_persisting_tasks.add(identity)
             changed = getattr(pool, "_ledger_stage_changed", None)
             if changed is not None:
                 changed.set()
@@ -763,13 +763,13 @@ async def execute(
                 metrics.setup_ms = (time.monotonic() - setup_started) * 1000
                 return recovered
         phase_started = time.monotonic()
-        await pool._refresh_storage_config_before_task()
+        await pool.refresh_storage_config_before_task()
         metrics.setup["config_refresh"] = {
             "ms": (time.monotonic() - phase_started) * 1000,
             "count": 1,
         }
         phase_started = time.monotonic()
-        await pool._ensure_auth_loaded_for_task(task, task.site_name)
+        await pool.ensure_auth_loaded_for_task(task, task.site_name)
         metrics.setup["auth_load"] = {
             "ms": (time.monotonic() - phase_started) * 1000,
             "count": 1,
@@ -892,7 +892,7 @@ async def execute(
         )
         return True, False, None
     finally:
-        pool._ledger_persisting_tasks.discard(identity)
+        pool.ledger_persisting_tasks.discard(identity)
         cleanup_started = time.monotonic()
         handler.cancel()
         keeper.cancel()
@@ -951,7 +951,7 @@ async def maintain_queue_indexes(
 
     ``passes`` bounds the loop for tests; the service runs it forever.
     """
-    retry = _ServiceRetry("queue index maintenance")
+    retry = ServiceRetry("queue index maintenance")
     completed = 0
     while passes is None or completed < passes:
         await coordination.wait()
@@ -1010,7 +1010,7 @@ async def archive_loop(
     """One archive pass after another while this process holds its lease."""
     from .idle import IdleDelay
 
-    retry = _ServiceRetry("archive")
+    retry = ServiceRetry("archive")
     idle = IdleDelay()
     while True:
         await coordination.wait()
@@ -1066,7 +1066,7 @@ async def service(backend: _RedisHost) -> None:
     diagnostic_queue: asyncio.Queue[list[dict[str, Any]]] = asyncio.Queue(maxsize=16)
 
     async def planner():
-        retry = _ServiceRetry("planner")
+        retry = ServiceRetry("planner")
         idle = IdleDelay()
         while True:
             await coordination.wait()
@@ -1109,7 +1109,7 @@ async def service(backend: _RedisHost) -> None:
             await idle.wait(wakes["planner"], idle=not progressed and outcome == ["idle"])
 
     async def recovery():
-        retry = _ServiceRetry("recovery")
+        retry = ServiceRetry("recovery")
         last_outage = None
         while True:
             await coordination.wait()
@@ -1146,7 +1146,7 @@ async def service(backend: _RedisHost) -> None:
         from_thread.run(publish_async, payloads)
 
     async def relay():
-        retry = _ServiceRetry("event relay")
+        retry = ServiceRetry("event relay")
         idle = IdleDelay()
         while True:
             await coordination.wait()
@@ -1168,7 +1168,7 @@ async def service(backend: _RedisHost) -> None:
                     await idle.wait(wakes["relay"], idle=outcome == ["idle"])
 
     async def progress():
-        retry = _ServiceRetry("job progress")
+        retry = ServiceRetry("job progress")
         previous = {}
         while True:
             await coordination.wait()

@@ -415,9 +415,9 @@ class Limits:
         configured_batch = value("ULTIMA_LEDGER_BATCH")
         planner_setting = None
         try:
-            from .resources import _persisted_job_execution_setting
+            from .resources import persisted_job_execution_setting
 
-            planner_setting = _persisted_job_execution_setting("ledger_planner_batch")
+            planner_setting = persisted_job_execution_setting("ledger_planner_batch")
         except Exception:
             logger.debug("Ignoring a failure in load", exc_info=True)
         planner_default = (
@@ -536,12 +536,12 @@ def _python_history_row(payload_json: str, run_id: str) -> dict[str, Any]:
 
 def _archive_history_row(row: Any, run_id: str) -> dict[str, Any]:
     """History row from ``_LOCK_ARCHIVE_ROWS``: Python derives only the small columns."""
-    from .storage import _task_history_columns
+    from .storage import task_history_columns
 
     if row.definition is None:
         return _python_history_row(row.payload_json, run_id)
     task = Task.from_dict({**json.loads(row.light), "payload": None})
-    return {**_task_history_columns(task, run_id), "definition_json": row.definition}
+    return {**task_history_columns(task, run_id), "definition_json": row.definition}
 
 
 _SET_CLAIMS_DISABLED = {"0", "false", "off", "no"}
@@ -629,7 +629,7 @@ def _dump(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
 
 
-def _attempt_timings(timings: dict[str, Any] | None) -> str:
+def attempt_timings(timings: dict[str, Any] | None) -> str:
     """Serialize attempt timings without the nested ``*_json`` maps.
 
     Route, phase and writer maps already reach job diagnostics through the
@@ -681,7 +681,7 @@ WHERE o.event_id=legacy.event_id AND o.run_id=legacy.run_id
 RETURNING o.event_id""")
 
 
-def _task_event(session: Session, run_id: str, event: str, **data: Any) -> None:
+def task_event(session: Session, run_id: str, event: str, **data: Any) -> None:
     from . import live_events
 
     live_events.defer(session, {
@@ -930,7 +930,7 @@ class ExecutionLedger:
 
         return finish_batch(self, requests)
 
-    def _locked_run(self, session: Session, run_id: str, *, shared: bool = False) -> Run | None:
+    def locked_run(self, session: Session, run_id: str, *, shared: bool = False) -> Run | None:
         if shared:
             run_turnstile.lock_shared(session, [run_id])
         else:
@@ -944,7 +944,7 @@ class ExecutionLedger:
     def _attempt(self, session: Session, claim: Claim) -> tuple[Run, Work, datetime]:
         # Shared run locks let independent workers finish concurrently, while
         # cancellation obtains an exclusive run lock before revoking work.
-        run = self._locked_run(session, claim.run_id, shared=True)
+        run = self.locked_run(session, claim.run_id, shared=True)
         work = session.execute(
             select(Work)
             .where(Work.run_id == claim.run_id, Work.task_id == claim.task_id)
@@ -1097,7 +1097,7 @@ class ExecutionLedger:
         })
         result: list[Claim] = []
         for (task_id, attempt, token), task in zip(claimed, tasks):
-            _task_event(
+            task_event(
                 session, run_id, "task_started", task_id=task_id, attempt=attempt + 1,
                 worker_id=owner, status="running",
             )
@@ -1269,7 +1269,7 @@ class ExecutionLedger:
                                 started_at=now,
                             )
                         )
-                        _task_event(
+                        task_event(
                             session,
                             run_id,
                             "task_started",
@@ -1431,7 +1431,7 @@ class ExecutionLedger:
                     "payload": encoded,
                     "retry_payload": retry_payload,
                     "error": error,
-                    "timings": _attempt_timings(timings),
+                    "timings": attempt_timings(timings),
                 },
             ).one_or_none()
             if changed is None:
@@ -1439,7 +1439,7 @@ class ExecutionLedger:
                     f"Attempt no longer owns {claim.run_id}/{claim.task_id}"
                 )
             if changed.state == "queued":
-                _task_event(
+                task_event(
                     session,
                     claim.run_id,
                     "task_retry_scheduled",
@@ -1448,7 +1448,7 @@ class ExecutionLedger:
                     error=error,
                 )
             else:
-                _task_event(
+                task_event(
                     session,
                     claim.run_id,
                     "task_completed" if success else "task_failed",
@@ -1541,7 +1541,7 @@ class ExecutionLedger:
                     timings = json.loads(attempt.timings_json)
                     timings["recovered_committed_profile"] = True
                     attempt.timings_json = _dump(timings)
-                    _task_event(session, work.run_id, "task_completed",
+                    task_event(session, work.run_id, "task_completed",
                            task_id=work.task_id, status="completed", attempt=work.attempt,
                            message=completed.message, recovered_committed_profile=True)
                 elif work.attempt >= task.max_attempts:
@@ -1556,7 +1556,7 @@ class ExecutionLedger:
                 else:
                     work.state = "queued"
                     work.available_at = now
-                _task_event(
+                task_event(
                     session,
                     work.run_id,
                     "task_recovered",
@@ -1577,7 +1577,7 @@ class ExecutionLedger:
         *,
         resident_task_ids: Iterable[str] = (),
     ) -> tuple[list[Task], dict[str, int]]:
-        from .mps_tasks import _build_mps_task_batch, get_cached_proxy_geo_map
+        from .mps_tasks import build_mps_task_batch, get_cached_proxy_geo_map
 
         selected = plan["selection"]
         source_id = selected.get("task_manifest_id")
@@ -1628,7 +1628,7 @@ class ExecutionLedger:
                 enumerate(positions), key=lambda indexed: indexed[1] - indexed[0]
             ):
                 page_positions = [position for _, position in group]
-                page_tasks = _build_mps_task_batch(
+                page_tasks = build_mps_task_batch(
                     job_id=plan["job_id"],
                     site_display=sites[plan["site"]],
                     target_user_ids=[ids[position] for position in page_positions],
@@ -2414,7 +2414,7 @@ class ExecutionLedger:
         schedule: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         with self.session_factory() as session:
-            run = self._locked_run(session, run_id)
+            run = self.locked_run(session, run_id)
             if run is None:
                 return None
             if json.loads(run.config_json).get("metadata", {}).get("deletion_pending"):
@@ -2741,7 +2741,7 @@ class ExecutionLedger:
     def retry(self, run_id: str, *, auth_id: int | None = None) -> dict[str, Any] | None:
         """Freeze a retry from SQL evidence and revoke its source atomically."""
         with self.session_factory() as session:
-            run = self._locked_run(session, run_id)
+            run = self.locked_run(session, run_id)
             if run is None:
                 return None
             if json.loads(run.config_json).get("metadata", {}).get("deletion_pending"):
@@ -2840,7 +2840,7 @@ class ExecutionLedger:
         if batch_size <= 0:
             raise ValueError("batch_size must be positive")
         with self.session_factory() as session:
-            run = self._locked_run(session, run_id)
+            run = self.locked_run(session, run_id)
             if run is None:
                 return False
             if run.state not in TERMINAL:
@@ -2897,7 +2897,7 @@ class ExecutionLedger:
         if receipt_queue is None or run_id in receipt_queue.run_ids:
             # Logical retries need mutation-to-receipt mappings too. Drain
             # accepted writes before disposing of either kind of recovery row.
-            self._save_deletion_progress(run_id, {
+            self.save_deletion_progress(run_id, {
                 **saved, "rows": removed, "partitions_dropped": partitions_dropped,
                 "table": saved.get("table", "database_write_receipts"),
                 "completed_stages": int(saved.get("completed_stages", 0)), "total_stages": 10,
@@ -2936,10 +2936,10 @@ class ExecutionLedger:
                 from ..database.job_partitions import drop_history_partition
                 try:
                     with self.session_factory() as session:
-                        if self._locked_run(session, run_id) is None:
+                        if self.locked_run(session, run_id) is None:
                             return True
                         if drop_history_partition(session, run_id, model.__tablename__):
-                            self._save_deletion_progress(run_id, {"rows": removed, "table": model.__tablename__,
+                            self.save_deletion_progress(run_id, {"rows": removed, "table": model.__tablename__,
                                 "completed_stages": stage, "total_stages": 10, "partitions_dropped": partitions_dropped + 1}, db_session=session)
                             session.commit()
                             partitions_dropped += 1
@@ -2951,7 +2951,7 @@ class ExecutionLedger:
                     # Roll back the failed DDL transaction before checkpointing.
                     # Leave the stage pending; the background worker retries it
                     # on its next cycle rather than reporting a failed deletion.
-                    self._save_deletion_progress(run_id, {
+                    self.save_deletion_progress(run_id, {
                         "rows": removed, "table": model.__tablename__,
                         "completed_stages": stage, "total_stages": 10,
                         "partitions_dropped": partitions_dropped,
@@ -2974,7 +2974,7 @@ class ExecutionLedger:
             while True:
                 try:
                     with self.session_factory() as session:
-                        if self._locked_run(session, run_id) is None:
+                        if self.locked_run(session, run_id) is None:
                             return True
                         # Lock in primary-key order before deleting. Relays and
                         # overlapping purges may own rows; never wait on those
@@ -3018,7 +3018,7 @@ class ExecutionLedger:
                                 )
                             count += identity_count
                             stage_finished = not remaining
-                        self._save_deletion_progress(run_id, {"rows": removed + count, "table": model.__tablename__,
+                        self.save_deletion_progress(run_id, {"rows": removed + count, "table": model.__tablename__,
                             "completed_stages": stage + int(stage_finished), "total_stages": 10,
                             "partitions_dropped": partitions_dropped, "identity_cursor": next_identity_cursor,
                             "identity_sweep_cursor": next_identity_sweep_cursor}, db_session=session)
@@ -3065,7 +3065,7 @@ class ExecutionLedger:
                           "receipt_sweep": receipt_sweep}
             try:
                 with self.session_factory() as session:
-                    if self._locked_run(session, run_id) is None:
+                    if self.locked_run(session, run_id) is None:
                         return True
                     if receipt_sweep is None:
                         receipt_sweep = plan_receipt_sweep(session, run_id, after=receipt_cursor) or False
@@ -3075,7 +3075,7 @@ class ExecutionLedger:
                     else:
                         page = purge_job_receipts(session, run_id, limit=min(batch_size, 512),
                                                   after=receipt_cursor, queue=receipt_queue)
-                    self._save_deletion_progress(run_id, {
+                    self.save_deletion_progress(run_id, {
                         **checkpoint, "rows": removed + page.deleted,
                         "completed_stages": 9 + int(page.finished), "receipt_cursor": page.cursor,
                         "receipt_sweep": page.sweep or receipt_sweep,
@@ -3084,7 +3084,7 @@ class ExecutionLedger:
             except (JobReceiptCleanupDeferred, DatabaseWriteReceiptBusy) as exc:
                 # The page session rolls back first, releasing any partial
                 # writer locks. The committed cursor never passes that page.
-                self._save_deletion_progress(run_id, {**checkpoint, "error": str(exc)})
+                self.save_deletion_progress(run_id, {**checkpoint, "error": str(exc)})
                 if progress:
                     progress("database_write_receipts", removed)
                 return None
@@ -3102,7 +3102,7 @@ class ExecutionLedger:
                 return None
 
         with self.session_factory() as session:
-            run = self._locked_run(session, run_id)
+            run = self.locked_run(session, run_id)
             if run is None:
                 return True  # Another deletion finished the same fenced run.
             definition_id = run.definition_id
@@ -3116,12 +3116,12 @@ class ExecutionLedger:
             session.commit()
         return True
 
-    def _save_deletion_progress(
+    def save_deletion_progress(
         self, run_id: str, value: Mapping[str, Any], *, db_session: Session | None = None
     ) -> None:
         value = {**value, "updated_at": datetime.now().isoformat()}
         with (nullcontext(db_session) if db_session is not None else self.session_factory()) as session:
-            run = self._locked_run(session, run_id)
+            run = self.locked_run(session, run_id)
             if run is None:
                 return
             config = json.loads(run.config_json)

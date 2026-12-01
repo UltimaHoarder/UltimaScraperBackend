@@ -176,8 +176,8 @@ def iter_scrape_tasks_by_db_subscriptions(
     if task.auth_id is not None:
         # Even with explicit auth, we may need to add download task
         yield task
-        if _should_create_download_task(task):
-            yield _create_download_task_for_scrape(task)
+        if should_create_download_task(task):
+            yield create_download_task_for_scrape(task)
         return
 
     eligible_auth_ids = iter_eligible_auth_ids_for_user(
@@ -211,8 +211,8 @@ def iter_scrape_tasks_by_db_subscriptions(
         yield scrape_task
 
         # Create download task if download_media=True
-        if _should_create_download_task(scrape_task):
-            yield _create_download_task_for_scrape(scrape_task)
+        if should_create_download_task(scrape_task):
+            yield create_download_task_for_scrape(scrape_task)
 
 
 async def iter_subscription_refresh_tasks(
@@ -317,7 +317,7 @@ async def iter_subscription_refresh_tasks(
         after = rows[-1].id
 
 
-def _should_create_download_task(scrape_task: Task) -> bool:
+def should_create_download_task(scrape_task: Task) -> bool:
     """Check if a scrape task should have a download task created."""
     payload = scrape_task.payload
     return (
@@ -327,7 +327,7 @@ def _should_create_download_task(scrape_task: Task) -> bool:
     )
 
 
-def _create_download_task_for_scrape(scrape_task: Task) -> Task:
+def create_download_task_for_scrape(scrape_task: Task) -> Task:
     """Create a download task that depends on the given scrape task."""
     scrape_payload = scrape_task.payload
     assert isinstance(scrape_payload, ScrapeTaskPayload)

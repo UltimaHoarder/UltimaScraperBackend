@@ -200,7 +200,7 @@ def _build_directory_candidates(
     return candidates
 
 
-def _resolve_media_path(
+def resolve_media_path(
     config: UltimaScraperCollectionConfig,
     site_name: str,
     user_id: int,
@@ -237,7 +237,7 @@ def _resolve_media_path(
     raise HTTPException(status_code=404, detail="File not found")
 
 
-def _resolve_all_content_info(
+def resolve_all_content_info(
     session: Session,
     media_id: int,
 ) -> list[tuple[str, int | None]]:
@@ -263,14 +263,14 @@ def _resolve_all_content_info(
     return results
 
 
-def _candidate_content_values(content_id: int | None) -> list[str]:
+def candidate_content_values(content_id: int | None) -> list[str]:
     candidates = ["Free", "Paid", "All"]
     if content_id is not None:
         candidates.append(str(content_id))
     return candidates
 
 
-def _candidate_filenames(
+def candidate_filenames(
     config: UltimaScraperCollectionConfig,
     site_name: str,
     user_id: int,
@@ -789,12 +789,12 @@ async def get_file(
             select(UserModel).where(UserModel.id == media.user_id)
         ).first()
         username = user.username if user and user.username else None
-        all_content_info = _resolve_all_content_info(session, media_id)
+        all_content_info = resolve_all_content_info(session, media_id)
 
     if not media.url:
         raise HTTPException(status_code=404, detail="Media URL not found")
 
-    filenames = _candidate_filenames(
+    filenames = candidate_filenames(
         config,
         site_name.lower(),
         media.user_id,
@@ -813,9 +813,9 @@ async def get_file(
     content_entries = all_content_info or [("", None)]
     file_path: Path | None = None
     for content_type, content_id in content_entries:
-        content_values = _candidate_content_values(content_id)
+        content_values = candidate_content_values(content_id)
         try:
-            file_path = _resolve_media_path(
+            file_path = resolve_media_path(
                 config,
                 site_name.lower(),
                 media.user_id,

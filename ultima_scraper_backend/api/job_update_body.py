@@ -65,7 +65,7 @@ def _admit_upload(
         usage.reserved_bytes -= byte_limit
 
 
-async def _file_call[**P, R](function: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+async def file_call[**P, R](function: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
     async with to_thread.current_default_thread_limiter():
         return await run_owned_thread_call(function, *args, **kwargs)
 
@@ -211,7 +211,7 @@ class _TaskArray[TaskT: BaseModel]:
         return page
 
     async def __aiter__(self) -> AsyncIterator[TaskT]:
-        while page := await _file_call(self.page):
+        while page := await file_call(self.page):
             for item in page:
                 yield item
 
@@ -301,8 +301,8 @@ async def read_job_update[RequestT: BaseModel, TaskT: BaseModel](
         tempfile.TemporaryFile(mode="w+b", prefix="usr-job-update-") as source,
     ):
         async for chunk in request.stream():
-            await _file_call(source.write, chunk)
-        parsed = await _file_call(
+            await file_call(source.write, chunk)
+        parsed = await file_call(
             _scan,
             source,
             admitted_limit,

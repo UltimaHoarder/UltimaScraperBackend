@@ -20,7 +20,6 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, exists, func, or_
 from sqlalchemy import select as sa_select
-from sqlalchemy import text as sa_text
 from sqlalchemy.sql import visitors
 from sqlmodel import select
 from ultima_scraper_api import get_enabled_sites, user_types
@@ -36,6 +35,7 @@ from ultima_scraper_db_archive import (
     UserModel,
     UserProfileMediaModel,
 )
+from ultima_scraper_db_archive.favourites_models import FavouriteModel
 
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.helpers.user_sync import (
@@ -96,10 +96,16 @@ def _paginate_user_query(
         info_table = UserInfoModel.__table__
         probe = (sa_select(*info_table.c).where(UserInfoModel.user_id == UserModel.id)
                  .correlate(UserModel).offset(0).lateral("profile_probe"))
-        replacements = {info_table: probe, **{column: probe.c[column.name] for column in info_table.c}}
+        replacements: dict[Any, Any] = {
+            info_table: probe,
+            **{column: probe.c[column.name] for column in info_table.c},
+        }
+
+        def replace(element: Any, **_kw: Any) -> Any:
+            return replacements.get(element)
 
         def adapt(expression: Any) -> Any:
-            return visitors.replacement_traverse(expression, {}, replacements.get)
+            return visitors.replacement_traverse(expression, {}, replace)
 
         narrow_query = (sa_select(UserModel.id)
                         .select_from(*(adapt(source) for source in q.get_final_froms()))
@@ -241,7 +247,7 @@ def _get_site_display_name(site: str) -> str:
     return site_title(site.strip().lower())
 
 
-def _extract_description_terms(value: str | None) -> list[str]:
+def extract_description_terms(value: str | None) -> list[str]:
     """Split a search string into terms, preserving quoted phrases."""
 
     if not value:
@@ -398,16 +404,16 @@ async def _refresh_stale_existing_user(
 
     async def lookup(value: str | int) -> SiteUserLookupResult:
         if lookup_results is None:
-            return await _lookup_site_user(site_lower, value, use_worker_pool=use_worker_pool)
+            return await lookup_site_user(site_lower, value, use_worker_pool=use_worker_pool)
         from types import SimpleNamespace
 
-        from ...manager import _wrap_worker_api_data
+        from ...manager import wrap_worker_api_data
 
         result = lookup_results[str(value)]
         data = result.get("user")
         user = None
         if data is not None:
-            user = SimpleNamespace(**_wrap_worker_api_data(data))
+            user = SimpleNamespace(**wrap_worker_api_data(data))
             user.get_socials = lambda: result.get("socials", [])
         return SiteUserLookupResult(
             user=user,
@@ -558,7 +564,8 @@ async def _run_profile_refresh(
             if not force and not needs_user_refresh(checked_at):
                 return True
             from uuid import uuid4
-            version = normalize_utc(checked_at).isoformat() if checked_at else "missing"
+            saved_at = normalize_utc(checked_at) if checked_at else None
+            version = saved_at.isoformat() if saved_at else "missing"
             attempt = uuid4().hex if force else version
             from ...job_system.api_command_policy import expired_worker_result
 
@@ -566,7 +573,7 @@ async def _run_profile_refresh(
 
             async def wait_for_profile(job_identity: str):
                 while True:
-                    result = await manager._submit_worker_api_command(
+                    result = await manager.submit_worker_api_command(
                         site,
                         "refresh_profile",
                         {"user_id": user_id, "username": username},
@@ -611,7 +618,7 @@ async def _run_profile_refresh(
         return False
 
 
-def _ensure_profile_refresh_started(
+def ensure_profile_refresh_started(
     site: str,
     user_id: int,
     site_db: Any,
@@ -888,7 +895,7 @@ async def _reconcile_profile_claimant(
     if site_db is None:
         return
 
-    lookup = await _lookup_site_user(site_lower, user_id, use_worker_pool=use_worker_pool)
+    lookup = await lookup_site_user(site_lower, user_id, use_worker_pool=use_worker_pool)
     api_user = lookup.user
 
     if api_user is None:
@@ -1005,14 +1012,14 @@ async def _get_guest_api(
     proxy_url: str | None = None,
 ) -> Any | None:
     """This process's shared anonymous session on the requested route."""
-    from ...job_system.guest_sessions import _resolve_guest_auth, guest_site_api
+    from ...job_system.guest_sessions import guest_site_api, resolve_guest_auth
 
     site_api = guest_site_api(site.strip())
     if site_api is None:
         logger.warning("Unsupported site for guest authentication: %s", site)
         return None
     try:
-        authed = await _resolve_guest_auth(site_api, proxy_url=proxy_url, worker_id="api")
+        authed = await resolve_guest_auth(site_api, proxy_url=proxy_url, worker_id="api")
     except Exception as guest_exc:
         logger.warning(
             "Guest authentication failed for %s via %s: %s",
@@ -1165,7 +1172,7 @@ def _configured_profile_proxy_urls() -> tuple[str, ...]:
     return tuple(proxy_urls)
 
 
-async def _lookup_site_user(
+async def lookup_site_user(
     site: str,
     identifier: str | int,
     *,
@@ -1193,9 +1200,9 @@ async def _lookup_site_user(
     if worker_manager is not None:
         from types import SimpleNamespace
 
-        from ...manager import _wrap_worker_api_data
+        from ...manager import wrap_worker_api_data
 
-        response = await worker_manager._submit_worker_api_command(
+        response = await worker_manager.submit_worker_api_command(
             site.strip().lower(), "refresh_profile", {"identifier": identifier}, None,
             guest=True, timeout_seconds=PROFILE_REFRESH_WORKER_WAIT_SECONDS,
         )
@@ -1208,7 +1215,7 @@ async def _lookup_site_user(
         data = result.get("user")
         user = None
         if data is not None:
-            user = SimpleNamespace(**_wrap_worker_api_data(data))
+            user = SimpleNamespace(**wrap_worker_api_data(data))
             user.get_socials = lambda: result.get("socials", [])
         return SiteUserLookupResult(
             user=user, conclusive_missing=result["conclusive_missing"],
@@ -1325,7 +1332,7 @@ async def search_user(
         if not username:
             raise HTTPException(status_code=400, detail="Username is required")
 
-        lookup = await _lookup_site_user(site_lower, username)
+        lookup = await lookup_site_user(site_lower, username)
         user = lookup.user
 
         if not user:
@@ -1433,7 +1440,7 @@ async def resolve_profile_identifier(
         if normalized_identifier.isdigit() and int(normalized_identifier) > 0
         else normalized_identifier
     )
-    lookup = await _lookup_site_user(site_lower, lookup_value)
+    lookup = await lookup_site_user(site_lower, lookup_value)
     api_user = lookup.user
 
     if api_user is None and not lookup.conclusive_missing:
@@ -1631,7 +1638,7 @@ async def user_cards(payload: UserCardsRequest, background_tasks: BackgroundTask
 
 @router.get("/", response_model=UsersListResponse)
 async def list_users(
-    background_tasks: BackgroundTasks = None,
+    background_tasks: BackgroundTasks,
     site: str | None = Query(None, description="Filter by site"),
     search: str | None = Query(
         None, description="Search by identifier (username or user ID)"
@@ -1770,7 +1777,7 @@ async def list_users(
 
         trimmed_search = search.strip() if isinstance(search, str) and search.strip() else ""
         description_terms = (
-            _extract_description_terms(search_description)
+            extract_description_terms(search_description)
             if isinstance(search_description, str)
             else []
         )
@@ -1805,7 +1812,7 @@ async def list_users(
                     if description_terms and session.get_bind().dialect.name == "postgresql":
                         # Common terms match ~1M price-index rows; at the default 4MB
                         # the BitmapAnd goes lossy and rechecks millions of heap rows.
-                        session.execute(sa_text("SET LOCAL work_mem = '64MB'"))
+                        session.connection().exec_driver_sql("SET LOCAL work_mem = '64MB'")
 
                     def apply_identifier_filter(q: Any) -> Any:
                         return _apply_identifier_filter(q, trimmed_search)
@@ -2058,10 +2065,6 @@ async def list_users(
                     if active_only:
                         query = query.where(UserModel.active.is_(True))
                     if favorite_only:
-                        from ultima_scraper_db_archive.favourites_models import (
-                            FavouriteModel,
-                        )
-
                         favourites_service.ensure_active(session, site_name)
                         query = query.join(FavouriteModel, and_(FavouriteModel.site == site_name, FavouriteModel.entity_type == "user", FavouriteModel.entity_id == UserModel.id))
                     if performer_only:
@@ -2661,13 +2664,14 @@ async def update_user_profile(
                     info = UserInfoModel(user_id=user_id)
                     session.add(info)
                     session.flush()
-                info.ai_assisted = payload.ai_assisted
+                # The column is NOT NULL; an explicit null clears the flag.
+                info.ai_assisted = bool(payload.ai_assisted)
             if "verified" in requested_updates:
                 if info is None:
                     info = UserInfoModel(user_id=user_id)
                     session.add(info)
                     session.flush()
-                info.verified = payload.verified
+                info.verified = bool(payload.verified)
             if "favorite" in requested_updates:
                 favourites_service.set_user_state(session, site_lower, user, bool(payload.favorite))
             if "alias" in requested_updates:
@@ -2825,7 +2829,7 @@ async def refresh_user_profile(
             error=f"User {user_id} not found on {site}",
         )
 
-    is_refreshing = _ensure_profile_refresh_started(
+    is_refreshing = ensure_profile_refresh_started(
         site_lower,
         user_id,
         site_db,
@@ -2887,14 +2891,14 @@ async def get_user_profile(
                 user_id,
                 site_lower,
             )
-            profile_refreshing = _ensure_profile_refresh_started(
+            profile_refreshing = ensure_profile_refresh_started(
                 site_lower,
                 user_id,
                 site_db,
             )
         elif not found_in_db:
             logger.info(f"User {user_id} not found in DB for {site}, trying API...")
-            lookup = await _lookup_site_user(site_lower, user_id)
+            lookup = await lookup_site_user(site_lower, user_id)
             if lookup.user:
                 await _sync_site_resolved_profile_user(site_lower, lookup.user)
 
@@ -3123,7 +3127,7 @@ async def _search_and_save_user(
             lookup_value = int(ident)
         else:
             lookup_value = ident.lstrip("@")
-        lookup = await _lookup_site_user(site_lower, lookup_value)
+        lookup = await lookup_site_user(site_lower, lookup_value)
         user = lookup.user
 
         if not user:

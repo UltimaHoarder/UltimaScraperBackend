@@ -12,7 +12,7 @@ from typing import Any, BinaryIO
 
 from ultima_scraper_core.processes import finish_owned
 
-from ..api.job_update_body import _file_call
+from ..api.job_update_body import file_call
 from .models import Task
 from .storage import TaskPayloadBudgetExceeded
 
@@ -109,8 +109,8 @@ async def stage_task_inputs(
         yield None
         return
     from ..api.routes.job_central_store import (
-        _central_task_insert_batch_size,
         _task_to_central_row,
+        central_task_insert_batch_size,
     )
     from ..api.routes.jobs import _central_task_insert_max_bytes
 
@@ -118,7 +118,7 @@ async def stage_task_inputs(
     # Every owned write drains before cancellation closes this file.
     with tempfile.TemporaryFile(mode="w+b", prefix="usr-task-inputs-") as stream:
         staged = StagedTaskInputs(
-            stream, _central_task_insert_batch_size(), _central_task_insert_max_bytes()
+            stream, central_task_insert_batch_size(), _central_task_insert_max_bytes()
         )
         records: list[bytes] = []
         occupied = 0
@@ -151,14 +151,14 @@ async def stage_task_inputs(
                     len(records) == staged.batch_size
                     or occupied + len(encoded) > staged.max_bytes
                 ):
-                    await _file_call(stream.write, b"".join(records))
+                    await file_call(stream.write, b"".join(records))
                     records, occupied = [], 0
                 records.append(encoded)
                 occupied += len(encoded)
                 staged.max_record_bytes = max(staged.max_record_bytes, len(encoded))
                 staged.count += 1
         if records:
-            await _file_call(stream.write, b"".join(records))
+            await file_call(stream.write, b"".join(records))
         del records
         if not staged.count:
             raise ValueError("No valid tasks provided")

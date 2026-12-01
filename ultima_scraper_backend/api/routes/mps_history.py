@@ -16,16 +16,16 @@ from ...job_system.storage import TaskLoadLimitExceeded
 
 
 def record_detail(record):
-    from .job_views import _central_task_row_to_detail
-    from .jobs import _task_to_detail
+    from .job_views import central_task_row_to_detail
+    from .jobs import task_to_detail
 
     detail = (
-        _task_to_detail(Task.from_dict(json.loads(record.definition)))
+        task_to_detail(Task.from_dict(json.loads(record.definition)))
         if record.definition
         else None
     )
     if record.archive is not None:
-        archived = _central_task_row_to_detail(
+        archived = central_task_row_to_detail(
             record.archive,
             definition_json=record.definition if record.definition else None,
         )
@@ -71,16 +71,16 @@ async def _assert_definition(store, plan):
 
 async def task_detail(storage: JobStorage | None, plan, task_id: str):
     from ...job_system.ledger import ExecutionLedger, owns
-    from .jobs import _task_to_detail
+    from .jobs import task_to_detail
     if owns(plan["job_config"]):
         payload = await run_database_call(ExecutionLedger().task, plan["job_id"], task_id)
-        return _task_to_detail(Task.from_dict(payload)) if payload is not None else None
+        return task_to_detail(Task.from_dict(payload)) if payload is not None else None
 
     store = MPSManifestStore()
     budget = job_history.history_byte_limit()
     try:
         raw, _ = (
-            await storage._read_task_prefix_by_ids(
+            await storage.read_task_prefix_by_ids(
                 plan["job_id"], [task_id], max_bytes=budget
             )
             if storage
@@ -95,7 +95,7 @@ async def task_detail(storage: JobStorage | None, plan, task_id: str):
                     409,
                     "The job definition changed while reading history; reload the page",
                 )
-            detail = _task_to_detail(task)
+            detail = task_to_detail(task)
         else:
             rows = await run_database_call(
                 job_history.task_records,
@@ -125,8 +125,8 @@ async def task_page(
     plan: dict[str, Any] | None = None,
 ) -> Any:
     from .job_schemas import TaskPageResponse
-    from .job_views import _normalize_task_type_filter
-    from .jobs import _task_to_detail
+    from .job_views import normalize_task_type_filter
+    from .jobs import task_to_detail
 
     store = MPSManifestStore()
     if plan is None:
@@ -154,7 +154,7 @@ async def task_page(
     definition_count = plan["total"] if manifest_id else plan["total"] - candidate_total
     visible = prefix_visible + definition_count
     normalized_state = state.strip().lower() if state else None
-    normalized_type = _normalize_task_type_filter(task_type)
+    normalized_type = normalize_task_type_filter(task_type)
     if offset >= visible or (
         not definition_id and normalized_type not in (None, "scrape")
     ):
@@ -234,7 +234,7 @@ async def task_page(
     budget = job_history.history_byte_limit()
     try:
         raw_tasks, _ = (
-            await storage._read_task_prefix_by_ids(job_id, task_ids, max_bytes=budget)
+            await storage.read_task_prefix_by_ids(job_id, task_ids, max_bytes=budget)
             if storage
             else ([None] * len(task_ids), 0)
         )
@@ -264,7 +264,7 @@ async def task_page(
                     409,
                     "The job definition changed while reading history; reload the page",
                 )
-            detail = _task_to_detail(task)
+            detail = task_to_detail(task)
         else:
             record = by_id.get(task_id)
             if record is None:
@@ -278,7 +278,7 @@ async def task_page(
             continue
         if (
             normalized_type
-            and _normalize_task_type_filter(detail.task_type) != normalized_type
+            and normalize_task_type_filter(detail.task_type) != normalized_type
         ):
             continue
         if normalized_state and detail.status.lower() != normalized_state:

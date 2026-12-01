@@ -7,7 +7,7 @@ from typing import Any
 
 from ..sites import SUPPORTED_SITE_KEYS, site_title
 from .models import Task, TaskResult, TaskState
-from .mps_tasks import _build_mps_task_batch
+from .mps_tasks import build_mps_task_batch
 
 _PROFILE_SITES = {key: site_title(key) for key in SUPPORTED_SITE_KEYS}
 
@@ -60,7 +60,7 @@ async def ready_tasks(
         if conclusive_miss_threshold is not None:
             mps_batch_kwargs["conclusive_miss_threshold"] = int(conclusive_miss_threshold)
         for position in positions:
-            task = _build_mps_task_batch(
+            task = build_mps_task_batch(
                 job_id=plan["job_id"],
                 site_display=_PROFILE_SITES[plan["site"]],
                 target_user_ids=[ids[position]],

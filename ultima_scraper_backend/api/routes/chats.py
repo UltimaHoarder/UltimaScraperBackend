@@ -40,7 +40,7 @@ from ultima_scraper_db_archive import (
     UserProfileMediaModel,
 )
 
-from ...content_persistence import _resolve_usapi_media_size
+from ...content_persistence import resolve_usapi_media_size
 from ...database.helpers.user_sync import schedule_user_sync
 from ...helpers.background_tasks import spawn_background_task
 from ...manager import BackendManager
@@ -375,7 +375,7 @@ def _save_media_to_db(
         if raw_duration and existing.duration is None:
             existing.duration = int(raw_duration)
             changed = True
-        media_size = _resolve_usapi_media_size(media)
+        media_size = resolve_usapi_media_size(media)
         if media_size is not None and int(existing.size or 0) <= 0:
             existing.size = media_size
             changed = True
@@ -432,7 +432,7 @@ def _save_media_to_db(
         raw_duration = getattr(media, "duration", 0) or 0
         duration: int | None = int(raw_duration) if raw_duration else None
 
-        size = _resolve_usapi_media_size(media)
+        size = resolve_usapi_media_size(media)
 
         media_payload: dict[str, Any] = {
             "id": media_id,

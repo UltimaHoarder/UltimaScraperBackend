@@ -104,7 +104,7 @@ def archive_runtime_header(session_factory: Callable[[], AbstractContextManager[
     from datetime import datetime
 
     from ..job_system import mps_attempt, ordinary_edit, retention
-    from ..job_system.storage import _iso_to_datetime
+    from ..job_system.storage import iso_to_datetime
 
     raw = snapshot.config
     if raw is None:
@@ -196,10 +196,10 @@ def archive_runtime_header(session_factory: Callable[[], AbstractContextManager[
             (
                 time
                 for key in ("updated_at", "completed_at")
-                if (time := _iso_to_datetime(snapshot.runtime_state.get(key)))
+                if (time := iso_to_datetime(snapshot.runtime_state.get(key)))
                 is not None
             ),
-            default=_iso_to_datetime(snapshot.generation) or datetime.now(UTC),
+            default=iso_to_datetime(snapshot.generation) or datetime.now(UTC),
         )
         row = session.execute(
             text(
@@ -227,10 +227,10 @@ def archive_runtime_header(session_factory: Callable[[], AbstractContextManager[
                 "job_id": snapshot.job_id,
                 "config": encoded,
                 "status": snapshot.status,
-                "started_at": _iso_to_datetime(
+                "started_at": iso_to_datetime(
                     snapshot.runtime_state.get("started_at")
                 ),
-                "completed_at": _iso_to_datetime(
+                "completed_at": iso_to_datetime(
                     snapshot.runtime_state.get("completed_at")
                 ),
                 "event_time": event_time,

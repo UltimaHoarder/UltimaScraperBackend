@@ -582,12 +582,12 @@ class _WorkerPoolAPIData(dict[str, Any]):
         raise AttributeError(name)
 
 
-def _wrap_worker_api_data(value: Any) -> Any:
+def wrap_worker_api_data(value: Any) -> Any:
     if is_json_array(value):
-        return [_wrap_worker_api_data(item) for item in value]
+        return [wrap_worker_api_data(item) for item in value]
     if is_dict(value):
         return _WorkerPoolAPIData(
-            {key: _wrap_worker_api_data(item) for key, item in value.items()}
+            {key: wrap_worker_api_data(item) for key, item in value.items()}
         )
     return value
 
@@ -686,7 +686,7 @@ class _WorkerPoolAPIObject:
 
         normalized_name = _snake_case_worker_field(name)
         if normalized_name in {"user", "author", "from_user", "creator"}:
-            return self._manager._worker_api_object(
+            return self._manager.worker_api_object(
                 self._site,
                 self._auth_id,
                 "user",
@@ -701,7 +701,7 @@ class _WorkerPoolAPIObject:
                 user = self._snapshot.get("user") or self._snapshot.get("withUser")
                 if is_json_object(user):
                     owner_id = user.get("id") or user.get("user_id")
-            return self._manager._worker_api_object(
+            return self._manager.worker_api_object(
                 self._site,
                 self._auth_id,
                 "message",
@@ -723,7 +723,7 @@ class _WorkerPoolAPIObject:
             "dash",
             "hls",
         }:
-            return _wrap_worker_api_data(value)
+            return wrap_worker_api_data(value)
         return value
 
     def _target(self) -> dict[str, Any]:
@@ -750,7 +750,7 @@ class _WorkerPoolAPIObject:
             if name == "find_user":
 
                 def find_user(identifier: int | str | None) -> _WorkerPoolAPIObject:
-                    return self._manager._worker_api_object(
+                    return self._manager.worker_api_object(
                         self._site,
                         self._auth_id,
                         "user",
@@ -763,7 +763,7 @@ class _WorkerPoolAPIObject:
             if name == "resolve_user":
 
                 def resolve_user(data: object) -> _WorkerPoolAPIObject:
-                    return self._manager._worker_api_object(
+                    return self._manager.worker_api_object(
                         self._site,
                         self._auth_id,
                         "user",
@@ -775,7 +775,7 @@ class _WorkerPoolAPIObject:
 
                 return resolve_user
             if name == "get_requester":
-                return lambda: self._manager._worker_api_object(
+                return lambda: self._manager.worker_api_object(
                     self._site,
                     self._auth_id,
                     "requester",
@@ -783,7 +783,7 @@ class _WorkerPoolAPIObject:
                     guest=self._guest,
                 )
             if name == "drm":
-                return self._manager._worker_api_object(
+                return self._manager.worker_api_object(
                     self._site,
                     self._auth_id,
                     "drm",
@@ -791,7 +791,7 @@ class _WorkerPoolAPIObject:
                     guest=self._guest,
                 )
             if name == "auth_session":
-                return self._manager._worker_api_object(
+                return self._manager.worker_api_object(
                     self._site,
                     self._auth_id,
                     "auth_session",
@@ -800,7 +800,7 @@ class _WorkerPoolAPIObject:
                 )
         elif self._kind == "user":
             if name == "get_authed":
-                return lambda: self._manager._worker_api_object(
+                return lambda: self._manager.worker_api_object(
                     self._site,
                     self._auth_id,
                     "auth",
@@ -809,7 +809,7 @@ class _WorkerPoolAPIObject:
                     guest=self._guest,
                 )
             if name == "get_requester":
-                return lambda: self._manager._worker_api_object(
+                return lambda: self._manager.worker_api_object(
                     self._site,
                     self._auth_id,
                     "requester",
@@ -837,7 +837,7 @@ class _WorkerPoolAPIObject:
             raise AttributeError(name)
 
         async def invoke(*args: Any, **kwargs: Any) -> Any:
-            return await self._manager._invoke_worker_api_method(
+            return await self._manager.invoke_worker_api_method(
                 site=self._site,
                 auth_id=self._auth_id,
                 target=self._target(),
@@ -953,7 +953,7 @@ class BackendManager(ContentPersistenceMixin):
         self._live_apis: list[api_types] = []
 
         # Auth event publisher for worker synchronization
-        self._auth_event_publisher: Any | None = None  # AuthEventPublisher
+        self.auth_event_publisher: Any | None = None  # AuthEventPublisher
 
         # WebSocket action handler
         self._ws_action_handler: WebSocketActionHandler | None = None
@@ -1028,7 +1028,7 @@ class BackendManager(ContentPersistenceMixin):
                 try:
                     from ultima_scraper_backend.auth_events import AuthEventPublisher
 
-                    self._auth_event_publisher = AuthEventPublisher(
+                    self.auth_event_publisher = AuthEventPublisher(
                         cast(Any, self._redis_manager)
                     )
                     logger.info("Auth event publisher initialized")
@@ -1174,7 +1174,7 @@ class BackendManager(ContentPersistenceMixin):
             canonical_auth_id = account.user_id or account.id
             if not canonical_auth_id:
                 return None
-            return self._worker_api_object(
+            return self.worker_api_object(
                 site_key,
                 int(canonical_auth_id),
                 "auth",
@@ -1202,7 +1202,7 @@ class BackendManager(ContentPersistenceMixin):
                 sessions.append(auth)
         return sessions
 
-    def _worker_api_object(
+    def worker_api_object(
         self,
         site: str,
         auth_id: int | None,
@@ -1281,7 +1281,7 @@ class BackendManager(ContentPersistenceMixin):
             f"Cannot pass {type(value).__name__} to a worker API operation."
         )
 
-    async def _invoke_worker_api_method(
+    async def invoke_worker_api_method(
         self,
         *,
         site: str,
@@ -1300,7 +1300,7 @@ class BackendManager(ContentPersistenceMixin):
             "args": self._serialize_worker_api_argument(list(args)),
             "kwargs": self._serialize_worker_api_argument(dict(kwargs)),
         }
-        result = await self._submit_worker_api_command(
+        result = await self.submit_worker_api_command(
             site,
             "invoke_method",
             operation,
@@ -1347,7 +1347,7 @@ class BackendManager(ContentPersistenceMixin):
         """
 
         resolved_target = dict(target or {"kind": "auth"})
-        return await self._invoke_worker_api_method(
+        return await self.invoke_worker_api_method(
             site=site,
             auth_id=account_id,
             target=resolved_target,
@@ -1394,7 +1394,7 @@ class BackendManager(ContentPersistenceMixin):
             identifier = value.get("username")
         if kind in {"message", "post"} and user_id is None:
             user_id = value.get("user_id")
-        return self._worker_api_object(
+        return self.worker_api_object(
             site,
             auth_id,
             kind,
@@ -1479,7 +1479,7 @@ class BackendManager(ContentPersistenceMixin):
         if account is None:
             return None
 
-        payload = self._build_auth_payload(account, site_key)
+        payload = self.build_auth_payload(account, site_key)
         return AccountRequestContext(
             cookie=str(payload.get("cookie") or ""),
             authorization=str(payload.get("authorization") or ""),
@@ -1488,7 +1488,7 @@ class BackendManager(ContentPersistenceMixin):
         )
 
     @staticmethod
-    def _build_auth_payload(account: UserAuthModel, site: str) -> dict[str, Any]:
+    def build_auth_payload(account: UserAuthModel, site: str) -> dict[str, Any]:
         """
         Construct a site-specific auth_json payload expected by ultima_scraper_api.
 
@@ -1592,7 +1592,7 @@ class BackendManager(ContentPersistenceMixin):
                 "Authenticated session did not expose an account id; cannot persist credentials.",
             )
 
-        record = await self._store_account(site_key, username, user_id, auth_export)
+        record = await self.store_account(site_key, username, user_id, auth_export)
 
         from ultima_scraper_backend.database.helpers.user_sync import (
             sync_authed_user_from_api,
@@ -1605,9 +1605,9 @@ class BackendManager(ContentPersistenceMixin):
                 await sync_authed_user_from_api(site_db, stored_auth, site=site_key)
 
         # Publish auth_added event to notify workers
-        if self._auth_event_publisher:
+        if self.auth_event_publisher:
             try:
-                await self._auth_event_publisher.publish_auth_added(
+                await self.auth_event_publisher.publish_auth_added(
                     auth_id=user_id,
                     username=record.username or username,
                     site=site_key,
@@ -1640,7 +1640,7 @@ class BackendManager(ContentPersistenceMixin):
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
-    async def _store_account(
+    async def store_account(
         self,
         site: str,
         username: str | None,
@@ -1969,7 +1969,7 @@ class BackendManager(ContentPersistenceMixin):
             return BackendResult(False, f"No stored credentials for '{site_key}'.")
 
         # Build auth_json matching AuthDetails structure
-        auth_json = self._build_auth_payload(account, site_key)
+        auth_json = self.build_auth_payload(account, site_key)
 
         api = ultima_scraper_api.select_api(site_key, USAPIConfig())
 
@@ -2633,7 +2633,7 @@ class BackendManager(ContentPersistenceMixin):
             if key not in resolved:
                 resolved[key] = value
 
-        return await self._submit_worker_api_command(
+        return await self.submit_worker_api_command(
             site_key,
             command_key,
             resolved,
@@ -2641,7 +2641,7 @@ class BackendManager(ContentPersistenceMixin):
             priority=priority,
         )
 
-    async def _submit_worker_api_command(
+    async def submit_worker_api_command(
         self,
         site: str,
         command: str,

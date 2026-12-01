@@ -81,7 +81,7 @@ def get_cached_proxy_geo_map(*, db_session: Session | None = None) -> dict[str, 
         return _CACHED_GEO_MAP
 
 
-def _group_mps_proxy_countries(
+def group_mps_proxy_countries(
     proxy_pool: Sequence[str],
     geo_map: Mapping[str, str],
 ) -> dict[str, list[str]]:
@@ -117,7 +117,7 @@ def _mps_route_candidates(route_offset: int, slot: int, size: int):
         yield (start + offset) % size
 
 
-def _resolve_mps_task_routes(
+def resolve_mps_task_routes(
     *,
     task_index: int,
     proxy_pool: Sequence[str],
@@ -141,7 +141,7 @@ def _resolve_mps_task_routes(
         country_groups = (
             proxy_country_groups
             if proxy_country_groups is not None
-            else _group_mps_proxy_countries(proxy_pool, geo_map)
+            else group_mps_proxy_countries(proxy_pool, geo_map)
         )
         route_offset = proxy_start_index + task_index
 
@@ -241,7 +241,7 @@ def _resolve_mps_task_routes(
     )
 
 
-def _build_mps_route_alternatives(
+def build_mps_route_alternatives(
     *,
     selected_proxy_urls: Sequence[str],
     route_offset: int,
@@ -266,7 +266,7 @@ def _build_mps_route_alternatives(
     return alternatives
 
 
-def _build_mps_task_batch(
+def build_mps_task_batch(
     *,
     job_id: str,
     site_display: str,
@@ -284,12 +284,12 @@ def _build_mps_task_batch(
     tasks: list[Task] = []
     if proxy_geo_map is None:
         proxy_geo_map = get_cached_proxy_geo_map()
-    country_groups = _group_mps_proxy_countries(proxy_pool, proxy_geo_map)
+    country_groups = group_mps_proxy_countries(proxy_pool, proxy_geo_map)
     country_weights = _weighted_country_counts(proxy_pool, proxy_geo_map)
 
     for batch_index, target_user_id in enumerate(target_user_ids):
         absolute_index = candidate_offset + batch_index
-        guest_proxy_url, fallback_urls, direct_route_index = _resolve_mps_task_routes(
+        guest_proxy_url, fallback_urls, direct_route_index = resolve_mps_task_routes(
             task_index=absolute_index,
             proxy_pool=proxy_pool,
             proxy_start_index=0,
@@ -310,7 +310,7 @@ def _build_mps_task_batch(
             use_guest_auth=True,
             guest_proxy_url=guest_proxy_url,
             guest_fallback_proxy_urls=fallback_urls,
-            guest_proxy_alternatives=_build_mps_route_alternatives(
+            guest_proxy_alternatives=build_mps_route_alternatives(
                 selected_proxy_urls=(
                     ([guest_proxy_url] if guest_proxy_url else []) + fallback_urls
                 ),

@@ -27,12 +27,12 @@ from ....database.write_executor import serialize_user_write_payload
 from ....database.write_queue import DatabaseWriteOperation, stable_command_id
 from ...events import OperationProgressEvent, publish_event
 from ...guest_sessions import (
-    _get_auth_proxy_url,
     _guest_auth_observer,
-    _is_guest_auth,
     _normalize_proxy_url,
-    _observe_guest_auth,
-    _resolve_guest_auth,
+    get_auth_proxy_url,
+    is_guest_auth,
+    observe_guest_auth,
+    resolve_guest_auth,
 )
 from ...models import Task, TaskResult, TaskRunContext, TaskType
 from ...payloads import DownloadTaskPayload, ScrapeTaskPayload
@@ -297,7 +297,7 @@ MPS_GUEST_CONCLUSIVE_NOT_FOUND_THRESHOLD = (
 )
 
 
-def _build_guest_proxy_routes(
+def build_guest_proxy_routes(
     *,
     guest_proxy_url: str | None,
     guest_fallback_proxy_urls: list[str],
@@ -434,7 +434,7 @@ async def _try_get_user(
                 try:
                     await wait_for_recovery(route_key)
                 finally:
-                    _observe_guest_auth("route_rate_limit_wait", wait_started)
+                    observe_guest_auth("route_rate_limit_wait", wait_started)
     try:
         result = get_user(identifier, **kwargs)
     except TypeError:
@@ -638,18 +638,18 @@ async def _fetch_profile_socials(
     worker_id: str,
 ) -> list[dict[str, Any]]:
     """Fetch social links for a profile, failing over across guest proxy routes if needed."""
-    from ....database.helpers.user_sync import _fetch_socials
+    from ....database.helpers.user_sync import fetch_socials
 
     if not uses_guest_auth or site_api is None:
-        return await _fetch_socials(user)
+        return await fetch_socials(user)
 
     socials_route = getattr(getattr(site_api, "api_routes", None), "socials", None)
     socials_url = socials_route(user_id) if callable(socials_route) else None
     if not socials_url:
-        return await _fetch_socials(user)
+        return await fetch_socials(user)
 
     failed_route_urls: set[str | None] = set()
-    current_proxy = _get_auth_proxy_url(authed)
+    current_proxy = get_auth_proxy_url(authed)
     normalized_current = _normalize_proxy_url(current_proxy)
 
     # Attempt 1: Try with primary route/session
@@ -692,7 +692,7 @@ async def _fetch_profile_socials(
         if normalized_fallback in failed_route_urls:
             continue
         try:
-            fallback_authed = await _resolve_guest_auth(
+            fallback_authed = await resolve_guest_auth(
                 site_api,
                 proxy_url=fallback_proxy_url,
                 worker_id=worker_id,
@@ -917,7 +917,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
             else None
         )
         guest_proxy_routes = (
-            _build_guest_proxy_routes(
+            build_guest_proxy_routes(
                 guest_proxy_url=guest_proxy_url,
                 guest_fallback_proxy_urls=guest_fallback_proxy_urls,
                 guest_direct_route_index=guest_direct_route_index,
@@ -950,7 +950,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                 for route_index, route_proxy_url in enumerate(guest_proxy_routes):
                     try:
                         authed = await asyncio.wait_for(
-                            _resolve_guest_auth(
+                            resolve_guest_auth(
                                 site_api,
                                 proxy_url=route_proxy_url,
                                 worker_id=worker_id,
@@ -1036,7 +1036,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                 error_msg = f"Auth ID {auth_id} not found"
                 logger.error(f"[{worker_id}] [scrape_handler] {error_msg}")
                 return TaskResult(success=False, message=error_msg, errors=[error_msg])
-            resolved_route_url = _get_auth_proxy_url(authed)
+            resolved_route_url = get_auth_proxy_url(authed)
             resolved_route_index = 0 if resolved_route_url is not None else None
 
         if is_paid_content_feed:
@@ -1391,7 +1391,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                 auth_observer_token = _guest_auth_observer.set(record_handler_timing)
                 init_started = time.monotonic()
                 try:
-                    resolve_auth = _resolve_guest_auth(
+                    resolve_auth = resolve_guest_auth(
                         site_api,
                         proxy_url=route_proxy_url,
                         worker_id=worker_id,
@@ -1417,7 +1417,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                         "guest_init", init_started
                     )
                     lookup_outcome = "guest_init_failure"
-                    _observe_guest_auth("route_init_timeout" if isinstance(exc, TimeoutError) else "route_init_error")
+                    observe_guest_auth("route_init_timeout" if isinstance(exc, TimeoutError) else "route_init_error")
                     logger.warning(
                         "[%s] [scrape_handler] Guest route %s failed to initialize "
                         "for user %s (%s)",
@@ -1521,7 +1521,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                                     _record_mps_guest_route_outcome(
                                         site_api, route_proxy_url, "proxy_auth_failure"
                                     )
-                                    _observe_guest_auth("proxy_auth_failure")
+                                    observe_guest_auth("proxy_auth_failure")
                                 code = getattr(exc, "code", None)
                                 if isinstance(code, int):
                                     bucket = (
@@ -1529,7 +1529,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                                         if code in {0, 400, 401, 403, 404, 429, 500, 502, 503, 504}
                                         else "other"
                                     )
-                                    _observe_guest_auth(f"lookup_error_code_{bucket}")
+                                    observe_guest_auth(f"lookup_error_code_{bucket}")
                                 retry_session = (
                                     is_mps_lookup
                                     and getattr(exc, "code", None) == 429
@@ -1559,7 +1559,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                                 break
                             try:
                                 next_authed = await asyncio.wait_for(
-                                    _resolve_guest_auth(
+                                    resolve_guest_auth(
                                         site_api,
                                         proxy_url=route_proxy_url,
                                         worker_id=worker_id,
@@ -1578,7 +1578,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                             if next_authed is None or next_authed is route_authed:
                                 break
                             route_authed = next_authed
-                            _observe_guest_auth("session_retry_after_429")
+                            observe_guest_auth("session_retry_after_429")
                 finally:
                     _guest_auth_observer.reset(auth_observer_token)
                     if lookup_started is not None:
@@ -1857,7 +1857,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                     if is_mps_lookup else retry_routes
                 )
         else:
-            resolved_route_url = _get_auth_proxy_url(authed)
+            resolved_route_url = get_auth_proxy_url(authed)
             resolved_route_index = 0 if resolved_route_url is not None else None
             lookup_started = time.monotonic()
             record_handler_timing = context.context.get("record_handler_timing")
@@ -2311,7 +2311,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                 from uuid import uuid4
                 media_selection = {"selection_id": uuid4().hex,
                     "job_id": context.job.job_id, "task_id": task.task_id,
-                    "site": site_key, "auth_id": None if _is_guest_auth(authed) else auth_id}
+                    "site": site_key, "auth_id": None if is_guest_auth(authed) else auth_id}
                 (
                     items_scraped,
                     items_saved,
