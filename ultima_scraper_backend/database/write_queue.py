@@ -351,7 +351,7 @@ def _positive_float_env(
 
 
 def positive_int_env(
-    name: str, default: int, *, value: int | float | str | None = None
+    name: str, default: int, *, value: float | str | None = None
 ) -> int:
     # Settings values arrive as whatever JSON held; only integers and
     # integer strings are accepted.
