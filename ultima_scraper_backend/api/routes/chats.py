@@ -23,8 +23,8 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
+from sqlalchemy import and_, case, exists, literal_column, or_
 from sqlalchemy import func as sa_func
-from sqlalchemy import or_
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 from sqlmodel.sql.expression import Select as SQLModelSelect
@@ -35,6 +35,7 @@ from ultima_scraper_db_archive import (
     DRMManifestModel,
     MediaModel,
     MessageModel,
+    SubscriptionModel,
     UserAuthModel,
     UserInfoModel,
     UserModel,
@@ -70,6 +71,7 @@ _unread_counts: dict[tuple[str, int, int], int] = {}
 ContentMediaAssociationRow = tuple[int, int | None, int | None, int | None]
 PaidMessageRow = tuple[int, float | None, bool | None]
 ChatSummaryRow = tuple[int, int, datetime | None, int | None, int]
+ChatFilterState = Literal["include", "exclude"]
 
 
 def _stringify_mapping(value: Mapping[Any, Any] | None) -> dict[str, object]:
@@ -122,12 +124,39 @@ class ChatInfo(BaseModel):
     pinned_count: int = 0
 
 
+class ChatListFilters(BaseModel):
+    """Server-side filters for the chat list.
+
+    ``downloaded``: the chat has message media and all of it is downloaded.
+    ``subscribed``: the auth in the chat has an active subscription to the partner.
+    ``min_price``/``max_price``: the partner's subscription price, a missing
+    price counting as free (as the Users page does).
+    """
+
+    search: str | None = None
+    unread_only: bool = False
+    downloaded: ChatFilterState | None = None
+    subscribed: ChatFilterState | None = None
+    min_price: float | None = None
+    max_price: float | None = None
+
+
+class ChatPage(BaseModel):
+    """One page of the chat list and how many chats match in all."""
+
+    chats: list[ChatInfo] = []
+    total: int = 0
+
+
 class ChatListResponse(BaseModel):
     """Response for listing chats."""
 
     success: bool
     chats: list[ChatInfo] = []
+    # Chats matching the filters across every page.
     total: int = 0
+    has_more: bool = False
+    next_offset: int | None = None
     source: Literal["db", "api"] = "db"
     syncing: bool = False
     error: str | None = None
@@ -565,28 +594,95 @@ async def _publish_sync_event(
         logger.debug("Failed to broadcast sync event directly: %s", exc, exc_info=True)
 
 
+def _chat_filter_conditions(
+    summary: Any, filters: ChatListFilters, site: str, auth_ids: list[int]
+) -> list[Any] | None:
+    """WHERE conditions on the per-chat summary, or None when nothing can match."""
+    partner = summary.c.partner_id
+    own = summary.c.own_id
+    conditions: list[Any] = []
+
+    if filters.downloaded == "include":
+        conditions.append(and_(summary.c.media_total > 0, summary.c.media_pending == 0))
+    elif filters.downloaded == "exclude":
+        conditions.append(or_(summary.c.media_total == 0, summary.c.media_pending > 0))
+
+    if filters.subscribed is not None:
+        active_subscription = exists().where(
+            SubscriptionModel.user_id == partner,
+            SubscriptionModel.subscriber_id == own,
+            SubscriptionModel.active.is_(True),
+        )
+        conditions.append(
+            active_subscription if filters.subscribed == "include" else ~active_subscription
+        )
+
+    if filters.min_price is not None or filters.max_price is not None:
+        price = sa_func.coalesce(
+            select(UserInfoModel.price)
+            .where(UserInfoModel.user_id == partner)
+            .limit(1)
+            .scalar_subquery(),
+            0,
+        )
+        if filters.min_price is not None:
+            conditions.append(price >= filters.min_price)
+        if filters.max_price is not None:
+            conditions.append(price <= filters.max_price)
+
+    term = (filters.search or "").strip().lower()
+    if term:
+        matches = [
+            exists().where(
+                UserModel.id == partner,
+                sa_func.lower(UserModel.username).contains(term, autoescape=True),
+            ),
+            exists().where(
+                UserInfoModel.user_id == partner,
+                sa_func.lower(UserInfoModel.name).contains(term, autoescape=True),
+            ),
+        ]
+        if term.isdigit():
+            matches.append(partner == int(term))
+        conditions.append(or_(*matches))
+
+    if filters.unread_only:
+        # Read state lives only in the last sync's cache, not the archive.
+        site_key = site.lower()
+        pairs = [
+            and_(own == auth_user_id, partner == partner_id)
+            for (count_site, auth_user_id, partner_id), count in _unread_counts.items()
+            if count_site == site_key and auth_user_id in auth_ids and count > 0
+        ]
+        if not pairs:
+            return None
+        conditions.append(or_(*pairs))
+
+    return conditions
+
+
 def _get_chats_from_db(
     engine: Any,
     auth_ids: list[int],
     limit: int = 100,
     site: str = "",
-) -> list[ChatInfo]:
-    """Build a chat list from the local database.
+    offset: int = 0,
+    filters: ChatListFilters | None = None,
+) -> ChatPage:
+    """Build one page of the chat list from the local database.
 
     Returns one row per conversation between one of *auth_ids* and another
     user, so two of our accounts chatting with the same user give two rows,
-    sorted by most recent message.
+    sorted by most recent message. Filters run in SQL, so paging with
+    *offset* stays correct under them.
     """
-    chats: list[ChatInfo] = []
+    filters = filters or ChatListFilters()
+    page = ChatPage()
+    chats = page.chats
     try:
         with Session(engine) as session:  # type: ignore[arg-type]
-            # Get distinct chat partners: users who are either sender or receiver
-            # for any of our auth IDs
-            from sqlalchemy import case, literal_column
-
-            # Sub-query: for each message, determine the "other" user
-            # If user_id is one of our auths → partner is receiver_id
-            # If receiver_id is one of our auths → partner is user_id
+            # The "other" user of each message: the receiver when one of our
+            # auths sent it, otherwise the sender.
             partner_col = case(
                 (MessageModel.user_id.in_(auth_ids), MessageModel.receiver_id),
                 else_=MessageModel.user_id,
@@ -596,40 +692,85 @@ def _get_chats_from_db(
                 else_=MessageModel.receiver_id,
             ).label("own_id")
 
-            # Get the latest message per partner. select() is typed for at
-            # most four columns, so five use the Select constructor.
-            subq = (
-                SQLModelSelect[Any](
-                    partner_col,
-                    own_col,
-                    sa_func.max(MessageModel.created_at).label("last_msg_at"),
-                    sa_func.max(MessageModel.id).label("last_msg_id"),
-                    sa_func.count(MessageModel.id).label("msg_count"),
+            # Media counts are joined in only for the downloaded filter, so
+            # the plain list stays a scan of the messages alone.
+            needs_media = filters.downloaded is not None
+            if needs_media:
+                media_total: Any = sa_func.count(MediaModel.id)
+                media_pending: Any = sa_func.coalesce(
+                    sa_func.sum(
+                        case(
+                            (MediaModel.id.is_(None), 0),
+                            (MediaModel.downloaded.is_(True), 0),
+                            else_=1,
+                        )
+                    ),
+                    0,
                 )
-                .where(
+            else:
+                media_total = media_pending = literal_column("0")
+
+            # One summary row per (partner, own auth). select() is typed for
+            # at most four columns, so more use the Select constructor.
+            summary_stmt = SQLModelSelect[Any](
+                partner_col,
+                own_col,
+                sa_func.max(MessageModel.created_at).label("last_msg_at"),
+                sa_func.max(MessageModel.id).label("last_msg_id"),
+                media_total.label("media_total"),
+                media_pending.label("media_pending"),
+            ).select_from(MessageModel)
+            if needs_media:
+                summary_stmt = summary_stmt.outerjoin(
+                    ContentMediaAssoModel,
+                    ContentMediaAssoModel.message_id == MessageModel.id,
+                ).outerjoin(MediaModel, MediaModel.id == ContentMediaAssoModel.media_id)
+            summary = (
+                summary_stmt.where(
                     or_(
                         MessageModel.user_id.in_(auth_ids),
                         MessageModel.receiver_id.in_(auth_ids),
                     )
                 )
                 .group_by(literal_column("partner_id"), literal_column("own_id"))
-                .order_by(sa_func.max(MessageModel.created_at).desc())
-                .limit(limit)
                 .subquery()
             )
 
+            conditions = _chat_filter_conditions(summary, filters, site, auth_ids)
+            if conditions is None:
+                return page
+            conditions.append(summary.c.partner_id.is_not(None))
+
             rows = session.exec(
                 SQLModelSelect[ChatSummaryRow](
-                    subq.c.partner_id,
-                    subq.c.own_id,
-                    subq.c.last_msg_at,
-                    subq.c.last_msg_id,
-                    subq.c.msg_count,
+                    summary.c.partner_id,
+                    summary.c.own_id,
+                    summary.c.last_msg_at,
+                    summary.c.last_msg_id,
+                    sa_func.count().over().label("total"),
                 )
+                .where(*conditions)
+                .order_by(
+                    summary.c.last_msg_at.desc(),
+                    summary.c.last_msg_id.desc(),
+                    summary.c.own_id,
+                )
+                .offset(offset)
+                .limit(limit)
             ).all()
 
             if not rows:
-                return chats
+                if offset > 0:
+                    # Past the end, the window count has no row to ride on.
+                    page.total = int(
+                        session.exec(
+                            SQLModelSelect[tuple[int]](sa_func.count())
+                            .select_from(summary)
+                            .where(*conditions)
+                        ).one()[0]
+                    )
+                return page
+            page.total = int(rows[0][4])
 
             partner_ids = list({partner_id for partner_id, _, _, _, _ in rows if partner_id})
 
@@ -723,7 +864,7 @@ def _get_chats_from_db(
     except Exception:
         logger.exception("Failed to load chats from DB")
 
-    return chats
+    return page
 
 
 def _get_messages_from_db(
@@ -1311,15 +1452,43 @@ async def list_chats(
     auth_id: int | None = Query(None, description="Filter by auth ID"),
     limit: int = Query(100, ge=1, le=500, description="Max results to return"),
     offset: int = Query(0, ge=0, description="Offset for pagination"),
+    search: Annotated[
+        str | None, Query(description="Partner username, name or id")
+    ] = None,
+    unread_only: Annotated[
+        bool, Query(description="Only chats with unread messages")
+    ] = False,
+    downloaded: Annotated[
+        ChatFilterState | None,
+        Query(description="All of the chat's message media is downloaded"),
+    ] = None,
+    subscribed: Annotated[
+        ChatFilterState | None,
+        Query(description="The chat's auth is actively subscribed to the partner"),
+    ] = None,
+    min_price: Annotated[
+        float | None, Query(ge=0, description="Partner's minimum price")
+    ] = None,
+    max_price: Annotated[
+        float | None, Query(ge=0, description="Partner's maximum price")
+    ] = None,
 ) -> ChatListResponse:
-    """List all chats for a site/auth.
+    """List one page of chats for a site/auth.
 
-    Returns cached data from the local DB immediately and schedules a
-    background API sync.  The frontend receives a ``chats_synced``
-    WebSocket event when the sync finishes and can re-query.
+    Returns cached data from the local DB immediately and, for the first
+    page, schedules a background API sync.  The frontend receives a
+    ``chats_synced`` WebSocket event when the sync finishes and can re-query.
     """
     try:
         logger.debug("list_chats called: site=%s, auth_id=%s", site, auth_id)
+        filters = ChatListFilters(
+            search=search,
+            unread_only=unread_only,
+            downloaded=downloaded,
+            subscribed=subscribed,
+            min_price=min_price,
+            max_price=max_price,
+        )
 
         db_engine = _get_db_engine(backend_manager, site)
         if not db_engine:
@@ -1341,7 +1510,7 @@ async def list_chats(
             if not already_syncing and not _sync_on_cooldown(sync_key, _last_chat_sync):
                 spawn_background_task(
                     _background_sync_chats(
-                        backend_manager, site, effective_auth_user_id, limit, offset
+                        backend_manager, site, effective_auth_user_id, limit, 0
                     )
                 )
                 already_syncing = True
@@ -1354,29 +1523,44 @@ async def list_chats(
             )
 
         # 1. Return DB data immediately
-        chats_list = await asyncio.to_thread(
-            _get_chats_from_db, db_engine, auth_ids, limit=limit, site=site
+        page = await asyncio.to_thread(
+            _get_chats_from_db,
+            db_engine,
+            auth_ids,
+            limit=limit,
+            site=site,
+            offset=offset,
+            filters=filters,
         )
+        end = offset + len(page.chats)
+        has_more = end < page.total
 
-        # 2. Schedule background API sync (non-blocking)
+        # 2. Schedule background API sync (non-blocking). Later pages only
+        # read the archive: the sync refreshes the site's newest chats.
         sync_key = f"chats:{site}:{effective_auth_user_id}"
         already_syncing = sync_key in _active_chat_syncs
-        if not already_syncing and not _sync_on_cooldown(sync_key, _last_chat_sync):
+        if (
+            offset == 0
+            and not already_syncing
+            and not _sync_on_cooldown(sync_key, _last_chat_sync)
+        ):
             spawn_background_task(
                 _background_sync_chats(
                     backend_manager,
                     site,
                     effective_auth_user_id,
                     limit,
-                    offset,
+                    0,
                 )
             )
             already_syncing = True
 
         return ChatListResponse(
             success=True,
-            chats=chats_list,
-            total=len(chats_list),
+            chats=page.chats,
+            total=page.total,
+            has_more=has_more,
+            next_offset=end if has_more else None,
             source="db",
             syncing=already_syncing,
             unread_by_auth=_unread_totals(site, auth_ids),
