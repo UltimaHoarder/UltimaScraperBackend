@@ -16,11 +16,12 @@ import json
 import logging
 import os
 import time
+from collections.abc import Mapping, Sequence
 from contextlib import aclosing, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from ultima_scraper_api import ContentType
 
@@ -30,6 +31,7 @@ from ....database.write_queue import (
     DatabaseWriteOperation,
     stable_command_id,
 )
+from ....helpers.attributes import bound_method
 from ....helpers.errors import UnsupportedObjectError
 from ....helpers.json_values import is_dict, is_json_array
 from ...events import OperationProgressEvent, publish_event
@@ -277,7 +279,7 @@ def _select_mps_retry_routes(
     if not any(_mps_guest_route_is_deferred(site_api, url) for _, url in failed_routes):
         return failed_routes
     failed_indexes = {index for index, _ in failed_routes}
-    alternatives = []
+    alternatives: list[tuple[int, str | None]] = []
     for index, url in configured_routes:
         if index in failed_indexes or index in recovery_probed:
             continue
@@ -312,7 +314,7 @@ def build_guest_proxy_routes(
 ) -> list[str | None]:
     """Build the ordered guest lookup routes, using ``None`` for direct."""
 
-    proxy_routes: list[str] = []
+    proxy_routes: list[str | None] = []
     for raw_proxy_url in [guest_proxy_url, *guest_fallback_proxy_urls]:
         proxy_url = _normalize_proxy_url(raw_proxy_url)
         if proxy_url and proxy_url not in proxy_routes:
@@ -387,8 +389,9 @@ def _user_matches_identifier(
     if direct_username:
         candidate_names.add(direct_username.casefold())
 
-    get_usernames = getattr(user, "get_usernames", None)
-    if callable(get_usernames):
+    get_usernames = bound_method(user, "get_usernames")
+    if get_usernames is not None:
+        aliases: object
         try:
             aliases = get_usernames(ignore_id=True)
         except TypeError:
@@ -432,8 +435,8 @@ async def _try_get_user(
         kwargs["strict"] = True
         session = authed.auth_session
         manager = getattr(session, "session_manager", None)
-        wait_for_recovery = getattr(manager, "wait_for_route_recovery", None)
-        if callable(wait_for_recovery):
+        wait_for_recovery = bound_method(manager, "wait_for_route_recovery")
+        if wait_for_recovery is not None and manager is not None:
             rate_key_fn = getattr(session, "get_rate_limit_key", session.get_route_key)
             route_key = rate_key_fn()
             if manager.is_route_rate_limited(route_key):
@@ -459,8 +462,8 @@ async def _resolve_user_from_chats(
     worker_id: str,
 ) -> Any | None:
     normalized_username = _normalize_username(username)
-    iter_chats = getattr(authed, "iter_chats", None)
-    if callable(iter_chats):  # site contract: iter_chats(query=, limit=)
+    iter_chats = bound_method(authed, "iter_chats")
+    if iter_chats is not None:  # site contract: iter_chats(query=, limit=)
         lookups: list[tuple[str | None, int | None]] = (
             [(normalized_username, 50)] if normalized_username else []
         )
@@ -660,10 +663,10 @@ async def _fetch_profile_socials(
     normalized_current = _normalize_proxy_url(current_proxy)
 
     # Attempt 1: Try with primary route/session
-    primary_requester = getattr(user, "get_requester", None)
+    primary_requester = bound_method(user, "get_requester")
     primary_session = (
         primary_requester()
-        if callable(primary_requester)
+        if primary_requester is not None
         else getattr(authed, "auth_session", None)
     )
 
@@ -740,16 +743,29 @@ async def _fetch_profile_socials(
     return []
 
 
-def _prepare_profile_completion(context, result):
+def _prepare_profile_completion(context: TaskRunContext, result: TaskResult) -> None:
     callback = context.context.get("prepare_profile_completion")
     if callable(callback):
         callback(result)
 
 
-def _scrape_success_result(*, user_id, content_type_str, auth_username,
-        items_scraped, items_saved, media_urls, auth_id, username_str,
-        media_selection, resolved_route_url, task_proxy_routes,
-        resolved_route_index, worker_id, scrape_errors):
+def _scrape_success_result(
+    *,
+    user_id: int,
+    content_type_str: str,
+    auth_username: object,
+    items_scraped: int,
+    items_saved: int,
+    media_urls: Sequence[Mapping[str, Any]] | None,
+    auth_id: int | None,
+    username_str: str,
+    media_selection: dict[str, Any] | None,
+    resolved_route_url: str | None,
+    task_proxy_routes: list[str | None],
+    resolved_route_index: int | None,
+    worker_id: str,
+    scrape_errors: list[str],
+) -> TaskResult:
     message = (
         f"Scraped {user_id} ({content_type_str}) as {auth_username}: "
         f"scraped={items_scraped}, saved={items_saved}"
@@ -886,7 +902,7 @@ class _ScrapeRun:
         *,
         username: str,
         content_type_str: str,
-        status: str,
+        status: Literal["started", "completed", "failed"],
         items_scraped: int,
         items_saved: int,
         total_items: int | None,
@@ -1049,6 +1065,8 @@ async def _resolve_task_auth(run: _ScrapeRun) -> TaskResult | None:
 async def _run_paid_content_feed(run: _ScrapeRun) -> TaskResult:
     task, context, worker_id = run.task, run.context, run.worker_id
     payload, authed, auth_id = run.payload, run.authed, run.auth_id
+    if authed is None:
+        raise RuntimeError("Paid feed scrape has no account")
     max_items = run.max_items
     task_proxy_routes = run.task_proxy_routes()
     username_str = (
@@ -1456,9 +1474,9 @@ class _GuestRouteLookup:
                     # provider timeout starts; the lookup's first
                     # request then uses the token taken here.
                     route_session = getattr(state.route_authed, "auth_session", None)
-                    prepay = getattr(route_session, "prepay_route_rate", None)
+                    prepay = bound_method(route_session, "prepay_route_rate")
                     prepaid = None
-                    if callable(prepay):
+                    if prepay is not None:
                         prepay_started = time.monotonic()
                         try:
                             prepaid = await prepay()
@@ -1475,17 +1493,17 @@ class _GuestRouteLookup:
                         context, route_proxy_url
                     )
                     hold_permit = (
-                        getattr(route_session, "hold_route_permit", None)
+                        bound_method(route_session, "hold_route_permit")
                         if MPS_GUEST_PERMIT_BEFORE_TIMEOUT
                         else None
                     )
                     try:
                         permit_started = time.monotonic()
                         async with (
-                            hold_permit() if callable(hold_permit)
+                            hold_permit() if hold_permit is not None
                             else nullcontext()
                         ):
-                            if callable(hold_permit):
+                            if hold_permit is not None:
                                 # Queued for a connection of the
                                 # proxy's shared budget.
                                 self.finish_handler_timing(
@@ -1498,7 +1516,7 @@ class _GuestRouteLookup:
                                 timeout=lookup_timeout,
                             )
                     finally:
-                        if prepaid is not None:
+                        if prepaid is not None and route_session is not None:
                             route_session.release_prepaid_route_rate(prepaid)
                 else:
                     state.lookup_started = time.monotonic()
@@ -2057,8 +2075,8 @@ async def _confirm_empty_posts_user(
             f"Cannot confirm empty Posts count for user {user_id}: "
             "authenticated account does not support profile refresh"
         )
+    refresh_started = time.monotonic()
     try:
-        refresh_started = time.monotonic()
         refreshed_user = await _try_get_user(authed, user_id, refresh=True)
     except Exception as refresh_exc:
         record_handler_timing = context.context.get("record_handler_timing")
