@@ -355,7 +355,7 @@ def _rowcount(result: Result[Any]) -> int:
     """Rows a DML statement changed; text() DML returns a CursorResult."""
     if not isinstance(result, CursorResult):
         raise UnsupportedObjectError("A DML statement did not return a CursorResult")
-    return _rowcount(result)
+    return result.rowcount
 
 
 _PRUNABLE = text(
