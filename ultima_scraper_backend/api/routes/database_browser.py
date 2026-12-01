@@ -47,6 +47,7 @@ from ultima_scraper_backend.services.content_previews import media_preview
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.threads import run_database_call
 from ...helpers.background_tasks import spawn_background_task
+from ...helpers.json_values import is_mapping
 from ...sites import ENABLED_SITE_KEYS
 
 logger = logging.getLogger(__name__)
@@ -482,7 +483,7 @@ def _coerce_datetime(value: object) -> datetime | None:
 
 def _coerce_row_mapping(row: object) -> Mapping[str, object]:
     mapping = getattr(row, "_mapping", row)
-    if isinstance(mapping, Mapping):
+    if is_mapping(mapping):
         return cast(Mapping[str, object], mapping)
     raise TypeError("Unexpected row mapping")
 

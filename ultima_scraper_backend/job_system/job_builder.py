@@ -45,6 +45,7 @@ from uuid import uuid4
 from ultima_scraper_api import CONTENT_VALUES, SUPPORTED_SITES_LITERALS, ContentType
 
 from ..database import create_usr_database_manager
+from ..helpers.json_values import is_dict, is_json_array
 from .auth_expansion import (
     create_download_task_for_scrape,
     iter_scrape_tasks_by_db_subscriptions,
@@ -453,9 +454,9 @@ def iter_expanded_tasks(
                 payload = task.payload
                 media_ids = (
                     payload.media_ids if isinstance(payload, DownloadTaskPayload)
-                    else payload.get("media_ids") if isinstance(payload, dict) else None
+                    else payload.get("media_ids") if is_dict(payload) else None
                 )
-                if isinstance(media_ids, list) and len(media_ids) > 1:
+                if is_json_array(media_ids) and len(media_ids) > 1:
                     for media_id in media_ids:
                         if isinstance(payload, DownloadTaskPayload):
                             new_payload = payload.model_copy(update={"media_ids": [media_id]})

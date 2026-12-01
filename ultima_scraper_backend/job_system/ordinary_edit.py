@@ -74,11 +74,11 @@ async def release_reservation(storage: Any, key: str, expected_owner: str) -> bo
     definition = _task_definition.get()
     if definition is None:
         return bool(
-            await storage._client().eval(COMPARE_DELETE, 1, key, expected_owner)
+            await storage.redis_client().eval(COMPARE_DELETE, 1, key, expected_owner)
         )
     job_id, identity = definition
     return bool(
-        await storage._client().eval(
+        await storage.redis_client().eval(
             """
 local raw = redis.call('GET',KEYS[1])
 if not raw then return 0 end
@@ -165,7 +165,7 @@ def revision(job_id: str, config: dict[str, Any]) -> str:
 
 @asynccontextmanager
 async def lease(manager: Any, job_id: str, *, wait: bool = False):
-    client = manager.storage._client()
+    client = manager.storage.redis_client()
     owner = Owner(job_id, uuid4().hex)
     key = lock_key(job_id)
     seconds = manager.TERMINAL_CLEANUP_LOCK_TTL
@@ -206,7 +206,7 @@ async def lease(manager: Any, job_id: str, *, wait: bool = False):
 
 
 async def assert_owner(storage: Any, owner: Owner) -> None:
-    if not await storage._client().eval(
+    if not await storage.redis_client().eval(
         "return redis.call('GET',KEYS[1]) == ARGV[1] and 1 or 0",
         1,
         lock_key(owner.job_id),
@@ -260,7 +260,7 @@ local KEYS, ARGV = operation_keys, operation_args
 """
     while True:
         try:
-            result = await storage._client().eval(
+            result = await storage.redis_client().eval(
                 prefix + script,
                 len(keys) + 3,
                 storage.JOB_STATE_KEY.format(job_id=job_id),
@@ -285,7 +285,7 @@ local KEYS, ARGV = operation_keys, operation_args
             raise
         if result not in ([None, b"editing"], [None, "editing"]):
             return result
-        if not await storage._client().exists(lock_key(job_id)):
+        if not await storage.redis_client().exists(lock_key(job_id)):
             from .manager import JobManager
 
             manager = JobManager(storage.redis)
@@ -300,7 +300,7 @@ local KEYS, ARGV = operation_keys, operation_args
 async def _begin(
     storage: Any, owner: Owner, job: Job, descriptor: dict[str, Any]
 ) -> None:
-    result = await storage._client().eval(
+    result = await storage.redis_client().eval(
         """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -1 end
 if redis.call('EXISTS', KEYS[2]) == 1 then return -2 end
@@ -554,7 +554,7 @@ async def _recover_owned(
     manager: Any, owner: Owner, descriptor: dict[str, Any]
 ) -> Job | None:
     storage, job_id = manager.storage, owner.job_id
-    if descriptor["phase"] != "published" and not await storage._client().eval(
+    if descriptor["phase"] != "published" and not await storage.redis_client().eval(
         """
 if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('HSET',KEYS[2],'edit_pending',ARGV[1]); return 1
@@ -591,9 +591,9 @@ redis.call('HSET',KEYS[2],'edit_pending',ARGV[1]); return 1
 async def recover(manager: Any, job_id: str) -> Job | None:
     async with lease(manager, job_id) as owner:
         with scope(owner):
-            raw = await manager.storage._client().get(record_key(job_id))
+            raw = await manager.storage.redis_client().get(record_key(job_id))
             if raw is None:
-                if await manager.storage._client().hget(
+                if await manager.storage.redis_client().hget(
                     manager.storage.JOB_STATE_KEY.format(job_id=job_id), "edit_pending"
                 ):
                     raise EditPersistenceError(
@@ -620,7 +620,7 @@ async def finish(storage: Any, job: Job):
     manager.storage = storage
     async with lease(manager, job.job_id, wait=True) as owner:
         with scope(owner):
-            raw = await storage._client().get(record_key(job.job_id))
+            raw = await storage.redis_client().get(record_key(job.job_id))
             if raw is not None:
                 await _recover_owned(manager, owner, json.loads(raw))
             header = await storage.fetch_job(job.job_id, include_tasks=False)
@@ -646,7 +646,7 @@ async def _update_staged(
     storage = manager.storage
     async with lease(manager, job_id) as owner:
         with scope(owner):
-            pending = await storage._client().get(record_key(job_id))
+            pending = await storage.redis_client().get(record_key(job_id))
             if pending is not None:
                 await _recover_owned(manager, owner, json.loads(pending))
             job = await storage.fetch_job(job_id, include_tasks=False)

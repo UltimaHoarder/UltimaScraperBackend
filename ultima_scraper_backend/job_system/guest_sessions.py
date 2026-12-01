@@ -11,7 +11,11 @@ from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from typing import Any, cast
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_dict,
+    is_json_array,
+    is_json_object,
+)
 
 from .mps_tasks import mps_proxy_connection_limit
 
@@ -180,10 +184,10 @@ def _normalize_proxy_url(raw_proxy_url: str | None) -> str | None:
 
 def _iter_site_auths(site_api: Any) -> list[Any]:
     auths = getattr(site_api, "auths", None)
-    if isinstance(auths, dict):
+    if is_dict(auths):
         return list(cast(Any, auths).values())
-    if isinstance(auths, list):
-        return cast(list[Any], auths)
+    if is_json_array(auths):
+        return auths
     return []
 
 def get_auth_proxy_url(authed: Any) -> str | None:
@@ -304,7 +308,7 @@ async def _initialize_guest_auth(
 
     cache_attr = "_guest_auth_cache"
     cache = getattr(site_api, cache_attr, None)
-    if not isinstance(cache, dict):
+    if not is_dict(cache):
         cache = {}
         setattr(site_api, cache_attr, cache)
     cache = cast(dict[str, Any], cache)
@@ -318,7 +322,7 @@ async def _initialize_guest_auth(
 
     locks_attr = "_guest_auth_locks"
     locks = getattr(site_api, locks_attr, None)
-    if not isinstance(locks, dict):
+    if not is_dict(locks):
         locks = {}
         setattr(site_api, locks_attr, locks)
     locks = cast(dict[str, asyncio.Lock], locks)

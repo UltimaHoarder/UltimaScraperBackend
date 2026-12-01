@@ -40,6 +40,7 @@ from ...database.orders_db import (
     get_or_create_site,
 )
 from ...helpers.background_tasks import spawn_background_task
+from ...helpers.json_values import is_dict
 from ...job_system import (
     Job,
     JobManager,
@@ -146,11 +147,11 @@ async def refresh_spender_balance_after_purchase(
 
 
 def _wallet_tax_percent(payment_methods: object) -> float | None:
-    if not isinstance(payment_methods, dict):
+    if not is_dict(payment_methods):
         return None
     methods = cast(dict[str, Any], payment_methods)
     for method in methods.get("cards") or []:
-        if isinstance(method, dict) and method.get("isInternal"):
+        if is_dict(method) and method.get("isInternal"):
             return sum(
                 float(method.get(key) or 0)
                 for key in ("vatPercent", "taxPercent", "mediaTaxPercent")
@@ -1247,12 +1248,12 @@ async def execute_subscription(
                 subscribe_result = await cast(
                     Callable[[], Awaitable[object]], subscribe_attr
                 )()
-                if isinstance(subscribe_result, dict):
+                if is_dict(subscribe_result):
                     subscribe_dict = cast(dict[str, object], subscribe_result)
                     error_details = subscribe_dict.get("error")
                     if error_details is None:
                         return True, None, price
-                    if isinstance(error_details, dict):
+                    if is_dict(error_details):
                         err_dict = cast(dict[str, object], error_details)
                         msg_value = err_dict.get("message")
                         if isinstance(msg_value, str):
@@ -1273,13 +1274,13 @@ async def execute_subscription(
         return False, "Subscription purchase not supported", price
 
     result = await cast(Callable[[], Awaitable[object]], buy_subscription_attr)()
-    if isinstance(result, dict):
+    if is_dict(result):
         result_dict = cast(dict[str, object], result)
         error_details = result_dict.get("error")
         if error_details is None:
             return True, None, price
         error_msg = None
-        if isinstance(error_details, dict):
+        if is_dict(error_details):
             error_dict = cast(dict[str, object], error_details)
             msg_value = error_dict.get("message")
             if isinstance(msg_value, str):
@@ -1402,7 +1403,7 @@ async def execute_ppv(
             return False, "Post does not support PPV purchase", target_price, username
         result = await cast(Callable[[], Awaitable[object]], buy_ppv_attr)()
 
-    if isinstance(result, dict):
+    if is_dict(result):
         result_dict = cast(dict[str, object], result)
         error_details = result_dict.get("error")
         if error_details is None:
@@ -1414,7 +1415,7 @@ async def execute_ppv(
                         raw_job_params = scrape_job_params()
                         job_params = (
                             cast(dict[str, object], raw_job_params)
-                            if isinstance(raw_job_params, dict)
+                            if is_dict(raw_job_params)
                             else {}
                         )
                         raw_site = job_params.get("site")
@@ -1457,7 +1458,7 @@ async def execute_ppv(
                             exc_info=True,
                         )
             return True, None, target_price, username
-        if isinstance(error_details, dict):
+        if is_dict(error_details):
             error_dict = cast(dict[str, object], error_details)
             message_value = error_dict.get("message")
             if isinstance(message_value, str):

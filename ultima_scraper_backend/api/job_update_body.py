@@ -35,14 +35,14 @@ _upload_usage: RunVar[dict[str, _UploadUsage]] = RunVar("job_upload_usage")
 def _admit_upload(
     byte_limit: int, default_inflight_bytes: int | None, resource_prefix: str
 ) -> Generator[int]:
-    from ..database.write_queue import _positive_int_env
+    from ..database.write_queue import positive_int_env
 
-    max_bytes = _positive_int_env(
+    max_bytes = positive_int_env(
         f"{resource_prefix}_MAX_INFLIGHT_BYTES",
         byte_limit if default_inflight_bytes is None else default_inflight_bytes,
     )
     byte_limit = min(byte_limit, max_bytes)
-    max_requests = _positive_int_env(
+    max_requests = positive_int_env(
         f"{resource_prefix}_CONCURRENCY", max_bytes // byte_limit
     )
     pools = _upload_usage.get(None)

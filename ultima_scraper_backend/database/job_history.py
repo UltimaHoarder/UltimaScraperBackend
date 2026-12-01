@@ -29,14 +29,14 @@ from ultima_scraper_db_archive.global_db import CentralTaskModel, MPSTaskDefinit
 from ultima_scraper_backend.helpers.json_values import is_json_object
 
 from ..job_system.storage import TaskPayloadBudgetExceeded
-from .write_queue import DatabaseWriteClient, _positive_int_env
+from .write_queue import DatabaseWriteClient, positive_int_env
 
 if TYPE_CHECKING:
     from ..job_system.retention import Snapshot
 
 
 def history_byte_limit() -> int:
-    return _positive_int_env("ULTIMA_JOB_HISTORY_MAX_BYTES", 0) or _positive_int_env(
+    return positive_int_env("ULTIMA_JOB_HISTORY_MAX_BYTES", 0) or positive_int_env(
         "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES
     )
 

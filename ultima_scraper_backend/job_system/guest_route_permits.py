@@ -24,7 +24,7 @@ import os
 import random
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, nullcontext
 from typing import Any
 
@@ -127,7 +127,7 @@ class GuestRoutePermits:
         return self._permit(proxy_url, limit)
 
     @asynccontextmanager
-    async def _permit(self, proxy_url: str, limit: int) -> AsyncIterator[None]:
+    async def _permit(self, proxy_url: str, limit: int) -> AsyncGenerator[None]:
         key = permit_key(proxy_url)
         token = await self.acquire(key, limit)
         try:

@@ -169,8 +169,8 @@ async def replace_tasks(
             lock_owner=owner,
             activate=False,
         )
-        if await manager.storage._client().exists(manager.storage.JOB_CONFIG_KEY.format(job_id=job.job_id)):
-            await mps_state.schedule(manager.storage._client(), job.job_id)
+        if await manager.storage.redis_client().exists(manager.storage.JOB_CONFIG_KEY.format(job_id=job.job_id)):
+            await mps_state.schedule(manager.storage.redis_client(), job.job_id)
     updated = await manager.storage.fetch_job(job.job_id, include_tasks=False)
     if updated is None:
         from ..database.threads import run_database_call
@@ -199,7 +199,7 @@ async def reconcile_definition(
     job_id = plan["job_id"]
     incoming = plan["job_config"].get("metadata", {})
     manifest_id = incoming.get("mps_task_manifest")
-    client = storage._client()
+    client = storage.redis_client()
     config_key = storage.JOB_CONFIG_KEY.format(job_id=job_id)
     raw = await client.get(config_key)
     if raw is None:

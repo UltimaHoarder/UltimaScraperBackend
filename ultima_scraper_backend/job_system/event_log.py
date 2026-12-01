@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, cast
 
+from ..helpers.json_values import is_item_sequence
 from ..redis.client import RedisManager
 from ..redis_channels import JOB_EVENTS_CHANNEL, KEY_PREFIX
 
@@ -268,7 +269,7 @@ class EventLog:
             ],
         )
 
-        if not isinstance(result, (list, tuple)) or len(result) < 2:
+        if not is_item_sequence(result) or len(result) < 2:
             raise RuntimeError("Redis returned an invalid atomic job-start result")
         outcome = int(result[0])
         actual_started_at = result[1]

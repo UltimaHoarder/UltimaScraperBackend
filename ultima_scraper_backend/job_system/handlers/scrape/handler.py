@@ -25,6 +25,7 @@ from ultima_scraper_api import ContentType
 
 from ....database.write_executor import serialize_user_write_payload
 from ....database.write_queue import DatabaseWriteOperation, stable_command_id
+from ....helpers.json_values import is_dict, is_json_array
 from ...events import OperationProgressEvent, publish_event
 from ...guest_sessions import (
     _guest_auth_observer,
@@ -91,7 +92,7 @@ def _resolve_mps_guest_lookup_timeout(
     """
     if context is not None:
         cfg = getattr(context, "config", None)
-        if cfg is None and hasattr(context, "context") and isinstance(context.context, dict):
+        if cfg is None and hasattr(context, "context") and is_dict(context.context):
             cfg = context.context.get("config")
         if cfg is not None and hasattr(cfg, "settings") and hasattr(cfg.settings, "network"):
             from ultima_scraper_api.config import resolve_guest_lookup_timeout
@@ -118,7 +119,7 @@ def _resolve_mps_guest_route_timeout(
     """Resolve the guest route timeout from network.guest_route_timeout, else 3.0s."""
     if context is not None:
         cfg = getattr(context, "config", None)
-        if cfg is None and hasattr(context, "context") and isinstance(context.context, dict):
+        if cfg is None and hasattr(context, "context") and is_dict(context.context):
             cfg = context.context.get("config")
         if cfg is not None and hasattr(cfg, "settings") and hasattr(cfg.settings, "network"):
             network = cfg.settings.network
@@ -155,7 +156,7 @@ def _mps_guest_route_state(site_api: Any) -> dict[str, dict[str, Any]]:
     """Get bounded worker-local health observations keyed by opaque route ID."""
     state_attr = "_mps_guest_route_timeout_state"
     state = getattr(site_api, state_attr, None)
-    if not isinstance(state, dict):
+    if not is_dict(state):
         state = {}
         setattr(site_api, state_attr, state)
     return cast(dict[str, dict[str, Any]], state)
@@ -389,7 +390,7 @@ def _user_matches_identifier(
         except Exception:
             logger.debug("Ignoring a failure in _user_matches_identifier", exc_info=True)
             aliases = []
-        if isinstance(aliases, list):
+        if is_json_array(aliases):
             for alias in cast(list[object], aliases):
                 normalized_alias = _normalize_username(alias)
                 if normalized_alias:
@@ -499,7 +500,7 @@ async def _resolve_user_from_chats(
                 exc_info=True,
             )
         else:
-            if isinstance(chats, list):
+            if is_json_array(chats):
                 for chat in cast(list[object], chats):
                     candidate_user = getattr(chat, "user", None)
                     if _user_matches_identifier(
@@ -528,7 +529,7 @@ async def _resolve_user_from_chats(
                 exc_info=True,
             )
         else:
-            if isinstance(chats, list):
+            if is_json_array(chats):
                 for chat in cast(list[object], chats):
                     candidate_user = getattr(chat, "user", None)
                     if _user_matches_identifier(
@@ -663,14 +664,14 @@ async def _fetch_profile_socials(
     if primary_session is not None and hasattr(primary_session, "json_request"):
         try:
             res = await primary_session.json_request(socials_url)
-            if isinstance(res, list):
-                return [item for item in res if isinstance(item, dict)]
+            if is_json_array(res):
+                return [item for item in res if is_dict(item)]
             logger.warning(
                 "[%s] [scrape_handler] Primary route %s failed to get socials for user %s (%s); trying fallback routes",
                 worker_id,
                 _proxy_log_label(current_proxy),
                 user_id,
-                res.get("error") if isinstance(res, dict) else res,
+                res.get("error") if is_dict(res) else res,
             )
             failed_route_urls.add(normalized_current)
         except Exception as exc:
@@ -705,14 +706,14 @@ async def _fetch_profile_socials(
                 failed_route_urls.add(normalized_fallback)
                 continue
             res = await fallback_session.json_request(socials_url)
-            if isinstance(res, list):
+            if is_json_array(res):
                 logger.info(
                     "[%s] [scrape_handler] Successfully retrieved socials for user %s via fallback route %s",
                     worker_id,
                     user_id,
                     _proxy_log_label(fallback_proxy_url),
                 )
-                return [item for item in res if isinstance(item, dict)]
+                return [item for item in res if is_dict(item)]
             failed_route_urls.add(normalized_fallback)
         except Exception as exc:
             logger.debug(
@@ -1688,7 +1689,7 @@ async def scrape_task_handler(task: Task, context: TaskRunContext) -> TaskResult
                                 results.extend(
                                     result
                                     for result in cancelled_results
-                                    if isinstance(result, dict)
+                                    if is_dict(result)
                                 )
                             break
 

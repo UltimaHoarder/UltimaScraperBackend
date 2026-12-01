@@ -28,6 +28,7 @@ from redis.exceptions import RedisError
 from ultima_scraper_core import runtime_env_value
 
 from ..helpers.errors import InvalidValueTypeError
+from ..helpers.json_values import is_dict, is_item_sequence, is_json_object, is_mapping
 from ..redis_channels import KEY_PREFIX
 from . import write_queue_scripts, write_result_cache
 from .write_receipts import DatabaseWriteReceiptBusy
@@ -208,7 +209,7 @@ class DatabaseWriteCommand:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         value = json.loads(raw)
-        if not isinstance(value, dict):
+        if not is_dict(value):
             raise InvalidValueTypeError("Database write command must be a JSON object")
         version = int(value.get("version", 0))
         if version not in {1, 2}:
@@ -219,14 +220,14 @@ class DatabaseWriteCommand:
                 or not execution_key or len(execution_key) > 128):
             raise ValueError("Execution mutation keys require version 2 and at most 128 characters")
         if version == 2:
-            if (not isinstance(execution_attempt, dict)
+            if (not is_dict(execution_attempt)
                     or set(execution_attempt) != {"run_id", "task_id", "token", "owner"}
                     or any(not isinstance(item, str) or not item for item in execution_attempt.values())):
                 raise ValueError("Version 2 writer commands require a complete execution attempt")
         elif execution_attempt is not None:
             raise ValueError("Execution attempts require writer command version 2")
         payload = value.get("payload")
-        if not isinstance(payload, dict):
+        if not is_dict(payload):
             raise InvalidValueTypeError("Database write command payload must be an object")
         site_value = value.get("site")
         return cls(
@@ -270,15 +271,15 @@ class DatabaseWriteResult:
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8")
         value = json.loads(raw)
-        if not isinstance(value, dict):
+        if not is_dict(value):
             raise InvalidValueTypeError("Database write result must be a JSON object")
-        payload = value.get("payload") or {}
-        if not isinstance(payload, dict):
+        payload: object = value.get("payload") or {}
+        if not is_json_object(payload):
             raise InvalidValueTypeError("Database write result payload must be an object")
         return cls(
             command_id=str(value["command_id"]),
             success=bool(value["success"]),
-            payload=cast(dict[str, Any], payload),
+            payload=payload,
             error=(str(value["error"]) if value.get("error") else None),
             completed_at=str(value["completed_at"]),
         )
@@ -291,9 +292,11 @@ class DatabaseWriteExecutor(Protocol):
         self, commands: Sequence[DatabaseWriteCommand]
     ) -> Mapping[str, dict[str, Any]]:
         """Commit commands and return a payload for every command id."""
+        ...
 
     async def persist_outcome(self, command: DatabaseWriteCommand, result: DatabaseWriteResult) -> DatabaseWriteResult:
         """Retain a terminal outcome durably before acknowledging Redis work."""
+        ...
 
     async def persist_invalid(self, entry_id: str, fields: Mapping[str, str], error: str) -> None:
         """Retain malformed input durably before acknowledging it."""
@@ -347,7 +350,11 @@ def _positive_float_env(
     return parsed
 
 
-def _positive_int_env(name: str, default: int, *, value: int | None = None) -> int:
+def positive_int_env(
+    name: str, default: int, *, value: int | float | str | None = None
+) -> int:
+    # Settings values arrive as whatever JSON held; only integers and
+    # integer strings are accepted.
     raw = runtime_env_value(name) if value is None else value
     if raw is None or (value is None and isinstance(raw, str) and not raw.strip()):
         return default
@@ -365,7 +372,7 @@ WRITER_PROCESSES_ENV = "ULTIMA_DATABASE_WRITER_PROCESSES"
 
 def writer_process_count() -> int:
     """Configured database-writer processes; 1 keeps the single-stream writer."""
-    return _positive_int_env(WRITER_PROCESSES_ENV, 1)
+    return positive_int_env(WRITER_PROCESSES_ENV, 1)
 
 
 def parse_partition_layout(raw: object) -> tuple[int, int | None]:
@@ -470,32 +477,32 @@ class DatabaseWriteClient:
             self.DEFAULT_TIMEOUT_SECONDS,
             value=timeout_seconds,
         )
-        self.max_command_bytes = _positive_int_env(
+        self.max_command_bytes = positive_int_env(
             "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES",
             self.MAX_COMMAND_BYTES,
             value=max_command_bytes,
         )
-        writer_concurrency = _positive_int_env("ULTIMA_DATABASE_WRITER_CONCURRENCY", 4)
-        writer_batch_size = _positive_int_env("ULTIMA_DATABASE_WRITER_BATCH_SIZE", 100)
+        writer_concurrency = positive_int_env("ULTIMA_DATABASE_WRITER_CONCURRENCY", 4)
+        writer_batch_size = positive_int_env("ULTIMA_DATABASE_WRITER_BATCH_SIZE", 100)
         # Derive omitted controls from existing configured writer budgets.
         # Explicit queue settings remain independent of those derivations.
-        self.max_queue_bytes = _positive_int_env(
+        self.max_queue_bytes = positive_int_env(
             "ULTIMA_DATABASE_WRITE_QUEUE_MAX_BYTES",
             self.max_command_bytes * writer_concurrency,
             value=max_queue_bytes,
         )
-        self.max_queue_commands = _positive_int_env(
+        self.max_queue_commands = positive_int_env(
             "ULTIMA_DATABASE_WRITE_QUEUE_MAX_COMMANDS",
             writer_batch_size * writer_concurrency,
             value=max_queue_commands,
         )
         # The priority stream holds only control commands; it needs room for
         # one maximum command, not a bulk window.
-        self.max_priority_queue_bytes = _positive_int_env(
+        self.max_priority_queue_bytes = positive_int_env(
             "ULTIMA_DATABASE_WRITE_PRIORITY_QUEUE_MAX_BYTES",
             self.max_command_bytes,
         )
-        self.max_priority_queue_commands = _positive_int_env(
+        self.max_priority_queue_commands = positive_int_env(
             "ULTIMA_DATABASE_WRITE_PRIORITY_QUEUE_MAX_COMMANDS",
             writer_concurrency * 4,
         )
@@ -880,7 +887,7 @@ class DatabaseWriteClient:
                 payload = self.unwrap_result(DatabaseWriteResult.from_json(raw_result))
                 if include_timing:
                     timing = payload.setdefault(WRITE_TIMING_KEY, {})
-                    if isinstance(timing, dict):
+                    if is_dict(timing):
                         timing["writer_result_source"] = "cache"
                         if raw_available_at is None:
                             timing["writer_result_split_missing_reason"] = (
@@ -907,11 +914,12 @@ class DatabaseWriteClient:
                     payload = self.unwrap_result(receipt)
                     if include_timing:
                         timing = payload.get(WRITE_TIMING_KEY)
-                        if not isinstance(timing, dict) or not timing:
+                        if not is_dict(timing) or not timing:
                             # Receipts are stored without writer timing.
-                            timing = payload[WRITE_TIMING_KEY] = {
+                            unavailable: dict[str, Any] = {
                                 "writer_timing_unavailable": True
                             }
+                            timing = payload[WRITE_TIMING_KEY] = unavailable
                         timing["writer_result_source"] = "receipt"
                         timing["writer_result_split_missing_reason"] = (
                             "result_cache_miss"
@@ -987,10 +995,10 @@ class DatabaseWriterService:
         self.consumer_name = consumer_name or (
             f"writer-{socket.gethostname()}-{os.getpid()}-{uuid4().hex[:8]}"
         )
-        self.batch_size = _positive_int_env(
+        self.batch_size = positive_int_env(
             "ULTIMA_DATABASE_WRITER_BATCH_SIZE", 100, value=batch_size
         )
-        self.concurrency = _positive_int_env(
+        self.concurrency = positive_int_env(
             "ULTIMA_DATABASE_WRITER_CONCURRENCY", 4, value=concurrency
         )
         if self.batch_size <= self.concurrency * 2:
@@ -1004,7 +1012,7 @@ class DatabaseWriterService:
             default_refill_min = max(1, (self.batch_size + 1) // 2)
         self.refill_min_commands_per_lane = min(
             self.batch_size,
-            _positive_int_env(
+            positive_int_env(
                 "ULTIMA_DATABASE_WRITER_REFILL_MIN_COMMANDS",
                 default_refill_min,
             ),
@@ -1032,9 +1040,9 @@ class DatabaseWriterService:
             WriterLaneKey, _OpenLaneBatch
         ] = {}
         self._lane_last_finished: dict[WriterLaneKey, float] = {}
-        self.batch_max_bytes = _positive_int_env(
+        self.batch_max_bytes = positive_int_env(
             "ULTIMA_DATABASE_WRITER_BATCH_MAX_BYTES",
-            _positive_int_env(
+            positive_int_env(
                 "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES",
                 DatabaseWriteClient.MAX_COMMAND_BYTES,
             )
@@ -1045,10 +1053,10 @@ class DatabaseWriterService:
         self._claim_script: Any = None
         self._ack_script: Any = None
 
-        self.max_attempts = _positive_int_env(
+        self.max_attempts = positive_int_env(
             "ULTIMA_DATABASE_WRITER_MAX_ATTEMPTS", 8, value=max_attempts
         )
-        self.reclaim_idle_ms = _positive_int_env(
+        self.reclaim_idle_ms = positive_int_env(
             "ULTIMA_DATABASE_WRITER_RECLAIM_IDLE_MS", 30_000, value=reclaim_idle_ms
         )
         self.retry_delay_seconds = _positive_float_env(
@@ -1056,20 +1064,20 @@ class DatabaseWriterService:
             self.DEFAULT_RETRY_DELAY_SECONDS,
             value=retry_delay_seconds,
         )
-        self.dead_letter_maxlen = _positive_int_env(
+        self.dead_letter_maxlen = positive_int_env(
             "ULTIMA_DATABASE_WRITER_DEAD_LETTER_MAXLEN",
             self.DEFAULT_DEAD_LETTER_MAXLEN,
             value=dead_letter_maxlen,
         )
-        queue_bytes = _positive_int_env(
+        queue_bytes = positive_int_env(
             "ULTIMA_DATABASE_WRITE_QUEUE_MAX_BYTES",
-            _positive_int_env(
+            positive_int_env(
                 "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES",
                 DatabaseWriteClient.MAX_COMMAND_BYTES,
             )
             * self.concurrency,
         )
-        queue_commands = _positive_int_env(
+        queue_commands = positive_int_env(
             "ULTIMA_DATABASE_WRITE_QUEUE_MAX_COMMANDS",
             self.batch_size * self.concurrency,
         )
@@ -1083,22 +1091,22 @@ class DatabaseWriterService:
         default_result_cache_entries = 2 * processes * max(
             queue_commands, self.batch_size * self.concurrency
         )
-        self.result_cache_max_entries = _positive_int_env(
+        self.result_cache_max_entries = positive_int_env(
             "ULTIMA_DATABASE_WRITE_RESULT_CACHE_MAX_ENTRIES",
             default_result_cache_entries,
             value=result_cache_max_entries,
         )
-        self.result_cache_max_bytes = _positive_int_env(
+        self.result_cache_max_bytes = positive_int_env(
             "ULTIMA_DATABASE_WRITE_RESULT_CACHE_MAX_BYTES",
             queue_bytes * processes,
             value=result_cache_max_bytes,
         )
-        self.dead_letter_max_bytes = _positive_int_env(
+        self.dead_letter_max_bytes = positive_int_env(
             "ULTIMA_DATABASE_WRITER_DEAD_LETTER_MAX_BYTES",
             queue_bytes,
             value=dead_letter_max_bytes,
         )
-        self.block_ms = _positive_int_env("block_ms", 1000, value=block_ms)
+        self.block_ms = positive_int_env("block_ms", 1000, value=block_ms)
         self._running = False
         self._last_reclaim_at = 0.0
         self._last_priority_reclaim_at = 0.0
@@ -1261,7 +1269,7 @@ class DatabaseWriterService:
                     continue
 
                 waiting: set[asyncio.Task[Any]] = set(active) | set(priority_active)
-                notify_keys = []
+                notify_keys: list[str] = []
                 if (
                     not recovering
                     and refill_ready
@@ -1445,9 +1453,9 @@ class DatabaseWriterService:
                 for partition in self.partitions
             ])
         summary = await self._client().xpending(stream, self.CONSUMER_GROUP)
-        if isinstance(summary, Mapping):
+        if is_mapping(summary):
             return int(summary.get("pending") or 0)
-        if isinstance(summary, Sequence) and summary:
+        if is_item_sequence(summary) and summary:
             return int(summary[0])
         return 0
 
@@ -1634,7 +1642,7 @@ class DatabaseWriterService:
                 cursor = getattr(self, "_dense_lane_cursor", 0)
                 self._dense_lane_cursor = (cursor + 1) % self.concurrency
                 lanes.append(((site, domain, lane[0][1].operation, cursor), lane))
-        tasks = {}
+        tasks: dict[asyncio.Task[None], tuple[int, int]] = {}
         for key, lane in lanes:
             lane_bytes = sum(sizes[entry_id] for entry_id, _ in lane)
             open_batch = self._open_lane_batches.get(key)
@@ -1705,10 +1713,10 @@ class DatabaseWriterService:
             tasks[task] = (len(lane), lane_bytes)
 
             def release_tail(
-                done,
-                key=key,
-                batch=open_batch,
-            ):
+                done: asyncio.Task[None],
+                key: WriterLaneKey = key,
+                batch: _OpenLaneBatch = open_batch,
+            ) -> None:
                 if self._lane_tails.get(key) is done:
                     del self._lane_tails[key]
                 for identity_key in self._task_identity_keys.pop(done, ()):
@@ -1736,7 +1744,7 @@ class DatabaseWriterService:
                 return domain, payload[key]
         if command.operation == DatabaseWriteOperation.UPSERT_USER:
             user_payload = payload.get("user")
-            if isinstance(user_payload, Mapping) and user_payload.get("id") is not None:
+            if is_mapping(user_payload) and user_payload.get("id") is not None:
                 return "user", user_payload["id"]
         return command.operation.value, target
 
@@ -2105,7 +2113,12 @@ class DatabaseWriterService:
             self.DEAD_LETTER_STREAM, fields, max_entries=self.dead_letter_maxlen,
             max_bytes=self.dead_letter_max_bytes, eviction_batch_size=self.batch_size)
 
-    async def _retry_failed_batch(self, commands, pending, exc: Exception):
+    async def _retry_failed_batch(
+        self,
+        commands: Sequence[DatabaseWriteCommand],
+        pending: Sequence[tuple[str, DatabaseWriteCommand]],
+        exc: Exception,
+    ) -> list[tuple[str, DatabaseWriteCommand]]:
         """Count a failed attempt for every command; return those to retry."""
         run_ids = sorted({
             str(value)
@@ -2121,7 +2134,7 @@ class DatabaseWriterService:
             exc,
             exc_info=exc,
         )
-        retry = []
+        retry: list[tuple[str, DatabaseWriteCommand]] = []
         for entry_id, command in pending:
             if not await self._record_failure(entry_id, command, exc):
                 retry.append((entry_id, command))
@@ -2193,7 +2206,7 @@ class DatabaseWriterService:
             return
         client = self._client()
         async with client.pipeline(transaction=True) as pipe:
-            for entry_id, command_id in entries:
+            for _entry_id, command_id in entries:
                 pipe.hdel(self.ATTEMPTS_KEY, command_id)
             await self._queue_ack(pipe, [entry_id for entry_id, _ in entries])
             await pipe.execute()

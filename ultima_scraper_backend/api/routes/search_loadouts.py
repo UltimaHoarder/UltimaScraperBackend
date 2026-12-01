@@ -19,6 +19,8 @@ from ultima_scraper_db_archive.global_db import (
     get_global_session,
 )
 
+from ...helpers.json_values import is_dict
+
 router = APIRouter(prefix="/search-loadouts", tags=["search-loadouts"])
 
 _LEGACY_SETTINGS_BACKEND = "search_loadouts"
@@ -83,7 +85,7 @@ def _parse_filters(raw: str) -> dict[str, Any]:
         parsed = json.loads(raw or "{}")
     except json.JSONDecodeError:
         parsed = {}
-    if isinstance(parsed, dict):
+    if is_dict(parsed):
         return cast(dict[str, Any], parsed)
     return {}
 
@@ -230,21 +232,21 @@ def _migrate_legacy_if_needed(session: Any) -> None:
             doc = json.loads(blob_row.value)
         except json.JSONDecodeError:
             doc = {}
-        if isinstance(doc, dict):
+        if is_dict(doc):
             doc_data = cast(dict[str, Any], doc)
             types_blob = doc_data.get("types")
-            if isinstance(types_blob, dict):
+            if is_dict(types_blob):
                 types_blob_data = cast(dict[str, Any], types_blob)
                 for loadout_type in LoadoutType:
                     bucket = types_blob_data.get(loadout_type.value)
-                    if not isinstance(bucket, dict):
+                    if not is_dict(bucket):
                         continue
                     bucket_data = cast(dict[str, Any], bucket)
                     items = bucket_data.get("items")
-                    if isinstance(items, dict):
+                    if is_dict(items):
                         items_data = cast(dict[str, Any], items)
                         for name, payload in items_data.items():
-                            if not isinstance(payload, dict):
+                            if not is_dict(payload):
                                 continue
                             payload_data = cast(dict[str, Any], payload)
                             exists_row = session.exec(

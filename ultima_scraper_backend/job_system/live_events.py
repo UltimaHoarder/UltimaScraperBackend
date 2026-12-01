@@ -18,10 +18,13 @@ import queue
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session
+
+if TYPE_CHECKING:
+    from redis import Redis
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +80,18 @@ def _after_rollback(session: Session) -> None:
 class RedisPublisher:
     """Hand committed batches to one background thread that pipelines them."""
 
-    def __init__(self, *, url=None, host=None, port=6379, db=0, password=None):
+    def __init__(
+        self,
+        *,
+        url: str | None = None,
+        host: str | None = None,
+        port: int = 6379,
+        db: int = 0,
+        password: str | None = None,
+    ) -> None:
         self.pid = os.getpid()
-        self._connection = {"url": url, "host": host, "port": port, "db": db, "password": password}
+        self._url, self._host, self._port = url, host, port
+        self._db, self._password = db, password
         self._queue: queue.Queue[list[dict[str, Any]]] = queue.Queue(MAX_QUEUED_BATCHES)
         self.dropped = 0
         self._thread = threading.Thread(target=self._run, name="live-task-events", daemon=True)
@@ -91,15 +103,17 @@ class RedisPublisher:
         except queue.Full:
             self.dropped += len(payloads)
 
-    def _client(self):
+    def _client(self) -> Redis:
         import redis as sync_redis
 
-        options = {"socket_timeout": 2.0, "socket_connect_timeout": 2.0}
-        if self._connection["url"]:
-            return sync_redis.Redis.from_url(self._connection["url"], **options)
+        if self._url:
+            return sync_redis.Redis.from_url(
+                self._url, socket_timeout=2.0, socket_connect_timeout=2.0
+            )
         return sync_redis.Redis(
-            host=self._connection["host"], port=self._connection["port"],
-            db=self._connection["db"], password=self._connection["password"] or None, **options,
+            host=self._host or "localhost", port=self._port, db=self._db,
+            password=self._password or None,
+            socket_timeout=2.0, socket_connect_timeout=2.0,
         )
 
     def _run(self) -> None:

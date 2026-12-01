@@ -29,6 +29,7 @@ from ultima_scraper_db_archive import (
 
 from ultima_scraper_backend.helpers.background_tasks import spawn_background_task
 
+from ...helpers.json_values import is_dict, is_json_array
 from ..factory import MultiSiteDatabaseManager
 
 logger = logging.getLogger(__name__)
@@ -840,11 +841,11 @@ async def fetch_socials(user: object) -> list[dict[str, Any]]:
     except Exception as exc:
         logger.debug("Failed to fetch socials for user: %s", exc, exc_info=True)
         return []
-    if not isinstance(result, list):
+    if not is_json_array(result):
         return []
     socials: list[dict[str, Any]] = []
-    for item in cast(list[Any], result):
-        if isinstance(item, dict):
+    for item in result:
+        if is_dict(item):
             socials.append(cast(dict[str, Any], item))
     return socials
 

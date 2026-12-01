@@ -41,10 +41,10 @@ NOTIFICATION_ENTRY_BYTES = 2 * NOTIFICATION_ID_BYTES  # List plus membership set
 
 
 def notification_capacity() -> int:
-    from ..database.write_queue import _positive_int_env
+    from ..database.write_queue import positive_int_env
 
-    count = _positive_int_env("ULTIMA_JOB_NOTIFICATION_MAX_COUNT", 1000)
-    size = _positive_int_env(
+    count = positive_int_env("ULTIMA_JOB_NOTIFICATION_MAX_COUNT", 1000)
+    size = positive_int_env(
         "ULTIMA_JOB_NOTIFICATION_MAX_BYTES", 1000 * NOTIFICATION_ENTRY_BYTES
     )
     if size < NOTIFICATION_ENTRY_BYTES:
@@ -263,7 +263,7 @@ async def claim_task(
         keys = [*keys, route_reservations_key, route_queue_key, route_owners_key]
         args.extend((route_member, route_owner))
     args.append(datetime.now(UTC).isoformat())
-    return bool(await storage._client().eval(_CLAIM, len(keys), *keys, *args))
+    return bool(await storage.redis_client().eval(_CLAIM, len(keys), *keys, *args))
 
 
 async def terminal_task(
@@ -275,7 +275,7 @@ async def terminal_task(
     manifest_id = (
         attempt.manifest_id
         if attempt
-        else await storage._client().hget(
+        else await storage.redis_client().hget(
             storage.JOB_STATE_KEY.format(job_id=job_id), "mps_task_manifest"
         )
         or ""
@@ -314,7 +314,7 @@ async def terminal_task(
 
 
 async def notify_complete(storage: Any, job_id: str) -> None:
-    await storage._client().eval(
+    await storage.redis_client().eval(
         _NOTIFY_COMPLETE,
         10,
         storage.JOB_STATE_KEY.format(job_id=job_id),
@@ -341,7 +341,7 @@ async def record_refill_event(
     details: dict[str, int | float | str] | None = None,
 ) -> None:
     """Record one bounded, timestamped MPS refill-stage observation."""
-    client = storage._client()
+    client = storage.redis_client()
     try:
         await client.eval(
             """
@@ -416,7 +416,7 @@ async def sync_runtime_settings(client: Any, settings: Any) -> None:
 
 
 async def task_stats(storage: Any, job_id: str) -> dict[str, Any]:
-    values = await storage._client().eval(
+    values = await storage.redis_client().eval(
         _STATS,
         6,
         storage.JOB_STATE_KEY.format(job_id=job_id),
@@ -441,7 +441,7 @@ async def task_stats(storage: Any, job_id: str) -> dict[str, Any]:
             strict=True,
         )
     )
-    types = await storage._client().hget(
+    types = await storage.redis_client().hget(
         storage.JOB_STATE_KEY.format(job_id=job_id), "mps_task_type_counts"
     )
     return {
@@ -662,7 +662,7 @@ async def release_unpublished(
             ]
         )
         args.append(task.task_id)
-    await storage._client().eval(_RELEASE_UNPUBLISHED, len(keys), *keys, *args)
+    await storage.redis_client().eval(_RELEASE_UNPUBLISHED, len(keys), *keys, *args)
 
 
 _RETAIN_STATE = """
@@ -679,7 +679,7 @@ async def retain_task_state(
     """Keep an MPS window until archive-before-purge, including during outages."""
     from .ordinary_edit import current, lock_key
 
-    client = storage._client()
+    client = storage.redis_client()
     owner = current(job_id)
     if owner is not None:
         await client.register_script("""
@@ -725,7 +725,7 @@ async def retain_deferred(
     storage: Any, job_id: str, key: str, *, pipe: Any = None
 ) -> None:
     """A normal job sharing a dedup key must not expire an MPS wakeup index."""
-    client = storage._client()
+    client = storage.redis_client()
     await client.register_script(_RETAIN_DEFERRED)(
         keys=[storage.JOB_STATE_KEY.format(job_id=job_id), key],
         args=[storage.task_state_ttl, DEFERRED_RETENTION_MEMBER],
@@ -748,6 +748,6 @@ async def remove_deferred(storage: Any, key: str, *members: str) -> None:
             [DEFERRED_RETENTION_MEMBER, *members],
         )
         return
-    await storage._client().eval(
+    await storage.redis_client().eval(
         _REMOVE_DEFERRED, 1, key, DEFERRED_RETENTION_MEMBER, *members
     )

@@ -287,13 +287,13 @@ def freeze_graph(
 
 
 def retry_batch_limits(job_config: dict[str, Any] | None = None) -> tuple[int, int]:
-    from .write_queue import DatabaseWriteClient, _positive_int_env
+    from .write_queue import DatabaseWriteClient, positive_int_env
 
     if job_config and job_config.get("metadata", {}).get("durable_job_kind") == "ordinary":
         from ..api.routes.job_central_store import central_task_insert_batch_size
         from ..api.routes.jobs import _central_task_insert_max_bytes
 
-        return central_task_insert_batch_size(), _positive_int_env(
+        return central_task_insert_batch_size(), positive_int_env(
             "ULTIMA_JOB_RETRY_BATCH_MAX_BYTES", 0
         ) or _central_task_insert_max_bytes()
 
@@ -303,9 +303,9 @@ def retry_batch_limits(job_config: dict[str, Any] | None = None) -> tuple[int, i
     metadata: dict[str, Any] = (job_config or {}).get("metadata") or {}
     return (
         window_policy(metadata, JobStorage).replacement_rows,
-        _positive_int_env(
+        positive_int_env(
             "ULTIMA_MPS_RETRY_BATCH_MAX_BYTES",
-            _positive_int_env("ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES),
+            positive_int_env("ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES),
         ),
     )
 
@@ -435,9 +435,9 @@ def copy_graph_page(session: Any, source: Any, target: Any, state: dict[str, Any
         task_json = json.dumps(payload)
         task_bytes = len(task_json.encode("utf-8"))
         if target_config.get("metadata", {}).get("durable_job_kind") == "ordinary":
-            from .write_queue import DatabaseWriteClient, _positive_int_env
+            from .write_queue import DatabaseWriteClient, positive_int_env
 
-            input_limit = _positive_int_env("ULTIMA_JOB_TASK_INPUT_MAX_BYTES", 0) or _positive_int_env(
+            input_limit = positive_int_env("ULTIMA_JOB_TASK_INPUT_MAX_BYTES", 0) or positive_int_env(
                 "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES
             )
             if task_bytes > input_limit:

@@ -1272,7 +1272,7 @@ class BackendManager(ContentPersistenceMixin):
         if isinstance(value, datetime):
             return value.isoformat()
         raw = getattr(value, "__raw__", None)
-        if isinstance(raw, dict):
+        if is_dict(raw):
             return BackendManager._serialize_worker_api_argument(raw)
         model_dump = getattr(value, "model_dump", None)
         if callable(model_dump):
@@ -1931,7 +1931,7 @@ class BackendManager(ContentPersistenceMixin):
             }
 
         raw_value = cast(Any, getattr(value, "__raw__", None))
-        if isinstance(raw_value, dict):
+        if is_dict(raw_value):
             return BackendManager._serialize_api_value(raw_value)
 
         model_dump = getattr(value, "model_dump", None)
@@ -2085,8 +2085,8 @@ class BackendManager(ContentPersistenceMixin):
                 logger.exception("get_lists failed for site=%s", site_key)
                 return BackendResult(False, f"get_lists failed: {exc}")
             payload: Any
-            if isinstance(records, list):
-                payload = cast(list[Any], records)[:limit_int]
+            if is_json_array(records):
+                payload = records[:limit_int]
                 message = f"Fetched {len(payload)} lists."
             else:
                 payload = records
@@ -2135,8 +2135,8 @@ class BackendManager(ContentPersistenceMixin):
                 return BackendResult(False, f"get_subscriptions failed: {exc}")
 
             payload: Any
-            if isinstance(subs, list):
-                limited = cast(list[Any], subs)[:limit_int]
+            if is_json_array(subs):
+                limited = subs[:limit_int]
                 payload = [self._summarise_subscription(item) for item in limited]
                 message = f"Fetched {len(payload)} subscriptions."
             else:
@@ -2171,9 +2171,9 @@ class BackendManager(ContentPersistenceMixin):
                 return BackendResult(False, f"get_transactions failed: {exc}")
 
             payload: Any
-            if isinstance(results, list):
+            if is_json_array(results):
                 payload = cast(list[Any], results)[:limit_int]
-            elif isinstance(results, dict):
+            elif is_dict(results):
                 result_dict = cast(dict[str, Any], results)
                 list_candidates: tuple[Any, ...] = (
                     result_dict.get("list"),
@@ -2181,16 +2181,16 @@ class BackendManager(ContentPersistenceMixin):
                     result_dict.get("data"),
                 )
                 for candidate in list_candidates:
-                    if isinstance(candidate, list):
-                        payload = cast(list[Any], candidate)[:limit_int]
+                    if is_json_array(candidate):
+                        payload = candidate[:limit_int]
                         break
                 else:
                     payload = result_dict
             else:
                 payload = cast(Any, results)
 
-            if isinstance(payload, list):
-                payload_list = cast(list[Any], payload)
+            if is_json_array(payload):
+                payload_list = payload
                 message = f"Fetched {len(payload_list)} transactions."
             else:
                 message = "Transactions fetched."
@@ -2225,8 +2225,8 @@ class BackendManager(ContentPersistenceMixin):
                 return BackendResult(False, f"get_chats failed: {exc}")
 
             payload: Any
-            if isinstance(chats, list):
-                chat_items = cast(list[Any], chats)
+            if is_json_array(chats):
+                chat_items = chats
                 chat_list: list[dict[str, Any]] = []
                 for chat in chat_items:
                     chat_obj = cast(ChatLike, chat)
@@ -2288,8 +2288,8 @@ class BackendManager(ContentPersistenceMixin):
                 return BackendResult(False, f"search_chats failed: {exc}")
 
             payload: Any
-            if isinstance(chats, list):
-                chat_items = cast(list[Any], chats)
+            if is_json_array(chats):
+                chat_items = chats
                 chat_list: list[dict[str, Any]] = []
                 for chat in chat_items:
                     chat_obj = cast(ChatLike, chat)
@@ -2368,7 +2368,7 @@ class BackendManager(ContentPersistenceMixin):
                 return BackendResult(False, f"get_messages failed: {exc}")
 
             payload: Any
-            if isinstance(messages, list):
+            if is_json_array(messages):
                 message_list: list[dict[str, Any]] = []
                 for msg in messages[:limit_int]:
                     # Use helper to extract content fields (reduces duplication)
@@ -2429,8 +2429,8 @@ class BackendManager(ContentPersistenceMixin):
                 return BackendResult(False, f"get_paid_content failed: {exc}")
 
             payload: Any
-            if isinstance(paid, list):
-                paid_items = cast(list[Any], paid)
+            if is_json_array(paid):
+                paid_items = paid
                 content_list: list[dict[str, Any]] = []
                 for item in paid_items[:limit_int]:
                     # Use helper to extract content fields (reduces duplication and # type: ignore)
@@ -2473,8 +2473,8 @@ class BackendManager(ContentPersistenceMixin):
                 return BackendResult(False, f"get_mass_message_stats failed: {exc}")
 
             payload = self._serialize_api_value(stats)
-            if isinstance(payload, list):
-                limited = cast(list[Any], payload)[:limit_int]
+            if is_json_array(payload):
+                limited = payload[:limit_int]
                 return BackendResult(
                     True,
                     f"Fetched {len(limited)} mass message stats.",
@@ -2551,8 +2551,8 @@ class BackendManager(ContentPersistenceMixin):
                 return BackendResult(False, f"{method_name} failed: {exc}")
 
             payload: Any
-            if isinstance(users, list):
-                user_rows = cast(list[Any], users)[:limit_int]
+            if is_json_array(users):
+                user_rows = users[:limit_int]
                 payload = [
                     (
                         summarize_user(user)

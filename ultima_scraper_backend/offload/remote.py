@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -119,7 +119,7 @@ class Offload:
 @asynccontextmanager
 async def open_offload(
     config: UltimaScraperCollectionConfig, redis: Any
-) -> AsyncIterator[Offload | None]:
+) -> AsyncGenerator[Offload | None]:
     """Owners to hand files to, or None when this backend can store them itself."""
     if await asyncio.to_thread(has_usable_download_root, config.settings.download_setup):
         yield None

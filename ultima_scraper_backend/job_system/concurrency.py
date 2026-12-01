@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -135,7 +135,7 @@ class DownloadLockManager:
         holder: str,
         lock_type: LockType = LockType.DOWNLOAD,
         timeout: float | None = None,
-    ) -> AsyncIterator[LockInfo]:
+    ) -> AsyncGenerator[LockInfo]:
         """
         Acquire a lock for the given key.
 

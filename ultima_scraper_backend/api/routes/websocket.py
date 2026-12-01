@@ -23,6 +23,7 @@ from ultima_scraper_api.managers.redis.connection import RedisManager as ApiRedi
 from ...config import UltimaScraperCollectionConfig
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.threads import run_database_call
+from ...helpers.json_values import is_dict
 from ...models.backend import BackendInstance
 from ...redis_channels import (
     AUTH_EVENTS_CHANNEL,
@@ -69,7 +70,7 @@ def _redis_pubsub(redis_manager: object) -> Any:
 
 
 def _normalize_pubsub_message(message: object) -> dict[str, Any] | None:
-    if not isinstance(message, dict):
+    if not is_dict(message):
         return None
     return cast(dict[str, Any], message)
 
@@ -363,7 +364,7 @@ async def _send_log_history(
             event_payload = json.loads(raw)
         except json.JSONDecodeError:
             continue
-        if not isinstance(event_payload, dict):
+        if not is_dict(event_payload):
             continue
         event_data = cast(dict[str, JsonValue], event_payload)
         await websocket.send_json(_build_ws_log_event(event_data))

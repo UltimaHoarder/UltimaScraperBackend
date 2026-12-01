@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from ..database.write_queue import DatabaseWriteClient, _positive_int_env
+from ..database.write_queue import DatabaseWriteClient, positive_int_env
 from ..redis_channels import KEY_PREFIX
 
 LEDGER_KEY = f"{KEY_PREFIX}:jobs:headers:budget"
@@ -41,20 +41,20 @@ class HeaderPolicy:
 
 
 def policy() -> HeaderPolicy:
-    total_bytes = _positive_int_env(
+    total_bytes = positive_int_env(
         "ULTIMA_JOB_RUNTIME_MAX_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES
     )
-    header_bytes = _positive_int_env(
+    header_bytes = positive_int_env(
         "ULTIMA_JOB_RUNTIME_HEADER_MAX_BYTES",
-        min(total_bytes, _positive_int_env(
+        min(total_bytes, positive_int_env(
             "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES
         )),
     )
     return HeaderPolicy(
-        _positive_int_env("ULTIMA_JOB_RUNTIME_MAX_HEADERS", 1000),
+        positive_int_env("ULTIMA_JOB_RUNTIME_MAX_HEADERS", 1000),
         total_bytes,
         header_bytes,
-        _positive_int_env("ULTIMA_JOB_RUNTIME_METADATA_MAX_BYTES", max(1, min(4096, header_bytes // 2))),
+        positive_int_env("ULTIMA_JOB_RUNTIME_METADATA_MAX_BYTES", max(1, min(4096, header_bytes // 2))),
     )
 
 
@@ -95,14 +95,14 @@ async def check(pipe: Any, storage: Any, job_id: str, payload: str) -> int:
     existing_size = int(await pipe.strlen(config_key))
     if not existing_size:
         if indexed is None and max(count, indexed_count) >= limits.count:
-            await defer(storage._client(), job_id, "header count")
+            await defer(storage.redis_client(), job_id, "header count")
         # A bounded reconciliation pass charges headers from older releases or
         # a lost ledger before new admissions can spend their unknown bytes.
         if old is None and indexed is None and count < indexed_count:
-            await defer(storage._client(), job_id, "existing header accounting")
+            await defer(storage.redis_client(), job_id, "existing header accounting")
     total = occupied + size - old_size
     if total > limits.bytes and size > (old_size if old is not None else existing_size + limits.metadata_bytes):
-        await defer(storage._client(), job_id, "configuration bytes")
+        await defer(storage.redis_client(), job_id, "configuration bytes")
     return size
 
 
@@ -225,7 +225,7 @@ def release(pipe: Any, job_id: str) -> None:
 
 async def reconcile(storage: Any, *, limit: int) -> None:
     """Charge one index page without reading configuration payloads into Python."""
-    client = storage._client()
+    client = storage.redis_client()
     after = max(0, int(await client.get(CURSOR_KEY) or 0))
     ids = await client.zrange(storage.JOB_INDEX_KEY, after, after + limit - 1)
     for raw_id in ids:

@@ -12,7 +12,7 @@ import os
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -24,7 +24,7 @@ LARGE_MAX = 256
 
 
 @contextmanager
-def _thumbnail_output_lock(output_path: Path) -> Iterator[None]:
+def _thumbnail_output_lock(output_path: Path) -> Generator[None]:
     """Serialize generation of one cached thumbnail across API workers."""
 
     lock_path = output_path.with_suffix(f"{output_path.suffix}.lock")

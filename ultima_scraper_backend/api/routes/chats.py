@@ -43,6 +43,7 @@ from ultima_scraper_db_archive import (
 from ...content_persistence import resolve_usapi_media_size
 from ...database.helpers.user_sync import schedule_user_sync
 from ...helpers.background_tasks import spawn_background_task
+from ...helpers.json_values import is_dict
 from ...manager import BackendManager
 from ...redis_events import JsonValue, publish_ws_event
 from ..dependencies import get_backend_instance, get_backend_manager
@@ -391,7 +392,7 @@ def _save_media_to_db(
                     new_url = files.full.url
             elif hasattr(media, "source") and media.source:
                 source = cast(object, media.source)
-                if isinstance(source, dict):
+                if is_dict(source):
                     source_map = _stringify_mapping(
                         cast(Mapping[Any, Any], source)
                     )
@@ -412,7 +413,7 @@ def _save_media_to_db(
                 url = files.full.url
         elif hasattr(media, "source") and media.source:
             source = cast(object, media.source)
-            if isinstance(source, dict):
+            if is_dict(source):
                 source_map = _stringify_mapping(cast(Mapping[Any, Any], source))
                 raw_url = source_map.get("source") or source_map.get("url")
                 url = raw_url if isinstance(raw_url, str) else None
@@ -996,7 +997,7 @@ async def _fetch_single_page_chats(
         link = APIRoutes().list_chats(limit=limit, offset=offset)
         result = await auth.auth_session.json_request(link)  # type: ignore[union-attr]
 
-        result_dict = cast(dict[str, Any], result) if isinstance(result, dict) else None
+        result_dict = cast(dict[str, Any], result) if is_dict(result) else None
         items = (
             cast(list[dict[str, Any]], result_dict.get("list", []))
             if result_dict
@@ -1036,7 +1037,7 @@ async def _fetch_single_page_messages(
         )
         result = await user.get_requester().json_request(link)  # type: ignore[union-attr]
 
-        result_dict = cast(dict[str, Any], result) if isinstance(result, dict) else None
+        result_dict = cast(dict[str, Any], result) if is_dict(result) else None
         items = (
             cast(list[dict[str, Any]], result_dict.get("list", []))
             if result_dict
@@ -1437,7 +1438,7 @@ async def send_message(
             )
 
         # Send the message
-        auth_obj = cast(Any, auth)
+        auth_obj = auth
         result = await auth_obj.send_message(
             to_user_id=user_id,
             text=request.text,
@@ -1445,14 +1446,14 @@ async def send_message(
             lockedText=request.locked_text,
         )
 
-        if isinstance(result, dict):
+        if is_dict(result):
             result_data = cast(dict[str, Any], result)
             error_message = result_data.get("message", "Unknown error")
         else:
             result_data = {}
             error_message = None
 
-        if isinstance(result, dict) and "error" in result_data:
+        if is_dict(result) and "error" in result_data:
             return SendMessageResponse(
                 success=False,
                 error=str(error_message),
@@ -1669,7 +1670,7 @@ async def buy_message(
             )
 
         user = None
-        auth_obj = cast(Any, auth)
+        auth_obj = auth
         if hasattr(auth_obj, "find_user"):
             user = auth_obj.find_user(user_id)
         if not user and hasattr(auth_obj, "get_user"):
@@ -1762,10 +1763,10 @@ async def buy_message(
                 success=False, error="Message does not support PPV purchase"
             )
 
-        if isinstance(result, dict) and "error" in result:
+        if is_dict(result) and "error" in result:
             result_map = _stringify_mapping(cast(Mapping[Any, Any], result))
             error_value = result_map.get("error")
-            if isinstance(error_value, dict):
+            if is_dict(error_value):
                 error_map = _stringify_mapping(cast(Mapping[Any, Any], error_value))
                 code = str(error_map.get("code", "") or "")
                 detail = str(error_map.get("message", "Purchase failed"))
@@ -1896,7 +1897,7 @@ async def like_message(
             result = await cast(Any, like_message)()
         else:
             # Fallback: direct requester call
-            requester = cast(Any, auth).get_requester()
+            requester = auth.get_requester()
             like_url = f"https://onlyfans.com/api2/v2/messages/{message_id}/like"
             # Check current liked state from DB to determine method
             currently_liked = False
@@ -1916,10 +1917,10 @@ async def like_message(
                 like_url, method=method, payload={"withUserId": user_id}
             )
 
-        if isinstance(result, dict) and "error" in result:
+        if is_dict(result) and "error" in result:
             result_map = _stringify_mapping(cast(Mapping[Any, Any], result))
             error_msg = result_map.get("error", {})
-            if isinstance(error_msg, dict):
+            if is_dict(error_msg):
                 error_map = _stringify_mapping(cast(Mapping[Any, Any], error_msg))
                 detail = str(error_map.get("message", "Like toggle failed"))
             else:

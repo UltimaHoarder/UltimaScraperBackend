@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from ...database import job_history
 from ...database.mps_manifest import MPSManifestStore, mps_task_id
 from ...database.threads import run_database_call
-from ...database.write_queue import _positive_int_env
+from ...database.write_queue import positive_int_env
 from ...job_system import JobStorage, Task
 from ...job_system.storage import TaskLoadLimitExceeded
 
@@ -134,7 +134,7 @@ async def task_page(
     if plan is None:
         raise HTTPException(404, f"Job {job_id} not found")
     materialized = (
-        await storage._client().hget(
+        await storage.redis_client().hget(
             storage.JOB_STATE_KEY.format(job_id=job_id), "materialized_tasks"
         )
         if storage
@@ -169,7 +169,7 @@ async def task_page(
         else "ULTIMA_MPS"
     )
     scan_budget = (
-        _positive_int_env(
+        positive_int_env(
             f"{resource}_TASK_PAGE_SCAN_MAX_TASKS",
             limit * JobStorage.TASK_PAGE_SCAN_MULTIPLIER,
         )

@@ -41,6 +41,7 @@ from ultima_scraper_backend.ultima_control.redis_service import (
 )
 
 from ....database.write_queue import DatabaseWriteOperation, stable_command_id
+from ....helpers.json_values import is_dict, is_json_array
 from ....offload import placement
 from ....offload.client import OffloadError
 from ...download_manager import (
@@ -969,11 +970,11 @@ def _resolve_auth(task: Task, site_api: Any, db_manager: Any) -> tuple[Any, int 
     if authed is None:
         fallback_auth = None
         auth_collection = cast(Any, getattr(site_api, "auths", None))
-        if isinstance(auth_collection, dict):
-            auth_values = cast(dict[Any, Any], auth_collection).values()
+        if is_dict(auth_collection):
+            auth_values = auth_collection.values()
             fallback_auth = next(iter(auth_values), None)
-        elif isinstance(auth_collection, list):
-            auth_list = cast(list[Any], auth_collection)
+        elif is_json_array(auth_collection):
+            auth_list = auth_collection
             fallback_auth = auth_list[0] if auth_list else None
 
         if fallback_auth is None:

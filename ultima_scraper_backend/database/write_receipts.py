@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -225,7 +225,7 @@ def receipt_batch(
     commands: Sequence[DatabaseWriteCommand],
     results: dict[str, dict[str, Any]],
     *, timing: dict[str, float] | None = None,
-) -> Iterator[list[DatabaseWriteCommand]]:
+) -> Generator[list[DatabaseWriteCommand]]:
     """Return unapplied commands and stage their receipts before caller commit.
 
     The caller owns this transaction and must not commit inside the block.

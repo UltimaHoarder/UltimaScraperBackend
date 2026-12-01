@@ -7,6 +7,7 @@ from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends
 
+from ...helpers.json_values import is_json_array, is_mapping
 from ...models.backend import BackendInstance
 from ..dependencies import get_backend_instance
 
@@ -29,14 +30,14 @@ async def _await_redis_call(result: object) -> Any:
 
 async def _redis_keys(redis: Any, pattern: str) -> list[str]:
     raw_keys = await _await_redis_call(redis.keys(pattern))
-    if not isinstance(raw_keys, list):
+    if not is_json_array(raw_keys):
         return []
     return [_decode_redis_text(key) for key in cast(list[object], raw_keys)]
 
 
 async def _redis_hgetall(redis: Any, key: str) -> dict[object, object]:
     raw_hash = await _await_redis_call(redis.hgetall(key))
-    if isinstance(raw_hash, Mapping):
+    if is_mapping(raw_hash):
         return {
             mapping_key: mapping_value
             for mapping_key, mapping_value in cast(
@@ -55,7 +56,7 @@ async def _redis_smembers(redis: Any, key: str) -> set[object]:
 
 async def _redis_lrange(redis: Any, key: str, start: int, end: int) -> list[object]:
     raw_items = await _await_redis_call(redis.lrange(key, start, end))
-    if isinstance(raw_items, list):
+    if is_json_array(raw_items):
         return cast(list[object], raw_items)
     return []
 

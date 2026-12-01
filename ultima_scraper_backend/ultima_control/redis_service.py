@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 
 from ultima_scraper_backend.redis.client import RedisManager
 
+from ..helpers.json_values import is_dict
+
 logger = logging.getLogger(__name__)
 
 class RedisService:
@@ -116,7 +118,7 @@ class RedisService:
 
     @staticmethod
     def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
-        return isinstance(value, dict)
+        return is_dict(value)
 
     @staticmethod
     def _load_json_dict(data: str) -> dict[str, object] | None:

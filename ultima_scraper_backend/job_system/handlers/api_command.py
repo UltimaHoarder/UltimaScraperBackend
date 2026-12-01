@@ -34,7 +34,12 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
-from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_dict,
+    is_json_array,
+    is_json_object,
+    is_mapping,
+)
 
 if TYPE_CHECKING:
     from ultima_scraper_api import auth_types
@@ -86,7 +91,7 @@ def _serialize_api_value_inner(value: Any, seen: set[int]) -> Any:
         return {"__worker_bytes__": base64.b64encode(value).decode("ascii")}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_serialize_api_value_inner(item, seen) for item in value]
-    if isinstance(value, Mapping):
+    if is_mapping(value):
         value_id = id(value)
         if value_id in seen:
             return None
@@ -102,7 +107,7 @@ def _serialize_api_value_inner(value: Any, seen: set[int]) -> Any:
     seen.add(value_id)
 
     raw_value = getattr(value, "__raw__", None)
-    if isinstance(raw_value, Mapping):
+    if is_mapping(raw_value):
         return _serialize_api_value_inner(raw_value, seen)
 
     model_dump = getattr(value, "model_dump", None)
@@ -126,7 +131,7 @@ def _serialize_api_value_inner(value: Any, seen: set[int]) -> Any:
             logger.debug("Ignoring a failure in _serialize_api_value_inner", exc_info=True)
 
     attributes = getattr(value, "__dict__", None)
-    if isinstance(attributes, dict):
+    if is_dict(attributes):
         sensitive_keys = {
             "api", "api_instance", "auth", "authed", "auth_session",
             "authorization", "cookie", "credentials", "email", "password",
@@ -181,7 +186,7 @@ def _decode_worker_api_value(value: Any) -> Any:
         from ultima_scraper_api.apis.onlyfans.classes.only_drm import DRMMedia
 
         data = value.get("value")
-        if not isinstance(data, dict):
+        if not is_dict(data):
             raise ValueError("Malformed DRM media argument")
         return DRMMedia(**data)
     return {str(key): _decode_worker_api_value(item) for key, item in value.items()}
@@ -370,7 +375,7 @@ async def _invoke_api_method(
     args: dict[str, Any],
 ) -> dict[str, Any]:
     target_ref = args.get("target")
-    if not isinstance(target_ref, Mapping):
+    if not is_mapping(target_ref):
         raise InvalidValueTypeError("API method invocation requires a target")
     target_kind = str(target_ref.get("kind") or "")
     method_name = str(args.get("method") or "")
@@ -388,7 +393,7 @@ async def _invoke_api_method(
 
     call_args = _decode_worker_api_value(args.get("args") or [])
     call_kwargs = _decode_worker_api_value(args.get("kwargs") or {})
-    if not isinstance(call_args, list) or not isinstance(call_kwargs, dict):
+    if not is_json_array(call_args) or not is_dict(call_kwargs):
         raise InvalidValueTypeError("API method arguments must be JSON arrays and objects")
 
     if target_kind in {"auth_session", "requester"} and method_name in {
@@ -487,16 +492,16 @@ def _supported_kwargs(method: Callable[..., Any], kwargs: dict[str, Any]) -> dic
 
 def _iter_auths(api: Any) -> list[auth_types]:
     auths = getattr(api, "auths", None)
-    if isinstance(auths, dict):
+    if is_dict(auths):
         return cast(list["auth_types"], list(cast(Any, auths).values()))
-    if isinstance(auths, list):
+    if is_json_array(auths):
         return cast(list["auth_types"], auths)
     return []
 
 
 def _format_content_item(item: Any, content_type: str) -> dict[str, Any]:
     """Format content item (post/message) for JSON response."""
-    if isinstance(item, Mapping):
+    if is_mapping(item):
         # Some sites (Fansly's paid content) return the site's JSON as is.
         return cast(dict[str, Any], _serialize_api_value(item))
 
@@ -611,8 +616,8 @@ async def _get_lists(
         raise RuntimeError(f"get_lists failed: {exc}") from exc
 
     payload: Any
-    if isinstance(records, list):
-        payload = cast(list[Any], records)[:limit_int]
+    if is_json_array(records):
+        payload = records[:limit_int]
         message = f"Fetched {len(payload)} lists."
     else:
         payload = records
@@ -646,9 +651,9 @@ async def _get_subscriptions(
         )
         raise RuntimeError(f"get_subscriptions failed: {exc}") from exc
 
-    if not isinstance(subs, list):
+    if not is_json_array(subs):
         return {"subscriptions": subs}
-    subscriptions = cast(list[Any], subs)
+    subscriptions = subs
 
     # Filter by type
     if sub_type == "active":
@@ -695,9 +700,9 @@ async def _get_transactions(
         )
         raise RuntimeError(f"get_transactions failed: {exc}") from exc
 
-    if not isinstance(transactions, list):
+    if not is_json_array(transactions):
         return {"transactions": transactions}
-    transactions_list = cast(list[Any], transactions)
+    transactions_list = transactions
 
     return {
         "transactions": transactions_list[:limit_int],
@@ -726,9 +731,9 @@ async def _get_chats(
         )
         raise RuntimeError(f"get_chats failed: {exc}") from exc
 
-    if not isinstance(chats, list):
+    if not is_json_array(chats):
         return {"chats": chats}
-    chat_list = cast(list[Any], chats)
+    chat_list = chats
 
     return {"chats": chat_list[:limit_int], "count": len(chat_list)}
 
@@ -745,7 +750,7 @@ async def _fetch_chats(
         chats = await _invoke_auth_method(
             authed, "get_chats", limit=limit + offset, **kwargs
         )
-        return cast(list[Any], chats)[offset:] if isinstance(chats, list) else chats
+        return chats[offset:] if is_json_array(chats) else chats
     return await _invoke_auth_method(
         authed, "get_chats", limit=limit, offset=offset, **kwargs
     )
@@ -778,9 +783,9 @@ async def _search_chats(
         )
         raise RuntimeError(f"search_chats failed: {exc}") from exc
 
-    if not isinstance(chats, list):
+    if not is_json_array(chats):
         return {"chats": chats, "query": query}
-    chat_list = cast(list[Any], chats)[:limit_int]
+    chat_list = chats[:limit_int]
     return {"chats": chat_list, "query": query, "count": len(chat_list)}
 
 
@@ -835,9 +840,9 @@ async def _get_messages(
         )
         raise RuntimeError(f"Failed to get messages: {exc}") from exc
 
-    if not isinstance(messages, list):
+    if not is_json_array(messages):
         return {"messages": messages, "user": summarize_user(user)}
-    message_list = cast(list[Any], messages)
+    message_list = messages
 
     # Format messages
     formatted = [
@@ -890,9 +895,9 @@ async def _get_paid_content(
         )
         raise RuntimeError(f"get_paid_content failed: {exc}") from exc
 
-    if not isinstance(paid_content, list):
+    if not is_json_array(paid_content):
         return {"paid_content": _serialize_api_value(paid_content)}
-    paid_content_list = cast(list[Any], paid_content)
+    paid_content_list = paid_content
 
     # Format content
     formatted = [
@@ -929,10 +934,10 @@ async def _get_mass_message_stats(
         raise RuntimeError(f"get_mass_message_stats failed: {exc}") from exc
 
     payload = _serialize_api_value(stats)
-    if isinstance(payload, list):
+    if is_json_array(payload):
         return {
-            "mass_message_stats": cast(list[Any], payload)[:limit_int],
-            "count": len(cast(list[Any], payload)[:limit_int]),
+            "mass_message_stats": payload[:limit_int],
+            "count": len(payload[:limit_int]),
         }
     return {"mass_message_stats": payload}
 
@@ -984,10 +989,10 @@ async def _get_user_collection(
         )
         raise RuntimeError(f"{method_name} failed: {exc}") from exc
 
-    if not isinstance(results, list):
+    if not is_json_array(results):
         return {result_key: _serialize_api_value(results)}
 
-    items = cast(list[Any], results)[:limit_int]
+    items = results[:limit_int]
     payload = [
         (
             summarize_user(user)
@@ -1108,7 +1113,7 @@ async def handle_api_command_task(
             operation = args.get("method", "unknown")
             target = args.get("target")
             target_kind = (
-                target.get("kind", "unknown") if isinstance(target, Mapping) else "unknown"
+                target.get("kind", "unknown") if is_mapping(target) else "unknown"
             )
             logger.info(
                 "[%s] Executing worker API method %s.%s on %s (account_id=%s)",
@@ -1135,7 +1140,7 @@ async def handle_api_command_task(
             # This command owns its anonymous sessions and route attempts.
             authed = None
         elif auth_override is not None:
-            if not isinstance(auth_override, Mapping):
+            if not is_mapping(auth_override):
                 raise ValueError("Worker auth override must be a JSON object")
             from ultima_scraper_api import select_api
 

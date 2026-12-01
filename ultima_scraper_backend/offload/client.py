@@ -19,6 +19,7 @@ import aiohttp
 
 from .. import peer_tokens
 from ..cluster import read_presence
+from ..helpers.json_values import is_dict
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,7 @@ class OffloadClient:
             async with self._session.request(method, url, headers=headers, ssl=self._ssl, **kwargs) as response:
                 body = await response.json(content_type=None)
                 if response.status >= 400:
-                    detail = body.get("detail") if isinstance(body, dict) else body
+                    detail = body.get("detail") if is_dict(body) else body
                     raise OffloadError(f"{self.owner.backend_id} refused {route}: {response.status} {detail}")
                 return body
         except (TimeoutError, aiohttp.ClientError) as exc:

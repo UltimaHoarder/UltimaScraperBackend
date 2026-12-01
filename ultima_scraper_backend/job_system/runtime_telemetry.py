@@ -467,7 +467,7 @@ class RuntimeTelemetryBatcher:
             if not pending:
                 return
             storage = self._storage
-            client = storage._client()
+            client = storage.redis_client()
             if self._script is None:
                 self._script = client.register_script(_BATCH_SCRIPT)
             ttl_seconds = max(storage.completed_job_retention_seconds, 24 * 60 * 60)
@@ -528,7 +528,7 @@ class RuntimeTelemetryMixin:
 
     if TYPE_CHECKING:
 
-        def _client(self) -> Any: ...
+        def redis_client(self) -> Any: ...
 
     def _runtime_telemetry_batcher(self) -> RuntimeTelemetryBatcher | None:
         batcher = getattr(self, "_telemetry_batcher", False)
@@ -874,7 +874,7 @@ end
 redis.call('EXPIRE', KEYS[1], ARGV[21])
 return 1
 """
-        await self._client().eval(
+        await self.redis_client().eval(
             script,
             3,
             key,
@@ -980,7 +980,7 @@ return 1
     async def get_job_runtime_telemetry(self, job_id: str) -> dict[str, Any] | None:
         """Return derived full-job runtime metrics from the bounded aggregate."""
 
-        raw = await self._client().hgetall(
+        raw = await self.redis_client().hgetall(
             self.JOB_RUNTIME_TELEMETRY_KEY.format(job_id=job_id)
         )
         if not raw:
@@ -1056,7 +1056,7 @@ return 1
         steady_task_duration_sum_ms = number("steady_task_duration_sum_ms")
         ready_samples = int(number("ready_samples"))
 
-        raw_workers = await self._client().hgetall(
+        raw_workers = await self.redis_client().hgetall(
             self.JOB_RUNTIME_WORKERS_KEY.format(job_id=job_id)
         )
         worker_fields = {
@@ -1387,7 +1387,7 @@ return 1
         if not sample_batch:
             return
 
-        client = self._client()
+        client = self.redis_client()
         pipe = client.pipeline(transaction=False)
         retention = max(self.completed_job_retention_seconds, 24 * 60 * 60)
         entry_id = f"{int(tick_ms)}-0" if tick_ms is not None else "*"
@@ -1418,7 +1418,7 @@ return 1
 
         page_size = max(1, min(int(limit), self.JOB_RUNTIME_SAMPLES_MAXLEN))
         minimum = f"({after_id}" if after_id else "-"
-        raw_entries = await self._client().xrange(
+        raw_entries = await self.redis_client().xrange(
             self.JOB_RUNTIME_SAMPLES_KEY.format(job_id=job_id),
             min=minimum,
             max="+",

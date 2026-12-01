@@ -32,6 +32,7 @@ from ...helpers.ip_geolocation import (
     get_geolocation_service,
     get_ip_geolocation,
 )
+from ...helpers.json_values import is_dict
 from ...helpers.proxy_url import resolve_proxy_target
 from ...manager import BackendManager
 from ...security import validate_outbound_url
@@ -129,7 +130,7 @@ async def _fetch_onlyfans_cdn_urls(backend_manager: BackendManager) -> list[str]
                 guest=True,
                 timeout_seconds=30.0,
             )
-            if not isinstance(response, dict):
+            if not is_dict(response):
                 continue
 
             for item in response.get("items", []):

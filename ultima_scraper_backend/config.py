@@ -35,6 +35,7 @@ from ultima_scraper_db_archive.crypto import (
 )
 
 from .helpers.errors import InvalidValueTypeError
+from .helpers.json_values import is_dict, is_item_sequence, is_json_array
 from .security import (
     DEFAULT_LOCAL_HOSTS,
     DEFAULT_LOCAL_ORIGINS,
@@ -347,7 +348,7 @@ class DownloadPathSetup(GlobalXPathSetup):
     def normalize_site_directory_aliases(cls, value: Any) -> dict[str, list[str]]:
         if not value:
             return {}
-        if not isinstance(value, dict):
+        if not is_dict(value):
             raise InvalidValueTypeError("site directory aliases must be an object")
 
         normalized: dict[str, list[str]] = {}
@@ -360,7 +361,7 @@ class DownloadPathSetup(GlobalXPathSetup):
 
             if isinstance(raw_aliases, str):
                 raw_aliases = [raw_aliases]
-            if not isinstance(raw_aliases, (list, tuple)):
+            if not is_item_sequence(raw_aliases):
                 raise InvalidValueTypeError(
                     f"site directory aliases for {cleaned_key} must be a list"
                 )
@@ -845,48 +846,48 @@ class UltimaScraperCollectionConfig(BaseModel):
 
 
 def _walk_secret_fields(data: Any, mutator: Any) -> None:
-    if not isinstance(data, dict):
+    if not is_dict(data):
         return
 
     data_dict = cast(dict[str, Any], data)
     settings_obj = data_dict.get("settings")
-    if not isinstance(settings_obj, dict):
+    if not is_dict(settings_obj):
         return
     settings = cast(dict[str, Any], settings_obj)
 
     network_obj = settings.get("network")
-    if isinstance(network_obj, dict):
+    if is_dict(network_obj):
         network = cast(dict[str, Any], network_obj)
         proxies = cast(list[Any] | None, network.get("proxies"))
-        if isinstance(proxies, list):
+        if is_json_array(proxies):
             for proxy_obj in proxies:
-                if isinstance(proxy_obj, dict) and "password" in proxy_obj:
+                if is_dict(proxy_obj) and "password" in proxy_obj:
                     proxy = cast(dict[str, Any], proxy_obj)
                     proxy["password"] = mutator(proxy.get("password"))
 
     # A webhook URL carries the token that lets anyone post to it.
     routing_obj = settings.get("webhook_routing")
-    if isinstance(routing_obj, dict):
+    if is_dict(routing_obj):
         for site_routing in cast(dict[str, Any], routing_obj).values():
-            if not isinstance(site_routing, dict):
+            if not is_dict(site_routing):
                 continue
             destinations = cast(dict[str, Any], site_routing).get("destinations")
-            if isinstance(destinations, list):
-                for destination_obj in cast(list[Any], destinations):
-                    if isinstance(destination_obj, dict) and "url" in destination_obj:
+            if is_json_array(destinations):
+                for destination_obj in destinations:
+                    if is_dict(destination_obj) and "url" in destination_obj:
                         destination = cast(dict[str, Any], destination_obj)
                         destination["url"] = mutator(destination.get("url"))
 
     # Webhook URLs from before per-site routing.
     site_apis_obj = data_dict.get("site_apis")
-    if isinstance(site_apis_obj, dict):
+    if is_dict(site_apis_obj):
         for site_obj in cast(dict[str, Any], site_apis_obj).values():
-            if not isinstance(site_obj, dict):
+            if not is_dict(site_obj):
                 continue
             webhooks = cast(dict[str, Any], site_obj).get("webhooks")
-            if isinstance(webhooks, dict):
+            if is_dict(webhooks):
                 for hook_obj in cast(dict[str, Any], webhooks).values():
-                    if isinstance(hook_obj, dict) and "url" in hook_obj:
+                    if is_dict(hook_obj) and "url" in hook_obj:
                         hook = cast(dict[str, Any], hook_obj)
                         hook["url"] = mutator(hook.get("url"))
 

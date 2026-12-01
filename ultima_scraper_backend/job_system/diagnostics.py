@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import urlparse
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import is_json_object, is_mapping
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,45 @@ def _mask_route_url(raw_url: str | None) -> str:
         return raw_url
 
 
+class RouteAudit(TypedDict):
+    """One route's tally in a job's route audit."""
+
+    route_url: str
+    display_url: str
+    group: str | None
+    country: str | None
+    status: str
+    total_attempts: int
+    failures: int
+    rate_limits_429: int
+    timeouts: int
+    latency_samples: list[float]
+    avg_latency_sec: float
+    primary_issue: NotRequired[str]
+
+
+def _new_route(
+    url: str,
+    *,
+    display_url: str,
+    group: str | None = None,
+    country: str | None = None,
+) -> RouteAudit:
+    return {
+        "route_url": url,
+        "display_url": display_url,
+        "group": group,
+        "country": country,
+        "status": "healthy",
+        "total_attempts": 0,
+        "failures": 0,
+        "rate_limits_429": 0,
+        "timeouts": 0,
+        "latency_samples": [],
+        "avg_latency_sec": 0.0,
+    }
+
+
 class RouteAuditCompiler:
     """Compiles route audits, evaluating interface health, latencies, and anomalies."""
 
@@ -50,7 +89,7 @@ class RouteAuditCompiler:
         proxies: Sequence[Any] | None = None,
         tasks: Sequence[Any] | None = None,
         probe_interfaces: bool = False,
-    ) -> dict[str, Any]:
+    ) -> dict[str, RouteAudit]:
         """Compile a route audit dictionary for the specified job.
 
         Whenever `job.metadata.get("include_direct_connection")` is False (or falsy),
@@ -65,7 +104,7 @@ class RouteAuditCompiler:
 
         include_direct = bool(metadata.get("include_direct_connection", False))
 
-        route_audit: dict[str, Any] = {}
+        route_audit: dict[str, RouteAudit] = {}
 
         # 1. Collect declared proxy routes
         declared_routes: list[dict[str, Any]] = []
@@ -96,19 +135,12 @@ class RouteAuditCompiler:
 
         for route_info in declared_routes:
             url = route_info["url"]
-            route_audit[url] = {
-                "route_url": url,
-                "display_url": route_info.get("display_url", url),
-                "group": route_info.get("group"),
-                "country": route_info.get("country"),
-                "status": "healthy",
-                "total_attempts": 0,
-                "failures": 0,
-                "rate_limits_429": 0,
-                "timeouts": 0,
-                "latency_samples": [],
-                "avg_latency_sec": 0.0,
-            }
+            route_audit[url] = _new_route(
+                url,
+                display_url=route_info.get("display_url", url),
+                group=route_info.get("group"),
+                country=route_info.get("country"),
+            )
 
         # 2. Process tasks if available to tally real runtime performance
         if tasks:
@@ -118,13 +150,13 @@ class RouteAuditCompiler:
                 if is_json_object(payload):
                     params = payload.get("params") or payload
                 elif hasattr(payload, "params"):
-                    params = payload.params or {}
+                    params = getattr(payload, "params", None) or {}
 
                 proxy_url = None
                 if is_json_object(payload):
                     proxy_url = payload.get("guest_proxy_url")
                 elif hasattr(payload, "guest_proxy_url"):
-                    proxy_url = payload.guest_proxy_url
+                    proxy_url = getattr(payload, "guest_proxy_url", None)
 
                 if not proxy_url and is_json_object(params):
                     proxy_url = params.get("guest_proxy_url")
@@ -138,19 +170,7 @@ class RouteAuditCompiler:
 
                 entry = route_audit.get(route_key)
                 if entry is None:
-                    entry = {
-                        "route_url": route_key,
-                        "display_url": _mask_route_url(route_key),
-                        "group": None,
-                        "country": None,
-                        "status": "healthy",
-                        "total_attempts": 0,
-                        "failures": 0,
-                        "rate_limits_429": 0,
-                        "timeouts": 0,
-                        "latency_samples": [],
-                        "avg_latency_sec": 0.0,
-                    }
+                    entry = _new_route(route_key, display_url=_mask_route_url(route_key))
                     route_audit[route_key] = entry
 
                 entry["total_attempts"] += 1
@@ -187,7 +207,7 @@ class RouteAuditCompiler:
                     entry["latency_samples"].append(dur)
 
         # 3. Calculate latency averages and anomaly status
-        for key, entry in list(route_audit.items()):
+        for entry in list(route_audit.values()):
             samples = entry["latency_samples"]
             if samples:
                 entry["avg_latency_sec"] = round(sum(samples) / len(samples), 3)
@@ -231,7 +251,7 @@ def compile_route_audit(
     proxies: Sequence[Any] | None = None,
     tasks: Sequence[Any] | None = None,
     probe_interfaces: bool = False,
-) -> dict[str, Any]:
+) -> dict[str, RouteAudit]:
     """Functional wrapper around RouteAuditCompiler.compile."""
     compiler = RouteAuditCompiler()
     return compiler.compile(
@@ -288,10 +308,9 @@ class ThroughputDiagnosticsCompiler:
 
         # 2. Extract task stats
         task_stats: Mapping[str, Any] = {}
-        if hasattr(job, "task_stats") and is_json_object(job.task_stats):
-            task_stats = job.task_stats
-        elif is_json_object(job):
-            task_stats = job.get("task_stats") or {}
+        job_stats = job.get("task_stats") if is_json_object(job) else getattr(job, "task_stats", None)
+        if is_json_object(job_stats):
+            task_stats = job_stats
 
         completed_tasks = int(task_stats.get("completed") or 0)
         failed_tasks = int(task_stats.get("failed") or 0)
@@ -337,9 +356,10 @@ class ThroughputDiagnosticsCompiler:
             p99 = round(default_median_latency * 2.5, 2)
 
         effective_p50 = max(0.05, p50)
-        runtime_telemetry = metadata.get("runtime_telemetry")
-        if not isinstance(runtime_telemetry, Mapping):
-            runtime_telemetry = {}
+        telemetry_value = metadata.get("runtime_telemetry")
+        runtime_telemetry: Mapping[str, Any] = (
+            telemetry_value if is_mapping(telemetry_value) else {}
+        )
         runtime_task_count = int(runtime_telemetry.get("task_count") or 0)
         runtime_complete = bool(
             runtime_task_count > 0
@@ -534,12 +554,13 @@ class ThroughputDiagnosticsCompiler:
             # Every phase that consumes task service time must compete here.
             # Queue / Dispatch Wait is deliberately excluded: it is backlog
             # residency before a worker touches the task, not service time.
+            handler_exclusive_ms = runtime_telemetry.get("mean_handler_exclusive_ms")
             phases = {
                 "Worker Setup": float(runtime_telemetry.get("mean_setup_ms") or 0)
                 / 1000.0,
                 "Handler / Upstream Work": float(
-                    runtime_telemetry.get("mean_handler_exclusive_ms")
-                    if runtime_telemetry.get("mean_handler_exclusive_ms") is not None
+                    handler_exclusive_ms
+                    if handler_exclusive_ms is not None
                     else max(
                         0.0,
                         float(runtime_telemetry.get("mean_handler_ms") or 0)
@@ -564,12 +585,12 @@ class ThroughputDiagnosticsCompiler:
                 # coverage. Matches the WebUI's dominant-setup pick.
                 setup_subphases = runtime_telemetry.get("setup_subphases")
                 dominant_setup_subphase = None
-                if isinstance(setup_subphases, Mapping):
+                if is_mapping(setup_subphases):
                     dominant_setup_subphase = max(
                         (
                             (name, float(entry.get("mean_ms") or 0.0))
                             for name, entry in setup_subphases.items()
-                            if name != "residual" and isinstance(entry, Mapping)
+                            if name != "residual" and is_mapping(entry)
                         ),
                         key=lambda item: item[1],
                         default=None,

@@ -16,7 +16,7 @@ from ..database.mps_manifest import MPSManifestStore
 from ..database.write_queue import (
     DatabaseWriteClient,
     DatabaseWriteOperation,
-    _positive_int_env,
+    positive_int_env,
     stable_command_id,
 )
 from ..redis_channels import KEY_PREFIX
@@ -69,7 +69,7 @@ async def _retire_retry_source(storage: JobStorage, plan: dict[str, Any]) -> Non
                     source_id, reason=f"superseded by retry job {plan['job_id']}"
                 )
             await manager.router.clear_job_routing(job_id=source_id, backend_id=backend_id)
-            if await storage._client().exists(storage.TASK_INDEX_KEY.format(job_id=source_id)):
+            if await storage.redis_client().exists(storage.TASK_INDEX_KEY.format(job_id=source_id)):
                 await manager.finalize_job_cancellation(source_id)
     except mps_attempt.StaleTaskDefinition:
         pass  # A replacement won after the durable cancellation was read.
@@ -106,7 +106,7 @@ async def _terminate_runtime_mps_job(
         backend_id=await manager.resolve_backend_assignment(job.job_id),
         mps_task_manifest=manifest_id or "",
     )
-    if await storage._client().exists(storage.TASK_INDEX_KEY.format(job_id=job.job_id)):
+    if await storage.redis_client().exists(storage.TASK_INDEX_KEY.format(job_id=job.job_id)):
         await manager.finalize_terminal_job_cleanup(
             job.job_id,
             terminal_state=JobState(job.state.value),
@@ -122,7 +122,7 @@ async def schedule_edit_lock(storage: JobStorage, job_id: str):
     """Serialize a schedule/routing transition with window publication."""
     from . import materializer as mps
 
-    client = storage._client()
+    client = storage.redis_client()
     key = mps.mps_materialization_lock_key(job_id)
     owner = f"mps-edit:{uuid4().hex}"
     if not await client.set(
@@ -176,13 +176,13 @@ async def update_job_config(
         return await persist() if name is not None else job
     async with schedule_edit_lock(manager.storage, job.job_id) as (key, owner):
         updated = await persist(key, owner)
-        await _check_owner(manager.storage._client(), key, owner)
+        await _check_owner(manager.storage.redis_client(), key, owner)
         await manager.router.clear_job_routing(
             job_id=job.job_id,
             backend_id=await manager.resolve_backend_assignment(job.job_id),
         )
-        if await manager.storage._client().exists(manager.storage.JOB_CONFIG_KEY.format(job_id=job.job_id)):
-            await mps_state.schedule(manager.storage._client(), job.job_id)
+        if await manager.storage.redis_client().exists(manager.storage.JOB_CONFIG_KEY.format(job_id=job.job_id)):
+            await mps_state.schedule(manager.storage.redis_client(), job.job_id)
         return updated
 
 
@@ -202,7 +202,7 @@ async def start_scheduled_job(manager: JobManager, job: Job) -> Job:
             updated = await ensure_job(manager.storage, plan, lock_key=key, lock_owner=owner)
         except runtime_admission.RuntimeAdmissionDeferred:
             return job_from_plan(plan)
-        await mps_state.schedule(manager.storage._client(), job.job_id)
+        await mps_state.schedule(manager.storage.redis_client(), job.job_id)
         return updated
 
 
@@ -213,7 +213,7 @@ async def cancel_waiting_job(manager: JobManager, job_id: str, *, reason: str) -
     manager's normal runtime cancellation path after releasing the lease.
     """
     async with schedule_edit_lock(manager.storage, job_id) as (key, owner):
-        if await manager.storage._client().exists(manager.storage.JOB_CONFIG_KEY.format(job_id=job_id)):
+        if await manager.storage.redis_client().exists(manager.storage.JOB_CONFIG_KEY.format(job_id=job_id)):
             return None
         plan = await asyncio.to_thread(MPSManifestStore().get, job_id)
         if plan is None:
@@ -232,7 +232,7 @@ async def cancel_waiting_job(manager: JobManager, job_id: str, *, reason: str) -
             raise mps_attempt.StaleTaskDefinition(f"Job {job_id} changed during cancellation")
         if not result.get("synced"):
             raise RuntimeError(f"Job {job_id} cancellation did not commit")
-        await _check_owner(manager.storage._client(), key, owner)
+        await _check_owner(manager.storage.redis_client(), key, owner)
         job.state = JobState.CANCELLED
         job.completed_at = job.updated_at = completed_at
         job.metadata["cancel_reason"] = reason
@@ -244,7 +244,7 @@ async def _sync_job_config(storage: JobStorage, plan: dict[str, Any]) -> Job | N
     job_id = plan["job_id"]
     saved = Job.from_dict(plan["job_config"])
     revision = int(saved.metadata.get("mps_config_revision", 0))
-    client = storage._client()
+    client = storage.redis_client()
     key = storage.JOB_CONFIG_KEY.format(job_id=job_id)
     plan_key = mps_state.PLAN_KEY.format(job_id=job_id)
     async with client.pipeline(transaction=True) as pipe:
@@ -337,7 +337,7 @@ async def ensure_job(
             if current is None:
                 raise mps_attempt.StaleTaskDefinition("MPS job was deleted before publication")
             return await ensure_job(storage, current, lock_key=key, lock_owner=owner)
-    await _check_owner(storage._client(), lock_key, lock_owner)
+    await _check_owner(storage.redis_client(), lock_key, lock_owner)
     await reconcile_definition(storage, plan, lock_key=lock_key, lock_owner=lock_owner)
     job_id = plan["job_id"]
     existing = await _sync_job_config(storage, plan)
@@ -369,7 +369,7 @@ async def ensure_job(
         mps_window_end=plan["cursor"],
         materialization_status="queued",
     )
-    client = storage._client()
+    client = storage.redis_client()
     config_key = storage.JOB_CONFIG_KEY.format(job_id=job_id)
     payload = runtime_admission.configuration_payload(job_id, config)
     async with client.pipeline(transaction=True) as pipe:
@@ -439,7 +439,7 @@ async def publish(storage: JobStorage, plan: dict[str, Any]) -> Job | None:
             return None
     except runtime_admission.RuntimeAdmissionDeferred:
         return job_from_plan(plan)
-    await mps_state.schedule(storage._client(), plan["job_id"])
+    await mps_state.schedule(storage.redis_client(), plan["job_id"])
     return await storage.fetch_job(plan["job_id"], include_tasks=False)
 
 
@@ -462,7 +462,7 @@ async def ensure_plan(
         await _retire_retry_source(storage, plan)
     await ensure_job(storage, plan, lock_key=lock_key, lock_owner=lock_owner)
     policy = window_policy(plan["job_config"].get("metadata", {}), storage)
-    client = storage._client()
+    client = storage.redis_client()
     key = mps_state.PLAN_KEY.format(job_id=plan["job_id"])
     async with client.pipeline(transaction=True) as pipe:
         while True:
@@ -540,7 +540,7 @@ async def _purge_archived_window(
     rolling = raw_plan.get("rolling_window") == "1"
     if not rolling and window_end > plan["cursor"]:
         raise RuntimeError("Refusing to release an unarchived MPS window")
-    client = storage._client()
+    client = storage.redis_client()
     plan_key = mps_state.PLAN_KEY.format(job_id=job_id)
     index_key = storage.TASK_INDEX_KEY.format(job_id=job_id)
     reservation_key = mps_state.RESERVATIONS_KEY.format(job_id=job_id)
@@ -685,7 +685,7 @@ async def _yield_archived_header(storage: JobStorage, plan: dict[str, Any], *, l
     from .event_log import EventLog
     if lock_key is None or not lock_owner or lock_owner.startswith("mps-edit:"):
         return False
-    client = storage._client()
+    client = storage.redis_client()
     if not await client.exists(runtime_admission.PRESSURE_KEY):
         return False
     job_id = plan["job_id"]
@@ -764,10 +764,10 @@ async def _dispatch_window(
     backend: BackendInstance, storage, job_id: str, window, *, activate, ready_task_ids=None,
     archive_remaining: bool = False,
 ):
-    await storage._client().hdel(mps_state.PLAN_KEY.format(job_id=job_id), "refill_pending")
+    await storage.redis_client().hdel(mps_state.PLAN_KEY.format(job_id=job_id), "refill_pending")
     await mps_state.notify_complete(storage, job_id)
     if activate and window.get("activated") != "1":
-        if not await storage._client().zcard(storage.TASK_INDEX_KEY.format(job_id=job_id)):
+        if not await storage.redis_client().zcard(storage.TASK_INDEX_KEY.format(job_id=job_id)):
             return False
         job = await storage.fetch_job(job_id, include_tasks=False)
         if job is not None and job.state.value in {"pending", "running"}:
@@ -777,7 +777,7 @@ async def _dispatch_window(
                 backend_id=job.metadata.get("dispatch_backend_id") or (None if backend.distributed_mode else backend.instance_id),
                 **({"ready_task_ids": ready_task_ids} if ready_task_ids is not None else {}),
             )
-            await storage._client().hset(mps_state.PLAN_KEY.format(job_id=job_id), "activated", 1)
+            await storage.redis_client().hset(mps_state.PLAN_KEY.format(job_id=job_id), "activated", 1)
             await mps_state.record_refill_event(storage, job_id, "tasks_activated")
     return archive_remaining
 
@@ -795,7 +795,7 @@ async def advance(
     from . import materializer as mps
 
     storage = JobStorage(backend.redis)
-    client = storage._client()
+    client = storage.redis_client()
     store = MPSManifestStore()
     plan = await asyncio.to_thread(store.get, job_id)
     if plan is None:
@@ -889,7 +889,7 @@ async def advance(
         if await _yield_archived_header(storage, plan, lock_key=lock_key, lock_owner=lock_owner):
             return False
     policy = window_policy(job.metadata, storage)
-    archive_batch_tasks = _positive_int_env("ULTIMA_JOB_ARCHIVE_BATCH_SIZE", 256)
+    archive_batch_tasks = positive_int_env("ULTIMA_JOB_ARCHIVE_BATCH_SIZE", 256)
     budget = await client.hmget(policy.budget_key, "tasks", "bytes")
     legacy_budget = await client.hmget(mps_state.LEGACY_MPS_BUDGET_KEY, "tasks", "bytes")
     threshold = await client.hget(mps_state.RUNTIME_SETTINGS_KEY, "refill_ready_threshold")

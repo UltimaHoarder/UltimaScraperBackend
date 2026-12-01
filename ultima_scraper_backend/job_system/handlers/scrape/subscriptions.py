@@ -22,6 +22,7 @@ from ....database.write_queue import (
     DatabaseWriteOperation,
     stable_command_id,
 )
+from ....helpers.json_values import is_dict, is_json_array
 from ...models import Task, TaskExecutionError, TaskResult, TaskRunContext
 from .events import publish_subscription_progress
 
@@ -371,10 +372,10 @@ def _find_auth(site_api: Any, auth_account_id: int) -> Any:
         return None
 
     auths_obj: Any = site_api.auths
-    if isinstance(auths_obj, list):
-        all_auths: list[Any] = cast(list[Any], auths_obj)
-    elif isinstance(auths_obj, dict):
-        all_auths = list(cast(dict[Any, Any], auths_obj).values())
+    if is_json_array(auths_obj):
+        all_auths: list[Any] = auths_obj
+    elif is_dict(auths_obj):
+        all_auths = list(auths_obj.values())
     else:
         return None
     for auth in all_auths:
@@ -407,7 +408,7 @@ async def _save_subscriptions_to_db(
     Returns:
         Dict with success, message, errors, processed, saved, updated
     """
-    count = len(subscriptions) if isinstance(subscriptions, list) else 0
+    count = len(subscriptions) if is_json_array(subscriptions) else 0
     processed_count = 0
     saved_count = 0
     updated_count = 0

@@ -12,6 +12,7 @@ from typing import Any
 from redis.exceptions import ResponseError
 
 from ..helpers.errors import UnsupportedObjectError
+from ..helpers.json_values import is_dict
 
 
 class StaleRetirement(RuntimeError):
@@ -42,9 +43,9 @@ def terminal_runtime(state: dict[str, Any]) -> dict[str, str | None]:
 
 
 def header_byte_limit(storage: Any, *, value: int | None = None) -> int:
-    from ..database.write_queue import _positive_int_env
+    from ..database.write_queue import positive_int_env
 
-    return _positive_int_env("ULTIMA_JOB_HEADER_ARCHIVE_MAX_BYTES", storage.database_writes.max_command_bytes, value=value)
+    return positive_int_env("ULTIMA_JOB_HEADER_ARCHIVE_MAX_BYTES", storage.database_writes.max_command_bytes, value=value)
 
 
 async def read_header(storage: Any, job_id: str, *, max_bytes: int) -> tuple[dict[str, Any], Any, Any]:
@@ -52,7 +53,7 @@ async def read_header(storage: Any, job_id: str, *, max_bytes: int) -> tuple[dic
     from .storage import TaskPayloadBudgetExceeded
 
     fields = ["status", "edit_pending", "mps_manifest", "mps_task_manifest", "backend_id", *terminal_runtime({})]
-    values, config, score, size = await storage._client().eval("""
+    values, config, score, size = await storage.redis_client().eval("""
         -- retirement_header_read
         local fields = cjson.decode(ARGV[2])
         local bytes = redis.call('STRLEN', KEYS[2])
@@ -75,7 +76,7 @@ async def capture_terminal(
 ) -> Snapshot | None:
     """Read a complete terminal header atomically for guarded task cleanup."""
     if max_bytes is None:
-        pipe = storage._client().pipeline(transaction=True)
+        pipe = storage.redis_client().pipeline(transaction=True)
         pipe.hgetall(storage.JOB_STATE_KEY.format(job_id=job_id))
         pipe.get(storage.JOB_CONFIG_KEY.format(job_id=job_id))
         pipe.zscore(storage.JOB_INDEX_KEY, job_id)
@@ -112,7 +113,7 @@ def definition_id(job_id: str, config: dict[str, Any] | bytes | str | None) -> s
         config = json.loads(config)
     if config is None:
         return job_id
-    if not isinstance(config, dict) or not isinstance(config.get("metadata", {}), dict):
+    if not is_dict(config) or not isinstance(config.get("metadata", {}), dict):
         raise UnsupportedObjectError(f"Invalid stored job configuration for {job_id}")
     value = config.get("metadata", {}).get("task_definition_id", job_id)
     if not isinstance(value, str) or not value:
@@ -223,9 +224,9 @@ async def evaluate(
     """Check and mutate in one command, including within an MPS definition guard."""
     snapshot = current(job_id)
     if snapshot is None:
-        return await storage._client().eval(script, len(keys), *keys, *args)
+        return await storage.redis_client().eval(script, len(keys), *keys, *args)
     try:
-        return await storage._client().eval(
+        return await storage.redis_client().eval(
             _GUARD + script,
             3 + len(keys),
             storage.JOB_STATE_KEY.format(job_id=job_id),

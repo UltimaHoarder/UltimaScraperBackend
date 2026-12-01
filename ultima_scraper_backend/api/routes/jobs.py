@@ -172,7 +172,7 @@ MAX_INLINE_TASK_LOAD = JobStorage.DEFAULT_MAX_INCLUDE_TASKS
 
 
 def _redis_zrange_has_members(raw_members: object) -> bool:
-    return isinstance(raw_members, list) and len(raw_members) > 0
+    return is_json_array(raw_members) and len(raw_members) > 0
 
 
 def _fetch_central_error_stats_sync(job_id: str) -> JobErrorStats:
@@ -266,6 +266,7 @@ async def _redis_pipeline_execute(
     return cast(list[object], await pipe.execute())
 
 
+from ...helpers.json_values import is_dict, is_json_array
 from ...job_system.resources import (
     task_insert_max_bytes as _central_task_insert_max_bytes,
 )
@@ -513,22 +514,22 @@ def task_to_detail(task: Task) -> TaskDetail:
     result_metrics = (result_dict or {}).get("metrics") or {}
     result_output = (result_dict or {}).get("output") or {}
 
-    if isinstance(result_metrics, dict) and "proxy_url" in result_metrics:
+    if is_dict(result_metrics) and "proxy_url" in result_metrics:
         proxy_url = result_metrics.get("proxy_url")
-    elif isinstance(result_output, dict) and "proxy_url" in result_output:
+    elif is_dict(result_output) and "proxy_url" in result_output:
         proxy_url = result_output.get("proxy_url")
-    elif isinstance(result_output, dict) and "resolved_route_url" in result_output:
+    elif is_dict(result_output) and "resolved_route_url" in result_output:
         proxy_url = result_output.get("resolved_route_url")
-    elif isinstance(result_metrics, dict) and "resolved_route_url" in result_metrics:
+    elif is_dict(result_metrics) and "resolved_route_url" in result_metrics:
         proxy_url = result_metrics.get("resolved_route_url")
     elif "guest_proxy_url" in task_payload:
         proxy_url = cast(str | None, task_payload.get("guest_proxy_url"))
     elif "proxy_url" in task_payload:
         proxy_url = cast(str | None, task_payload.get("proxy_url"))
 
-    if isinstance(result_output, dict) and "proxy_routes" in result_output:
+    if is_dict(result_output) and "proxy_routes" in result_output:
         proxy_routes = cast(list[str | None] | None, result_output.get("proxy_routes"))
-    elif isinstance(result_metrics, dict) and "proxy_routes" in result_metrics:
+    elif is_dict(result_metrics) and "proxy_routes" in result_metrics:
         proxy_routes = cast(list[str | None] | None, result_metrics.get("proxy_routes"))
     elif "guest_proxy_url" in task_payload or "guest_fallback_proxy_urls" in task_payload:
         from ...job_system.handlers.scrape.handler import build_guest_proxy_routes
@@ -544,13 +545,13 @@ def task_to_detail(task: Task) -> TaskDetail:
             ),
         )
 
-    if isinstance(result_metrics, dict) and "proxy_hop_used" in result_metrics:
+    if is_dict(result_metrics) and "proxy_hop_used" in result_metrics:
         proxy_hop_used = result_metrics.get("proxy_hop_used")
-    elif isinstance(result_output, dict) and "proxy_hop_used" in result_output:
+    elif is_dict(result_output) and "proxy_hop_used" in result_output:
         proxy_hop_used = result_output.get("proxy_hop_used")
-    elif isinstance(result_output, dict) and "resolved_route_index" in result_output:
+    elif is_dict(result_output) and "resolved_route_index" in result_output:
         proxy_hop_used = result_output.get("resolved_route_index")
-    elif isinstance(result_metrics, dict) and "resolved_route_index" in result_metrics:
+    elif is_dict(result_metrics) and "resolved_route_index" in result_metrics:
         proxy_hop_used = result_metrics.get("resolved_route_index")
 
     if proxy_hop_used is not None and proxy_routes and 0 <= int(proxy_hop_used) < len(proxy_routes):
@@ -1246,7 +1247,7 @@ async def _build_task_from_payload(
 
         raw_content_types = params.get("content_types", ["Posts"])
         content_types: list[str] = []
-        if isinstance(raw_content_types, list):
+        if is_json_array(raw_content_types):
             raw_content_types_list = cast(list[object], raw_content_types)
             for content_type in raw_content_types_list:
                 content_types.append(_normalize_content_type(content_type))
@@ -1346,7 +1347,7 @@ async def _build_task_from_payload(
         # Get content types
         raw_content_types = params.get("content_types", ["Posts"])
         content_types: list[str] = []
-        if isinstance(raw_content_types, list):
+        if is_json_array(raw_content_types):
             raw_content_types_list = cast(list[object], raw_content_types)
             for content_type in raw_content_types_list:
                 content_types.append(_normalize_content_type(content_type))
@@ -1363,7 +1364,7 @@ async def _build_task_from_payload(
         )
         guest_fallback_proxy_urls_raw = params.get("guest_fallback_proxy_urls")
         guest_fallback_proxy_urls: list[str] = []
-        if isinstance(guest_fallback_proxy_urls_raw, list):
+        if is_json_array(guest_fallback_proxy_urls_raw):
             for raw_fallback in guest_fallback_proxy_urls_raw:
                 if isinstance(raw_fallback, str) and raw_fallback.strip():
                     normalized_fallback = raw_fallback.strip()
@@ -1377,11 +1378,11 @@ async def _build_task_from_payload(
         )
         guest_proxy_alternatives: dict[str, list[str]] = {}
         raw_alternatives = params.get("guest_proxy_alternatives")
-        if isinstance(raw_alternatives, dict):
+        if is_dict(raw_alternatives):
             for raw_route, raw_reserves in raw_alternatives.items():
                 if not isinstance(raw_route, str) or not raw_route.strip():
                     continue
-                if not isinstance(raw_reserves, list):
+                if not is_json_array(raw_reserves):
                     continue
                 reserves = list(
                     dict.fromkeys(
@@ -1517,7 +1518,7 @@ async def _build_task_from_payload(
         # Get content types (mirrors scrape_user handling)
         raw_content_types = params.get("content_types", ["Posts"])
         content_types: list[str] = []
-        if isinstance(raw_content_types, list):
+        if is_json_array(raw_content_types):
             raw_content_types_list = cast(list[object], raw_content_types)
             for content_type in raw_content_types_list:
                 content_types.append(_normalize_content_type(content_type))
@@ -1596,7 +1597,7 @@ async def _built_tasks(result):
         async with aclosing(result):
             async for task in result:
                 yield task
-    elif isinstance(result, list):
+    elif is_json_array(result):
         for task in result:
             yield task
     elif result is not None:
@@ -1614,7 +1615,7 @@ def _apply_ignore_space_requirements(tasks: Sequence[Task], *, enabled: bool) ->
 
 @asynccontextmanager
 async def _prepare_created_job(request, backend: BackendInstance, backend_manager, payloads=None):
-    from ...database.write_queue import DatabaseWriteClient, _positive_int_env
+    from ...database.write_queue import DatabaseWriteClient, positive_int_env
     from ...job_system.task_inputs import _tasks, stage_task_inputs
 
     task_types: set[str] = set()
@@ -1642,7 +1643,7 @@ async def _prepare_created_job(request, backend: BackendInstance, backend_manage
 
     if backend.redis and not request.save_as_template:
         job = Job(name=request.job_name, created_by=request.created_by, tasks=[])
-        input_max_bytes = _positive_int_env("ULTIMA_JOB_TASK_INPUT_MAX_BYTES", 0) or _positive_int_env(
+        input_max_bytes = positive_int_env("ULTIMA_JOB_TASK_INPUT_MAX_BYTES", 0) or positive_int_env(
             "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES
         )
         try:
@@ -1700,13 +1701,13 @@ async def create_job(
         raise HTTPException(503, "Job execution requires connected Redis")
     if isinstance(request, CreateJobRequest):
         return await _create_job(request, backend, backend_manager)
-    from ...database.write_queue import DatabaseWriteClient, _positive_int_env
+    from ...database.write_queue import DatabaseWriteClient, positive_int_env
 
     writes = DatabaseWriteClient(backend.redis)
     command_bytes, queue_bytes = writes.max_command_bytes, writes.max_queue_bytes
     async with read_job_update(
         request, byte_limit=min(command_bytes, queue_bytes), default_inflight_bytes=queue_bytes,
-        batch_limit=_positive_int_env("ULTIMA_JOB_TASK_INPUT_BATCH_SIZE", JobStorage.DEFAULT_WRITE_BATCH_SIZE),
+        batch_limit=positive_int_env("ULTIMA_JOB_TASK_INPUT_BATCH_SIZE", JobStorage.DEFAULT_WRITE_BATCH_SIZE),
         resource_prefix="ULTIMA_JOB_UPLOAD", request_model=CreateJobRequest,
         task_model=TaskPayload, required_tasks=True,
     ) as (model, payloads):
@@ -2405,7 +2406,7 @@ async def list_jobs(
             if job.args_json:
                 try:
                     parsed_args = json.loads(job.args_json)
-                    if isinstance(parsed_args, dict):
+                    if is_dict(parsed_args):
                         args_data = cast(dict[str, Any], parsed_args)
                 except json.JSONDecodeError:
                     args_data = None
@@ -3122,7 +3123,7 @@ async def get_job(
 
         if runtime_telemetry is None and redis_job is not None:
             stored_telemetry = redis_job.metadata.get("runtime_telemetry")
-            if isinstance(stored_telemetry, dict):
+            if is_dict(stored_telemetry):
                 runtime_telemetry = stored_telemetry
 
         if storage is not None and (
@@ -3131,7 +3132,7 @@ async def get_job(
         ):
             try:
                 mps_refill_trace = await mps_state.get_refill_trace(
-                    storage._client(), job_id, limit=64
+                    storage.redis_client(), job_id, limit=64
                 )
             except Exception as trace_error:
                 logger.debug("Failed to load MPS refill trace for job %s: %s", job_id, trace_error, exc_info=True)
@@ -3507,8 +3508,8 @@ async def stream_job_task_download_file(
         raise HTTPException(status_code=404, detail="Task not found")
 
     output = (task.result or {}).get("output")
-    reference = output.get("media_evidence") if isinstance(output, dict) else None
-    if isinstance(reference, dict):
+    reference = output.get("media_evidence") if is_dict(output) else None
+    if is_dict(reference):
         from ...database.media_selection import MediaSelectionStore, page_byte_budget
         store = MediaSelectionStore()
         try:
@@ -3570,7 +3571,7 @@ async def stream_job_tasks(
 
             if backend.redis is not None:
                 storage = JobStorage(cast(Any, backend.redis))
-                if await storage._client().hget(storage.JOB_STATE_KEY.format(job_id=job_id), 'mps_manifest') in (b'1', '1'):
+                if await storage.redis_client().hget(storage.JOB_STATE_KEY.format(job_id=job_id), 'mps_manifest') in (b'1', '1'):
                     from .mps_history import task_page
 
                     page_cursor = max(int(effective_cursor or '0'), 0)
@@ -3699,7 +3700,7 @@ async def update_job(
         raise HTTPException(status_code=503, detail="Could not read the retained job for editing") from exc
     if job is None:
         raise HTTPException(404, f"Job {job_id} not found")
-    from ...database.write_queue import _positive_int_env
+    from ...database.write_queue import positive_int_env
     from ...job_system.resources import window_policy
 
     writes = manager.database_writes
@@ -3710,7 +3711,7 @@ async def update_job(
         default_inflight_bytes=writes.max_queue_bytes,
         batch_limit=(
             window_policy(job.metadata, JobStorage).replacement_rows
-            if is_mps else _positive_int_env(
+            if is_mps else positive_int_env(
                 "ULTIMA_JOB_TASK_INPUT_BATCH_SIZE", JobStorage.DEFAULT_WRITE_BATCH_SIZE
             )
         ),
@@ -3857,10 +3858,10 @@ async def retry_job(
                 status_code=409, detail="The durable MPS manifest is missing"
             )
 
-    from ...database.write_queue import _positive_int_env
+    from ...database.write_queue import positive_int_env
 
     insert_batch_size = central_task_insert_batch_size()
-    auth_batch_size = _positive_int_env(
+    auth_batch_size = positive_int_env(
         "ULTIMA_JOB_AUTH_VALIDATION_BATCH_SIZE", insert_batch_size
     )
 
@@ -4379,7 +4380,7 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
         manifest_id is not None
         or (stored_job is not None and stored_job.metadata.get("mps_manifest"))
     ):
-        lock_val = await storage._client().get(mps_attempt.lock_key(job_id))
+        lock_val = await storage.redis_client().get(mps_attempt.lock_key(job_id))
         lock_str = (
             lock_val.decode() if isinstance(lock_val, bytes) else str(lock_val or "")
         )
@@ -4465,12 +4466,12 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
                 if storage is None:
                     raise HTTPException(status_code=503, detail="Redis is required to serialize MPS deletion")
                 key, owner = await stack.enter_async_context(mps_durable.schedule_edit_lock(storage, job_id))
-                await mps_durable._check_owner(storage._client(), key, owner)
+                await mps_durable._check_owner(storage.redis_client(), key, owner)
             found_in_db, more_tasks_remain = await asyncio.to_thread(delete_from_db)
             if identity is not None:
                 # Stop new worker claims before releasing the publication lease,
                 # even if the following Redis cleanup needs a request retry.
-                async with storage._client().pipeline(transaction=True) as pipe:
+                async with storage.redis_client().pipeline(transaction=True) as pipe:
                     state_key = storage.JOB_STATE_KEY.format(job_id=job_id)
                     await pipe.watch(key, state_key)
                     await mps_durable._check_owner(pipe, key, owner)
@@ -4486,7 +4487,7 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
         # before runtime cleanup; SQL no longer admits work for the deleted plan.
         redis_removed = False
         if storage is not None:
-            redis_removed = stored_job is not None or bool(await storage._client().exists(
+            redis_removed = stored_job is not None or bool(await storage.redis_client().exists(
                 storage.TASK_INDEX_KEY.format(job_id=job_id),
                 mps_state.PLAN_KEY.format(job_id=job_id),
             ))
@@ -4496,7 +4497,7 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
         if more_tasks_remain:
             if storage is not None:
                 try:
-                    await storage._client().sadd(storage.PENDING_TASK_PURGE_KEY, job_id)
+                    await storage.redis_client().sadd(storage.PENDING_TASK_PURGE_KEY, job_id)
                 except Exception:
                     logger.debug("Ignoring a failure in _delete_job_impl", exc_info=True)
             spawn_background_task(_purge_remaining_tasks_background(job_id, storage=storage))

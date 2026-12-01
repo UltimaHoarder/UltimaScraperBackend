@@ -15,7 +15,7 @@ import fcntl
 import json
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -33,7 +33,7 @@ def _path() -> Path:
 
 
 @contextmanager
-def _locked() -> Iterator[dict[str, dict[str, Any]]]:
+def _locked() -> Generator[dict[str, dict[str, Any]]]:
     path = _path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_name(f".{path.name}.lock"), "w") as lock:
@@ -57,7 +57,7 @@ def _locked() -> Iterator[dict[str, dict[str, Any]]]:
 
 
 @contextmanager
-def choosing() -> Iterator[None]:
+def choosing() -> Generator[None]:
     """Held while a task picks its drive and reserves on it, so tasks starting
     together each see the others' reservations."""
     path = _path()

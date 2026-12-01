@@ -31,6 +31,7 @@ from ...config_settings_sync import (
 )
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.threads import run_database_call
+from ...helpers.json_values import is_dict, is_json_array
 from ...models.backend import BackendInstance
 from ...services.settings_service import SettingsService
 from ...sites import SUPPORTED_SITE_KEYS
@@ -518,17 +519,17 @@ def _persist_storage_config(
 
 def _coerce_remote_drives(metadata: object) -> list[RemoteBackendDrive]:
     """Convert backend registry metadata into drive view models."""
-    if not isinstance(metadata, dict):
+    if not is_dict(metadata):
         return []
 
     metadata_map = cast(dict[str, object], metadata)
     raw_drives = metadata_map.get("drives", [])
-    if not isinstance(raw_drives, list):
+    if not is_json_array(raw_drives):
         return []
 
     drives: list[RemoteBackendDrive] = []
     for raw_drive_obj in cast(list[object], raw_drives):
-        if not isinstance(raw_drive_obj, dict):
+        if not is_dict(raw_drive_obj):
             continue
         drive_map = cast(dict[str, object], raw_drive_obj)
         drives.append(
@@ -553,17 +554,17 @@ def _coerce_remote_drives(metadata: object) -> list[RemoteBackendDrive]:
 
 def _coerce_remote_workers(metadata: object) -> list[RemoteBackendWorker]:
     """Convert backend registry metadata into worker view models."""
-    if not isinstance(metadata, dict):
+    if not is_dict(metadata):
         return []
 
     metadata_map = cast(dict[str, object], metadata)
     raw_workers = metadata_map.get("workers", [])
-    if not isinstance(raw_workers, list):
+    if not is_json_array(raw_workers):
         return []
 
     workers: list[RemoteBackendWorker] = []
     for raw_worker_obj in cast(list[object], raw_workers):
-        if not isinstance(raw_worker_obj, dict):
+        if not is_dict(raw_worker_obj):
             continue
         worker_map = cast(dict[str, object], raw_worker_obj)
         current_job = worker_map.get("current_job")

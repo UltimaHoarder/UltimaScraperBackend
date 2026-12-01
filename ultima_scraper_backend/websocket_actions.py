@@ -48,6 +48,7 @@ from ultima_scraper_backend.helpers.background_tasks import spawn_background_tas
 from ultima_scraper_backend.redis.keys import WATCHES_PAUSED_KEY
 from ultima_scraper_backend.redis_channels import HOOKS_CHANNEL, KEY_PREFIX
 
+from .helpers.json_values import is_dict
 from .sites import SUPPORTED_SITE_KEYS
 
 logger = logging.getLogger(__name__)
@@ -787,7 +788,7 @@ class WebSocketActionHandler:
             if has_subscriptions(authed) and authed.subscriptions:
                 existing_users = authed.subscriptions
                 # Check if it's a list or dict
-                if isinstance(existing_users, dict):
+                if is_dict(existing_users):
                     if user_id in existing_users or str(user_id) in existing_users:
                         logger.debug(
                             f"User {user_id} already exists in subscriptions (dict)"
@@ -821,7 +822,7 @@ class WebSocketActionHandler:
 
             # Add to authed instance's subscription list (in-memory)
             if has_subscriptions(authed):
-                if isinstance(authed.subscriptions, dict):
+                if is_dict(authed.subscriptions):
                     # If it's a dict, use ID as key
                     authed.subscriptions[user_id] = user_info  # type: ignore[index]
                     logger.info(

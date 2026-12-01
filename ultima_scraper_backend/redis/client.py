@@ -10,7 +10,7 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
@@ -419,7 +419,7 @@ class RedisManager(BaseRedisManager):
         return str(result)
 
     @asynccontextmanager
-    async def pipeline(self) -> AsyncIterator[Any]:
+    async def pipeline(self) -> AsyncGenerator[Any]:
         """Create a Redis pipeline for batched operations."""
         if not self.is_connected or not self.client:
             raise RuntimeError("Redis client not connected")

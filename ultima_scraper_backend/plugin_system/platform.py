@@ -28,7 +28,11 @@ import yaml
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_dict,
+    is_json_array,
+    is_json_object,
+)
 from ultima_scraper_backend.job_system.manager import JobManager
 from ultima_scraper_backend.redis_channels import JOB_EVENTS_CHANNEL
 
@@ -1633,7 +1637,7 @@ class PluginPlatform(PluginServices):
                 parsed_body = self._parse_response_body(response.body)
                 response_body = (
                     cast(dict[str, Any], parsed_body)
-                    if isinstance(parsed_body, dict)
+                    if is_dict(parsed_body)
                     else None
                 )
                 if 200 <= status_code < 300:
@@ -1783,7 +1787,7 @@ class PluginPlatform(PluginServices):
             parsed_body = self._parse_response_body(response.body)
             response_body = (
                 cast(dict[str, Any], parsed_body)
-                if isinstance(parsed_body, dict)
+                if is_dict(parsed_body)
                 else None
             )
             message_id = None
@@ -1900,7 +1904,7 @@ class PluginPlatform(PluginServices):
                     submission,
                     (
                         cast(dict[str, Any], remote_data)
-                        if isinstance(remote_data, dict)
+                        if is_dict(remote_data)
                         else None
                     ),
                     operation.response_mapping,
@@ -2496,7 +2500,7 @@ class PluginPlatform(PluginServices):
         bundle_value = resolve_path(remote_message, import_cfg.bundle_path)
         auth_bundle = (
             cast(dict[str, Any], bundle_value)
-            if isinstance(bundle_value, dict)
+            if is_dict(bundle_value)
             else None
         )
         if not auth_bundle:
@@ -2674,12 +2678,12 @@ class PluginPlatform(PluginServices):
         )
         path_params = (
             cast(dict[str, Any], path_params_raw)
-            if isinstance(path_params_raw, dict)
+            if is_dict(path_params_raw)
             else {}
         )
         query_raw = evaluate_mapping_node(operation.request_mapping.query, context)
         query_params = (
-            cast(dict[str, Any], query_raw) if isinstance(query_raw, dict) else {}
+            cast(dict[str, Any], query_raw) if is_dict(query_raw) else {}
         )
         body_mapping = operation.request_mapping.body
         body_payload = (
@@ -3448,7 +3452,7 @@ class PluginPlatform(PluginServices):
             raise PermissionError("Invalid callback signature")
 
     def _normalize_pubsub_message(self, message: object) -> dict[str, Any] | None:
-        if not isinstance(message, dict):
+        if not is_dict(message):
             return None
         return cast(dict[str, Any], message)
 

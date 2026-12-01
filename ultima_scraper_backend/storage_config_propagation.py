@@ -18,6 +18,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from .config import UltimaScraperCollectionConfig
+from .helpers.json_values import is_dict
 from .models.backend import BackendInstance
 from .redis.worker_registry import WorkerRegistry
 from .redis_channels import CONFIG_EVENTS_CHANNEL
@@ -74,7 +75,7 @@ def _payload_revision(payload: dict[str, object]) -> str:
 
 
 def _decode_message(raw_message: object) -> dict[str, Any] | None:
-    if not isinstance(raw_message, dict):
+    if not is_dict(raw_message):
         return None
     message = cast(dict[str, Any], raw_message)
     if message.get("type") != "message":
@@ -91,7 +92,7 @@ def _decode_message(raw_message: object) -> dict[str, Any] | None:
         decoded = json.loads(data)
     except json.JSONDecodeError:
         return None
-    return cast(dict[str, Any], decoded) if isinstance(decoded, dict) else None
+    return cast(dict[str, Any], decoded) if is_dict(decoded) else None
 
 
 async def _close_pubsub(pubsub: object) -> None:

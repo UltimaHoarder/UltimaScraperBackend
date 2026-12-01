@@ -1,6 +1,6 @@
 """Exceptions for values of the wrong type that keep their historic catch class.
 
-A check such as ``isinstance(payload, dict)`` failing is a type error, but
+A check such as ``is_dict(payload)`` failing is a type error, but
 callers already catch the ValueError or RuntimeError these sites raised. Each
 class below is both, so ``except TypeError`` and the existing handlers match.
 """

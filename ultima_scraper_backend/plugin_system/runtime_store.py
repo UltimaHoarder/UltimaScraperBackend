@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import is_dict, is_json_object
 
 if TYPE_CHECKING:
     from .repository import PluginRepository
@@ -199,7 +199,7 @@ class WebSocketSessionRecord:
         backlog = [
             WebSocketMessageRecord.from_dict(item)
             for item in data.get("backlog", [])
-            if isinstance(item, dict)
+            if is_dict(item)
         ]
         return cls(
             plugin_id=str(data["plugin_id"]),

@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 from ultima_scraper_api import ContentType
 
+from ...helpers.json_values import is_json_array, is_mapping
 from ...job_system import JobSchedule
 from ...job_system.templates import JobTemplate
 from ...sites import site_title
@@ -50,10 +51,10 @@ def _coerce_json_value(value: object) -> JsonValue:
         return None
     if isinstance(value, (str, int, float, bool)):
         return value
-    if isinstance(value, Mapping):
+    if is_mapping(value):
         mapping = cast(Mapping[str, object], value)
         return {str(key): _coerce_json_value(val) for key, val in mapping.items()}
-    if isinstance(value, list):
+    if is_json_array(value):
         sequence = cast(list[object], value)
         return [_coerce_json_value(item) for item in sequence]
     if isinstance(value, tuple):
@@ -75,15 +76,15 @@ def payload_to_template_payload(payload: object | None) -> dict[str, JsonValue]:
         model_dump = payload.model_dump
         if callable(model_dump):
             dumped = model_dump()
-            if isinstance(dumped, Mapping):
+            if is_mapping(dumped):
                 return coerce_json_mapping(
-                    _stringify_mapping(cast(Mapping[Any, Any], dumped))
+                    _stringify_mapping(dumped)
                 )
-    if isinstance(payload, Mapping):
+    if is_mapping(payload):
         return coerce_json_mapping(
-            _stringify_mapping(cast(Mapping[Any, Any], payload))
+            _stringify_mapping(payload)
         )
-    if isinstance(payload, list):
+    if is_json_array(payload):
         sequence = cast(list[object], payload)
         return {"items": _coerce_json_value(sequence)}
     return {"value": _coerce_json_value(payload)}
@@ -270,7 +271,7 @@ def normalize_bool(raw_value: object, *, default: bool = False) -> bool:
 
 def normalize_paid_feed_content_types(raw_value: object) -> list[str]:
     """Normalize paid-feed content types to the supported subset."""
-    if isinstance(raw_value, list):
+    if is_json_array(raw_value):
         normalized = [
             _normalize_content_type(item)
             for item in cast(list[object], raw_value)
@@ -394,8 +395,8 @@ def payload_to_template(payload: object | None) -> dict[str, object]:
         return {}
     if isinstance(payload, BaseModel):
         return _strip_compatibility_keys(payload.model_dump())
-    if isinstance(payload, Mapping):
+    if is_mapping(payload):
         return _strip_compatibility_keys(
-            _stringify_mapping(cast(Mapping[Any, Any], payload))
+            _stringify_mapping(payload)
         )
     return {}

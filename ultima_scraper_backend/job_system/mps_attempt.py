@@ -164,7 +164,7 @@ async def persist_job(storage: Any, job: Any) -> None:
         if value is not None
         and key in {"status", "created_at", "updated_at", "started_at", "completed_at"}
     }
-    client = storage._client()
+    client = storage.redis_client()
     while True:
         await assert_current(storage, job.job_id, manifest_id)
         async with client.pipeline(transaction=True) as pipe:
@@ -317,7 +317,7 @@ async def finish_lock(storage: Any, job: Any, task: Any):
         return
     from . import materializer as mps
 
-    client = storage._client()
+    client = storage.redis_client()
     key = lock_key(job.job_id)
     finishers_key = f"{key}:finishers"
     finish_waiters_key = f"{key}:finish_waiters"

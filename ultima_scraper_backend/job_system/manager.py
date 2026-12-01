@@ -428,7 +428,7 @@ class JobManager:
                     if terminal_job.metadata.get("mps_manifest"):
                         from . import mps_state
 
-                        await mps_state.release_budget(self.storage._client(), job_id, storage=self.storage)
+                        await mps_state.release_budget(self.storage.redis_client(), job_id, storage=self.storage)
                         await mps_attempt.control_mutation(
                             self.storage, job_id, "return redis.call('EXPIRE',KEYS[1],ARGV[1])",
                             [mps_state.PLAN_KEY.format(job_id=job_id)],
@@ -470,7 +470,7 @@ class JobManager:
                     )
         finally:
             try:
-                await self.storage._client().eval(
+                await self.storage.redis_client().eval(
                     "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
                     1,
                     cleanup_lock_key,

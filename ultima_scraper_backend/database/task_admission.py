@@ -14,7 +14,7 @@ from ultima_scraper_db_archive.global_db import CentralJobModel, MPSPlanModel
 from ..job_system.models import Task
 from ..job_system.storage import TaskPayloadBudgetExceeded
 from .mps_manifest import MPSManifestStore
-from .write_queue import DatabaseWriteClient, _positive_int_env
+from .write_queue import DatabaseWriteClient, positive_int_env
 
 
 def prepare_task_plan(
@@ -38,7 +38,7 @@ def prepare_task_plan(
     with global_session() as session:
         config = create_task_plan(
             session,
-            batch_size=_positive_int_env(
+            batch_size=positive_int_env(
                 "ULTIMA_JOB_TASK_INSERT_BATCH_SIZE", JobStorage.DEFAULT_WRITE_BATCH_SIZE,
                 value=batch_size,
             ),
@@ -128,9 +128,9 @@ def create_task_plan(
     definitions = store.definitions
     manifest_id = f"definition-{uuid4().hex}"
     definitions.begin(job_id, manifest_id, db_session=session)
-    input_max_bytes = _positive_int_env(
+    input_max_bytes = positive_int_env(
         "ULTIMA_JOB_TASK_INPUT_MAX_BYTES", 0
-    ) or _positive_int_env(
+    ) or positive_int_env(
         "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES
     )
     batch: list[dict[str, Any]] = []

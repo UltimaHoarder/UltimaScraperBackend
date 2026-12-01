@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 from fastapi import HTTPException
 
 from ...config import UltimaScraperCollectionConfig
+from ...helpers.json_values import is_dict, is_json_array, is_mapping
 from ...job_system import Job, JobStatus, Task, TaskState
 from .job_schemas import (
     JobErrorStats,
@@ -98,8 +99,8 @@ def task_result_output(task: Task | Any) -> dict[str, object]:
     if not task.result:
         return {}
     raw_output: object = task.result.output
-    if isinstance(raw_output, Mapping):
-        return _stringify_mapping(cast(Mapping[Any, Any], raw_output))
+    if is_mapping(raw_output):
+        return _stringify_mapping(raw_output)
     return {}
 
 
@@ -178,7 +179,7 @@ def build_task_stats_model(raw_stats: Mapping[str, object] | None) -> TaskStats:
             str(key): int(value)
             for key, value in cast(dict[str, object], type_counts).items()
         }
-        if isinstance(type_counts, Mapping)
+        if is_mapping(type_counts)
         else {}
     )
     return TaskStats(
@@ -225,7 +226,7 @@ def job_to_response(job: Job) -> JobResponse:
         job_id=job.job_id,
         execution_engine=job.metadata.get("execution_engine"),
         job_name=job.name,
-        status=JobStatus.DELETING if job.metadata.get("deletion_pending") else cast(JobStatus, job.state),
+        status=JobStatus.DELETING if job.metadata.get("deletion_pending") else job.state,
         deletion_progress=job.metadata.get("deletion_progress", {}) if job.metadata.get("deletion_pending") else None,
         priority=extract_int(job.metadata.get("priority")) or 0,
         created_at=job.created_at,
@@ -284,7 +285,7 @@ def central_task_row_to_detail(
 
     archived_result: dict[str, Any] | None = None
     raw_result_json = None
-    if isinstance(row_dict, dict) and "result_json" in row_dict:
+    if is_dict(row_dict) and "result_json" in row_dict:
         raw_result_json = row_dict.get("result_json")
     else:
         try:
@@ -298,14 +299,14 @@ def central_task_row_to_detail(
             parsed_result = json.loads(raw_result_json)
         except (TypeError, ValueError, json.JSONDecodeError):
             parsed_result = None
-        if isinstance(parsed_result, dict):
+        if is_dict(parsed_result):
             archived_result = cast(dict[str, Any], parsed_result)
 
     # Fall back to the lightweight `message` column when the full result
     # payload is unavailable (older archived rows) so the Pipeline tab still
     # shows the per-task summary line after Redis cleanup.
     archived_message = None
-    if isinstance(row_dict, dict) and "message" in row_dict:
+    if is_dict(row_dict) and "message" in row_dict:
         archived_message = row_dict.get("message")
     else:
         try:
@@ -323,9 +324,9 @@ def central_task_row_to_detail(
     archived_payload: dict[str, Any] | None = None
     raw_definition_json = definition_json
     if raw_definition_json is None:
-        if isinstance(row, dict):
+        if is_dict(row):
             raw_definition_json = row.get("definition_json")
-        elif isinstance(row_dict, dict) and "definition_json" in row_dict:
+        elif is_dict(row_dict) and "definition_json" in row_dict:
             raw_definition_json = row_dict.get("definition_json")
         else:
             try:
@@ -337,7 +338,7 @@ def central_task_row_to_detail(
     if isinstance(raw_definition_json, str) and raw_definition_json:
         try:
             parsed_def = json.loads(raw_definition_json)
-            if isinstance(parsed_def, dict):
+            if is_dict(parsed_def):
                 archived_payload = parsed_def.get("payload")
         except (TypeError, ValueError, json.JSONDecodeError):
             pass
@@ -348,28 +349,28 @@ def central_task_row_to_detail(
     if archived_result:
         metrics = archived_result.get("metrics") or {}
         output = archived_result.get("output") or {}
-        if isinstance(metrics, dict) and "proxy_url" in metrics:
+        if is_dict(metrics) and "proxy_url" in metrics:
             proxy_url = metrics.get("proxy_url")
-        elif isinstance(output, dict) and "proxy_url" in output:
+        elif is_dict(output) and "proxy_url" in output:
             proxy_url = output.get("proxy_url")
-        elif isinstance(output, dict) and "resolved_route_url" in output:
+        elif is_dict(output) and "resolved_route_url" in output:
             proxy_url = output.get("resolved_route_url")
-        elif isinstance(metrics, dict) and "resolved_route_url" in metrics:
+        elif is_dict(metrics) and "resolved_route_url" in metrics:
             proxy_url = metrics.get("resolved_route_url")
-        if isinstance(output, dict) and "proxy_routes" in output:
+        if is_dict(output) and "proxy_routes" in output:
             proxy_routes = output.get("proxy_routes")
-        elif isinstance(metrics, dict) and "proxy_routes" in metrics:
+        elif is_dict(metrics) and "proxy_routes" in metrics:
             proxy_routes = metrics.get("proxy_routes")
-        if isinstance(metrics, dict) and "proxy_hop_used" in metrics:
+        if is_dict(metrics) and "proxy_hop_used" in metrics:
             proxy_hop_used = metrics.get("proxy_hop_used")
-        elif isinstance(output, dict) and "proxy_hop_used" in output:
+        elif is_dict(output) and "proxy_hop_used" in output:
             proxy_hop_used = output.get("proxy_hop_used")
-        elif isinstance(output, dict) and "resolved_route_index" in output:
+        elif is_dict(output) and "resolved_route_index" in output:
             proxy_hop_used = output.get("resolved_route_index")
-        elif isinstance(metrics, dict) and "resolved_route_index" in metrics:
+        elif is_dict(metrics) and "resolved_route_index" in metrics:
             proxy_hop_used = metrics.get("resolved_route_index")
 
-    if not proxy_routes and archived_payload and isinstance(archived_payload, dict):
+    if not proxy_routes and archived_payload and is_dict(archived_payload):
         # Only a guest task's routes are in its payload; a signed-in one uses its
         # account's proxy, chosen when a worker claims it, so none is known yet.
         if archived_payload.get("use_guest_auth") and (
@@ -402,7 +403,7 @@ def central_task_row_to_detail(
             proxy_hop_used = None
 
     archived_worker_id = None
-    if isinstance(row_dict, dict) and "worker_id" in row_dict:
+    if is_dict(row_dict) and "worker_id" in row_dict:
         archived_worker_id = row_dict.get("worker_id")
     else:
         try:
@@ -441,14 +442,14 @@ def durable_task_stats(header: dict[str, Any]) -> TaskStats:
 
 
 def _task_download_results(task: TaskDetail) -> list[dict[str, Any]]:
-    result = task.result if isinstance(task.result, dict) else None
+    result = task.result if is_dict(task.result) else None
     output = result.get("output") if result else None
-    if not isinstance(output, dict):
+    if not is_dict(output):
         return []
     download_results = output.get("download_results")
-    if not isinstance(download_results, list):
+    if not is_json_array(download_results):
         return []
-    return [item for item in download_results if isinstance(item, dict)]
+    return [item for item in download_results if is_dict(item)]
 
 
 def resolve_task_download_file(

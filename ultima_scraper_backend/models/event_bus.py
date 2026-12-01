@@ -14,6 +14,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, cast
 
+from ..helpers.json_values import is_dict
+
 if TYPE_CHECKING:
     from ..redis.client import RedisManager
     from .events import BaseJobEvent
@@ -25,7 +27,7 @@ EventCallback = Callable[[EventPayload], Any]
 
 
 def _event_to_dict(event: BaseJobEvent | EventPayload) -> EventPayload:
-    if isinstance(event, dict):
+    if is_dict(event):
         return event
     return event.model_dump()
 

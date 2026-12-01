@@ -76,7 +76,7 @@ async def _set_mps_materialization_state(
     }
     if error:
         updates["materialization_error"] = error[:1000]
-    await storage._client().hset(state_key, mapping=updates)
+    await storage.redis_client().hset(state_key, mapping=updates)
 
 
 async def _ensure_mps_job_is_active(storage: JobStorage, job_id: str) -> Job:
@@ -242,7 +242,7 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
 
     storage = JobStorage(backend.redis)
     manager = JobManager(backend.redis)
-    client = storage._client()
+    client = storage.redis_client()
     plan_key = _mps_materialization_plan_key(job_id)
     lock_key = mps_materialization_lock_key(job_id)
     lock_owner = f"{backend.instance_id}:{uuid4().hex}"

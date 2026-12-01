@@ -59,7 +59,7 @@ from ..database.write_queue import (
 
 # Import config type
 from ..helpers.errors import UnsupportedObjectError
-from ..helpers.json_values import is_json_object
+from ..helpers.json_values import is_dict, is_json_object
 from ..job_system import BackendRouter, JobManager
 from ..job_system import JobStorage as TaskJobStorage
 
@@ -535,7 +535,7 @@ def _decode_pubsub_payload(raw: object) -> dict[str, Any] | None:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
         return None
-    if not isinstance(parsed, dict):
+    if not is_dict(parsed):
         return None
     return cast(dict[str, Any], parsed)
 

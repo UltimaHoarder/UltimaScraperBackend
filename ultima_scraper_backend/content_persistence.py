@@ -489,14 +489,14 @@ class ContentPersistenceMixin:
         from ultima_scraper_db_archive import DRMManifestModel
         from ultima_scraper_db_archive import MediaModel as DBMediaModel
 
-        from .database.write_queue import _positive_int_env
+        from .database.write_queue import positive_int_env
 
         if (
             batch_size is None
             and not (runtime_env_value("ULTIMA_MEDIA_WRITE_BATCH_SIZE") or "").strip()
         ):
-            batch_size = _positive_int_env("ULTIMA_CONTENT_BATCH_SIZE", 100)
-        batch_size = _positive_int_env(
+            batch_size = positive_int_env("ULTIMA_CONTENT_BATCH_SIZE", 100)
+        batch_size = positive_int_env(
             "ULTIMA_MEDIA_WRITE_BATCH_SIZE", 100, value=batch_size
         )
         # USAPI media items differ per site (models, dataclasses, Fansly dicts).

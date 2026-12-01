@@ -1462,7 +1462,7 @@ class PostgreSQLWriteExecutor:
                 continue
             job_id = str(command.payload["job_id"])
             identity = None
-            if "mps_task_manifest" in command.payload or await storage._client().hget(
+            if "mps_task_manifest" in command.payload or await storage.redis_client().hget(
                 storage.JOB_STATE_KEY.format(job_id=job_id), "mps_manifest"
             ) in (b"1", "1"):
                 identity = mps_attempt.Identity(

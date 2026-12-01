@@ -36,7 +36,12 @@ from ultima_scraper_api.apis.onlyfans.classes.only_drm import (
     DRMMedia,
 )
 
-from ultima_scraper_backend.helpers.json_values import is_item_sequence, is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_dict,
+    is_item_sequence,
+    is_json_array,
+    is_json_object,
+)
 
 from .path_formatter import FormatAttributes, PathFormatter
 
@@ -118,8 +123,8 @@ def _coerce_int(value: Any) -> int | None:
 
 
 def _as_dict(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, dict):
-        mapping = cast(dict[Any, Any], value)
+    if is_dict(value):
+        mapping = value
         return {str(key): item for key, item in mapping.items()}
     return None
 
@@ -317,7 +322,7 @@ class MediaMetadata:
 
         # Fansly: media.locations[0].location
         locations = get_value(media_item, "locations")
-        if locations and isinstance(locations, list) and locations:
+        if locations and is_json_array(locations) and locations:
             location_url = get_value(locations[0], "location")
             if location_url:
                 add_url(location_url)
@@ -804,8 +809,8 @@ class ContentMetadata:
         preview_media_ids: list[int] = []
         for attr in ("preview", "preview_ids", "previews"):
             ids = getattr(content_item, attr, None)
-            if isinstance(ids, list):
-                ids_list = cast(list[Any], ids)
+            if is_json_array(ids):
+                ids_list = ids
                 preview_media_ids = [
                     preview_id
                     for preview_id in (_coerce_int(x) for x in ids_list)
@@ -831,8 +836,8 @@ class ContentMetadata:
 
         # Process attached media
         media_items = getattr(content_item, "media", None)
-        if isinstance(media_items, list) and media_items:
-            media_items_list = cast(list[Any], media_items)
+        if is_json_array(media_items) and media_items:
+            media_items_list = media_items
             for media_item in media_items_list:
                 try:
                     media_metadata = MediaMetadata.from_api_media(
@@ -904,8 +909,8 @@ class ContentMetadata:
         media_items = getattr(db_content, "media", None) or getattr(
             db_content, "medias", None
         )
-        if isinstance(media_items, list):
-            media_items_list = cast(list[Any], media_items)
+        if is_json_array(media_items):
+            media_items_list = media_items
             for media_item in media_items_list:
                 media_id = _coerce_int(getattr(media_item, "id", None))
                 media_created_at = _coerce_datetime(
@@ -918,8 +923,8 @@ class ContentMetadata:
                 _append_unique_url(urls, getattr(media_item, "url", None))
 
                 media_url_records = getattr(media_item, "media_urls", None)
-                if isinstance(media_url_records, list):
-                    media_url_list = cast(list[Any], media_url_records)
+                if is_json_array(media_url_records):
+                    media_url_list = media_url_records
                     matching_urls: list[Any] = []
                     if auth_id is not None:
                         matching_urls = [

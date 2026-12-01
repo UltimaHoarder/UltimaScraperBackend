@@ -331,13 +331,13 @@ async def _test_parsed_auth(
                     result = await cast(Any, notification_settings)(
                         email_notifications_enabled=email_notifications_enabled
                     )
-                    if isinstance(result, dict):
+                    if is_dict(result):
                         result_data = cast(dict[str, Any], result)
                         error = result_data.get("error")
                     else:
                         error = None
                     if error is not None:
-                        if isinstance(error, dict):
+                        if is_dict(error):
                             error_data = cast(dict[str, Any], error)
                             raw_message = error_data.get("message")
                             message = (

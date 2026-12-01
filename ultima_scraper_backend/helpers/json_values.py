@@ -5,7 +5,7 @@ these guards narrow to the JSON shapes instead: objects have string keys and
 arbitrary values, arrays hold arbitrary values.
 """
 
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
 from typing import Any, TypeIs
 
 
@@ -49,3 +49,8 @@ def json_object(value: object) -> dict[str, Any]:
 def json_array(value: object) -> list[Any]:
     """``value`` when it is a JSON array, else an empty array."""
     return value if is_json_array(value) else []
+
+
+def is_async_generator(value: object) -> TypeIs[AsyncGenerator[Any, Any]]:
+    """True for an async generator, such as an API client's item stream."""
+    return isinstance(value, AsyncGenerator)

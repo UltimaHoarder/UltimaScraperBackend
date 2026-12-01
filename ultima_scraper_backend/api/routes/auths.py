@@ -25,6 +25,7 @@ from ultima_scraper_db_archive import UserAuthModel, UserModel
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.helpers.user_sync import schedule_user_sync
 from ...helpers.age_verification import normalize_age_verification_state
+from ...helpers.json_values import is_dict
 from ...helpers.proxy_url import resolve_proxy_target
 from ...manager import BackendManager
 from ...services.plugin_proxies import guard_proxy_assignment
@@ -194,7 +195,7 @@ async def _apply_onlyfans_email_notifications(
                 },
                 auth_override=auth_json,
             )
-            if isinstance(result, dict):
+            if is_dict(result):
                 result_data = cast(dict[str, Any], result)
                 error = result_data.get("error")
             else:
@@ -202,7 +203,7 @@ async def _apply_onlyfans_email_notifications(
             if error:
                 detail = (
                     cast(dict[str, Any], error).get("message")
-                    if isinstance(error, dict)
+                    if is_dict(error)
                     else str(error)
                 )
                 raise HTTPException(

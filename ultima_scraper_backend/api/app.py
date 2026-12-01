@@ -8,7 +8,7 @@ import os
 import re
 import sys
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -329,7 +329,7 @@ async def _statistics_refresh_loop(backend: BackendInstance) -> None:
 
 # Lifespan context manager must be defined BEFORE FastAPI app creation
 @asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     global _statistics_refresh_task
     global _terminal_job_reconciler
     # Write to debug file FIRST to verify this is being called.

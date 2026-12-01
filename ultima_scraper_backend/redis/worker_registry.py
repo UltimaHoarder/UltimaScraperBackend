@@ -16,6 +16,8 @@ from typing import Any, Protocol, cast
 
 import redis as sync_redis
 
+from ..helpers.json_values import is_dict, is_json_array
+
 logger = logging.getLogger(__name__)
 
 # Seconds to coalesce worker status snapshots: every task start and completion
@@ -89,7 +91,7 @@ def _empty_capabilities() -> list[str]:
 
 
 def _normalize_metadata(value: object) -> dict[str, Any]:
-    if not isinstance(value, dict):
+    if not is_dict(value):
         return {}
     value_dict = cast(dict[object, Any], value)
     return {str(key): item for key, item in value_dict.items()}
@@ -204,7 +206,7 @@ class WorkerInfo:
         current_task: TaskInfo | None = None
         if isinstance(current_task_raw, TaskInfo):
             current_task = current_task_raw
-        elif isinstance(current_task_raw, dict):
+        elif is_dict(current_task_raw):
             current_task_dict = cast(dict[str, Any], current_task_raw)
             metadata = _normalize_metadata(current_task_dict.get("metadata"))
             current_task = TaskInfo(
@@ -217,8 +219,8 @@ class WorkerInfo:
 
         capabilities_raw = mapped_data.get("capabilities")
         capabilities_items = (
-            cast(list[Any], capabilities_raw)
-            if isinstance(capabilities_raw, list)
+            capabilities_raw
+            if is_json_array(capabilities_raw)
             else []
         )
         capabilities = [str(item) for item in capabilities_items]

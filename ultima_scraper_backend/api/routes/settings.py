@@ -44,7 +44,11 @@ from ultima_scraper_backend.config_settings_sync import (
     ConfigVersionRequired,
     persist_config_snapshot,
 )
-from ultima_scraper_backend.helpers.json_values import is_json_array, is_json_object
+from ultima_scraper_backend.helpers.json_values import (
+    is_dict,
+    is_json_array,
+    is_json_object,
+)
 from ultima_scraper_backend.models.backend import BackendInstance
 from ultima_scraper_backend.redis_channels import (
     CONFIG_EVENTS_CHANNEL,
@@ -1620,7 +1624,7 @@ async def get_remote_settings(
 def _http_exception_message(exc: HTTPException) -> str:
     """Flatten a structured error detail into one readable sentence."""
     detail = exc.detail
-    if not isinstance(detail, dict):
+    if not is_dict(detail):
         return str(detail)
     detail = cast(dict[str, Any], detail)
     message = str(detail.get("message") or "Settings update failed")

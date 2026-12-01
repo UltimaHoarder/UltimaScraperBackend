@@ -78,7 +78,7 @@ class JobRuntimeTelemetrySampler:
             await asyncio.sleep(max(0.05, min(0.25, until_next_tick)))
 
     async def _sample_active_jobs(self, bucket: int) -> None:
-        client = self.storage._client()
+        client = self.storage.redis_client()
         tick_lock = self.TICK_LOCK_KEY.format(bucket=bucket)
         if not await client.set(tick_lock, "sampled", nx=True, ex=self.TICK_LOCK_TTL_SECONDS):
             return

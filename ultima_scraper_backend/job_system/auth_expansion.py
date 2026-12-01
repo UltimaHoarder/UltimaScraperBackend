@@ -11,17 +11,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Iterable, Iterator
+from collections.abc import AsyncIterator, Generator, Iterable, Iterator, Sequence
 from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel as PydanticBaseModel
 from sqlalchemy import case, func, or_
+from sqlalchemy import select as sa_select
 from sqlmodel import select
+from sqlmodel.sql.expression import Select as SQLModelSelect
 
 from ..database import BaseDatabaseManager
 from .models import Task, TaskType
 from .payloads import DownloadTaskPayload, ScrapeTaskPayload
+
+if TYPE_CHECKING:
+    from ultima_scraper_api import SUPPORTED_SITES_LITERALS
+
+    from ..database import MultiSiteDatabaseManager
 
 logger = logging.getLogger(__name__)
 
@@ -35,15 +43,16 @@ def iter_worker_submission_tasks(tasks: Iterable[Task]) -> Iterator[Task]:
     """
     from ..database import create_usr_database_manager
 
-    def disconnect(manager):
+    def disconnect(manager: BaseDatabaseManager) -> None:
         with suppress(Exception):
             manager.disconnect()
 
     with ExitStack() as stack:
         source = iter(tasks)
-        if hasattr(source, "close"):
-            stack.callback(source.close)
-        managers = {}
+        close = getattr(source, "close", None)
+        if callable(close):
+            stack.callback(close)
+        managers: dict[str, BaseDatabaseManager] = {}
         for task in source:
             if (
                 task.task_type != TaskType.SCRAPE
@@ -85,10 +94,10 @@ class AuthExpansionResult:
 
 
 def auth_page_size() -> int:
-    from ..database.write_queue import _positive_int_env
+    from ..database.write_queue import positive_int_env
     from .storage import JobStorage
 
-    return _positive_int_env(
+    return positive_int_env(
         "ULTIMA_JOB_AUTH_PAGE_SIZE", JobStorage.DEFAULT_WRITE_BATCH_SIZE
     )
 
@@ -165,7 +174,7 @@ def iter_scrape_tasks_by_db_subscriptions(
     task: Task,
     db_manager: BaseDatabaseManager,
     include_inactive_subscriptions: bool = False,
-) -> Iterator[Task]:
+) -> Generator[Task]:
     """Expand a no-auth scrape task into one task per eligible auth.
 
     If the task already has `auth_id`, no expansion happens.
@@ -217,33 +226,32 @@ def iter_scrape_tasks_by_db_subscriptions(
 
 async def iter_subscription_refresh_tasks(
     *,
-    multi_site_db_manager,
-    site_name: str,
+    multi_site_db_manager: MultiSiteDatabaseManager,
+    site_name: SUPPORTED_SITES_LITERALS,
     requested_auth_id: int | None,
 ) -> AsyncIterator[Task]:
     """Construct refresh work without loading credential rows or all accounts."""
     from ultima_scraper_api import ContentType
     from ultima_scraper_db_archive import UserAuthModel
 
-    from ..database.write_queue import DatabaseWriteClient, _positive_int_env
+    from ..database.write_queue import DatabaseWriteClient, positive_int_env
     from .job_builder import build_task
     from .storage import TaskPayloadBudgetExceeded
 
     limit = auth_page_size()
-    input_bytes = _positive_int_env(
+    input_bytes = positive_int_env(
         "ULTIMA_JOB_TASK_INPUT_MAX_BYTES", 0
-    ) or _positive_int_env(
+    ) or positive_int_env(
         "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES
     )
-    page_bytes = _positive_int_env("ULTIMA_JOB_AUTH_PAGE_MAX_BYTES", input_bytes)
+    page_bytes = positive_int_env("ULTIMA_JOB_AUTH_PAGE_MAX_BYTES", input_bytes)
     username_limit = min(input_bytes, page_bytes)
-    after = None
+    after: int | None = None
     match_record = None
 
-    def read_page():
+    # Rows come from subquery columns, which carry no static types.
+    def read_page() -> tuple[Sequence[Any], bool]:
         site_db = multi_site_db_manager.get_or_create_manager(site_name.lower())
-        if site_db is None:
-            return [], False
         username_bytes = func.octet_length(func.coalesce(UserAuthModel.username, ""))
         base = select(
             UserAuthModel.id,
@@ -268,7 +276,7 @@ async def iter_subscription_refresh_tasks(
             # Sum only a count-bounded candidate page. Include its first row
             # even when oversized so the caller reports the byte rejection.
             candidates = base.order_by(UserAuthModel.id).limit(limit).subquery()
-            sizes = select(
+            sizes = sa_select(
                 candidates,
                 func.sum(candidates.c.username_bytes + 32)
                 .over(order_by=candidates.c.id)
@@ -276,7 +284,7 @@ async def iter_subscription_refresh_tasks(
                 func.row_number().over(order_by=candidates.c.id).label("position"),
             ).subquery()
             query = (
-                select(
+                SQLModelSelect[Any](
                     sizes.c.id,
                     sizes.c.user_id,
                     sizes.c.username,

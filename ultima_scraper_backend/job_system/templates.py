@@ -13,6 +13,7 @@ from ultima_scraper_api import ContentType
 
 from ultima_scraper_backend.redis_channels import KEY_PREFIX
 
+from ..helpers.json_values import is_dict, is_json_array, is_mapping
 from ..redis.client import RedisManager
 from .models import Task, TaskType
 
@@ -44,15 +45,15 @@ def _default_parameter_list() -> list[TemplateParameterDefinition]:
 
 
 def _strip_template_payload_metadata(value: Any) -> Any:
-    if isinstance(value, Mapping):
+    if is_mapping(value):
         mapping = cast(Mapping[str, Any], value)
         return {
             str(key): _strip_template_payload_metadata(item)
             for key, item in mapping.items()
             if str(key) not in _TEMPLATE_PAYLOAD_METADATA_KEYS
         }
-    if isinstance(value, list):
-        sequence = cast(list[Any], value)
+    if is_json_array(value):
+        sequence = value
         return [_strip_template_payload_metadata(item) for item in sequence]
     return value
 
@@ -237,11 +238,11 @@ class JobTemplateTaskDefinition:
     @staticmethod
     def _serialize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
         def _convert(obj: Any) -> Any:
-            if isinstance(obj, Mapping):
+            if is_mapping(obj):
                 mapping = cast(Mapping[str, Any], obj)
                 return {str(key): _convert(value) for key, value in mapping.items()}
-            if isinstance(obj, list):
-                sequence = cast(list[Any], obj)
+            if is_json_array(obj):
+                sequence = obj
                 return [_convert(item) for item in sequence]
             return obj
 
@@ -487,7 +488,7 @@ class JobTemplate:
             if (
                 definition.task_type == TaskType.SCRAPE
                 and definition.name in downloaded_scrapes
-                and isinstance(payload, dict)
+                and is_dict(payload)
             ):
                 payload["download_media"] = False
             rendered_auth_id = (
@@ -552,13 +553,13 @@ class JobTemplate:
     def _render_value(self, value: Any, tokens: Mapping[str, Any]) -> Any:
         if isinstance(value, str):
             return self._render(value, tokens)
-        if isinstance(value, Mapping):
+        if is_mapping(value):
             mapping = cast(Mapping[str, Any], value)
             return {
                 key: self._render_value(val, tokens) for key, val in mapping.items()
             }
-        if isinstance(value, list):
-            sequence = cast(list[Any], value)
+        if is_json_array(value):
+            sequence = value
             return [self._render_value(item, tokens) for item in sequence]
         return value
 

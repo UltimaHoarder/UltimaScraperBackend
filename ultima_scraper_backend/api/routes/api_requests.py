@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ...api_command_sites import enabled_sites
+from ...helpers.json_values import is_dict
 from ...manager import API_COMMANDS, APICommandArg, BackendManager
 from ..dependencies import get_backend_manager
 
@@ -140,7 +141,7 @@ def _serialise(obj: Any, _seen: set[int] | None = None) -> Any:
         return None
     _seen.add(obj_id)
 
-    if isinstance(obj, dict):
+    if is_dict(obj):
         obj_dict = cast(dict[object, Any], obj)
         return {str(key): _serialise(value, _seen) for key, value in obj_dict.items()}
     if isinstance(obj, (list, tuple, set, frozenset)):
@@ -149,7 +150,7 @@ def _serialise(obj: Any, _seen: set[int] | None = None) -> Any:
     # SiteContent models (PostModel, MessageModel, etc.) store the original
     # API JSON in __raw__ — use it directly to avoid circular references.
     raw_value = cast(Any, getattr(obj, "__raw__", None))
-    if isinstance(raw_value, dict):
+    if is_dict(raw_value):
         raw_dict = cast(dict[object, Any], raw_value)
         return {str(key): _serialise(value, _seen) for key, value in raw_dict.items()}
 

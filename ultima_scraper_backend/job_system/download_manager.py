@@ -39,6 +39,7 @@ from ultima_scraper_backend.config import (
     UltimaScraperCollectionConfig,
 )
 
+from ..helpers.json_values import is_dict
 from .shared_media import place_existing_copy
 
 logger = logging.getLogger(__name__)
@@ -506,7 +507,7 @@ def _site_request_headers(item: DownloadItem) -> dict[str, str]:
     if not callable(media_request_headers) or not item.url:
         return {}
     headers = media_request_headers(item.url)
-    return dict(headers) if isinstance(headers, dict) else {}
+    return dict(headers) if is_dict(headers) else {}
 
 
 class DownloadManager:

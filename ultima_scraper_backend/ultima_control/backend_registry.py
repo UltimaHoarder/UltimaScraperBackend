@@ -14,6 +14,8 @@ from typing import Any, Protocol, TypeGuard
 
 from ultima_scraper_backend.cluster import get_cluster_id, public_api_url
 
+from ..helpers.json_values import is_dict, is_json_array
+
 logger = logging.getLogger(__name__)
 
 
@@ -26,11 +28,11 @@ def _empty_metadata() -> dict[str, object]:
 
 
 def _is_object_list(value: object) -> TypeGuard[list[object]]:
-    return isinstance(value, list)
+    return is_json_array(value)
 
 
 def _is_object_dict(value: object) -> TypeGuard[dict[object, object]]:
-    return isinstance(value, dict)
+    return is_dict(value)
 
 
 def _coerce_int(value: object, default: int = 0) -> int:

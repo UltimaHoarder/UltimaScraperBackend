@@ -43,6 +43,7 @@ from uuid import uuid4
 
 from ultima_scraper_api import ContentType
 
+from ..helpers.json_values import is_dict, is_item_sequence, is_json_array
 from ..redis_channels import JOB_EVENTS_CHANNEL
 from .payloads import APICommandTaskPayload, DownloadTaskPayload, ScrapeTaskPayload
 
@@ -110,9 +111,9 @@ def _serialize_task_payload(payload: Any) -> Any:
         return payload
     if isinstance(payload, Enum):
         return payload.value
-    if isinstance(payload, dict):
+    if is_dict(payload):
         return {str(key): _serialize_task_payload(value) for key, value in payload.items()}
-    if isinstance(payload, (list, tuple)):
+    if is_item_sequence(payload):
         return [_serialize_task_payload(value) for value in payload]
     model_dump = getattr(payload, "model_dump", None)
     if callable(model_dump):
@@ -128,7 +129,7 @@ def _deserialize_task_payload(task_type: TaskType, payload: Any) -> Any:
         (ScrapeTaskPayload, DownloadTaskPayload, APICommandTaskPayload),
     ):
         return payload
-    if not isinstance(payload, dict):
+    if not is_dict(payload):
         return payload
 
     payload_dict = _sanitize_task_payload_dict(cast(dict[object, Any], payload))
@@ -244,9 +245,9 @@ class TaskResult:
     def from_dict(cls, data: dict[str, Any]) -> TaskResult:
         raw_new_tasks = data.get("new_tasks")
         new_tasks_data: list[dict[str, Any]] = []
-        if isinstance(raw_new_tasks, list):
+        if is_json_array(raw_new_tasks):
             for item in cast(list[object], raw_new_tasks):
-                if isinstance(item, dict):
+                if is_dict(item):
                     new_tasks_data.append(cast(dict[str, Any], item))
         new_tasks = [Task.from_dict(task_data) for task_data in new_tasks_data]
         return cls(
@@ -399,7 +400,7 @@ class Task:
         return cloned
 
     def payload_value(self, key: str, default: Any = None) -> Any:
-        if isinstance(self.payload, dict):
+        if is_dict(self.payload):
             return self.payload.get(key, default)
         return getattr(self.payload, key, default)
 
@@ -442,9 +443,9 @@ class Task:
         # Recursively build subtasks
         raw_subtasks = data.get("subtasks")
         subtasks_data: list[dict[str, Any]] = []
-        if isinstance(raw_subtasks, list):
+        if is_json_array(raw_subtasks):
             for item in cast(list[object], raw_subtasks):
-                if isinstance(item, dict):
+                if is_dict(item):
                     subtasks_data.append(cast(dict[str, Any], item))
         subtasks = [
             cls.from_dict(st_data)
@@ -700,7 +701,7 @@ class JobConfig:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> JobConfig:
         raw_task_ids = data.get("task_ids")
-        task_ids = raw_task_ids if isinstance(raw_task_ids, list) else []
+        task_ids = raw_task_ids if is_json_array(raw_task_ids) else []
         return cls(
             job_id=str(data["job_id"]),
             name=str(data["name"]),
@@ -815,9 +816,9 @@ class Job:
     def from_dict(cls, data: dict[str, Any]) -> Job:
         raw_tasks = data.get("tasks")
         task_payloads: list[dict[str, Any]] = []
-        if isinstance(raw_tasks, list):
+        if is_json_array(raw_tasks):
             for item in cast(list[object], raw_tasks):
-                if isinstance(item, dict):
+                if is_dict(item):
                     task_payloads.append(cast(dict[str, Any], item))
         return cls(
             job_id=data["job_id"],
@@ -1164,7 +1165,7 @@ class TaskRunContext:
         self.site_api = runtime_context.get("site_api", runtime_context.get("api"))
         self.user_manager = runtime_context.get("user_manager")
         db_managers = runtime_context.get("db_managers")
-        if isinstance(db_managers, dict):
+        if is_dict(db_managers):
             self.db_managers = cast(dict[str, "BaseDatabaseManager"], db_managers)
         self.config = cast(
             "UltimaScraperCollectionConfig | None",

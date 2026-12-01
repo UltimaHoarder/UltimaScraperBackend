@@ -17,7 +17,11 @@ from urllib.parse import urlparse
 
 from ultima_scraper_api import ContentType
 
-from ultima_scraper_backend.helpers.json_values import is_json_array
+from ultima_scraper_backend.helpers.json_values import (
+    is_async_generator,
+    is_json_array,
+    is_mapping,
+)
 
 from ....database.media_selection import (
     BoundedPreview,
@@ -103,7 +107,7 @@ def _release_scrape_working_set(user: user_types, content_type: ContentType) -> 
 
 
 def _as_mapping(value: object) -> Mapping[str, object] | None:
-    if isinstance(value, Mapping):
+    if is_mapping(value):
         return cast(Mapping[str, object], value)
     return None
 
@@ -314,7 +318,7 @@ def _collect_scraped_mass_messages(user: Any) -> list[Any]:
     mass_cached_mapping = _as_mapping(mass_cached)
     if mass_cached_mapping is not None:
         candidates: list[object] = list(mass_cached_mapping.values())
-    elif isinstance(mass_cached, list):
+    elif is_json_array(mass_cached):
         candidates = list(cast(list[object], mass_cached))
     else:
         return []
@@ -431,13 +435,21 @@ def _coerce_paid_content_performer(value: str | None) -> int | str | None:
         return trimmed
 
 
-async def _iter_paid_batches(authed, *, performer_id, max_items, job_id: str, batch_size):
+async def _iter_paid_batches(
+    authed: Any,
+    *,
+    performer_id: int | str | None,
+    max_items: int | None,
+    job_id: str | None,
+    batch_size: int,
+) -> AsyncGenerator[list[Any]]:
     iterator = getattr(authed, "iter_paid_content", None)
     if callable(iterator):
-        batch = []
-        async with aclosing(
-            iterator(performer_id=performer_id, limit=max_items, cache=False)
-        ) as items:
+        stream = iterator(performer_id=performer_id, limit=max_items, cache=False)
+        if not is_async_generator(stream):
+            raise InvalidValueTypeError("iter_paid_content must return an async generator")
+        batch: list[Any] = []
+        async with aclosing(stream) as items:
             async for item in items:
                 batch.append(item)
                 if len(batch) == batch_size:
@@ -480,9 +492,9 @@ async def scrape_paid_content_feed(
     outputs are collected only for callers that explicitly omit that reference.
     """
     items_fetched = items_scraped = items_saved = error_count = 0
-    errors = []
-    media_urls = []
-    download_targets = {}
+    errors: list[str] = []
+    media_urls: list[dict[str, Any]] = []
+    download_targets: dict[tuple[int, ContentType], dict[str, Any]] = {}
     performer = _coerce_paid_content_performer(performer_filter)
     selected_types = _normalize_paid_content_types(paid_content_types)
     batch_size = positive_budget("ULTIMA_CONTENT_BATCH_SIZE", CONTENT_WRITE_BATCH_SIZE)
@@ -497,10 +509,10 @@ async def scrape_paid_content_feed(
         if paid_cache is not None and hasattr(paid_cache, "deactivate"):
             paid_cache.deactivate()
         cached = getattr(authed, "paid_content", None)
-        if isinstance(cached, list):
+        if is_json_array(cached):
             cached.clear()
 
-    async def record_errors(values, *, persisted=False):
+    async def record_errors(values: list[str], *, persisted: bool = False) -> None:
         nonlocal error_count
         if media_selection is not None and values and not persisted:
             await _write_scrape_evidence(
@@ -522,10 +534,10 @@ async def scrape_paid_content_feed(
     ) as batches:
         async for batch in batches:
             items_fetched += len(batch)
-            groups = {}
+            groups: dict[tuple[int, ContentType], list[Any]] = {}
             for item in batch:
                 content_type = _detect_paid_content_type(item)
-                if content_type not in selected_types:
+                if content_type is None or content_type not in selected_types:
                     continue
                 author = _call_author(item)
                 author_id = getattr(author, "id", None)
@@ -656,7 +668,7 @@ async def save_content_to_db(
                 )
                 for item in batch
             ]
-            payload = {
+            payload: dict[str, Any] = {
                 "user_id": int(user_id),
                 "auth_user_id": auth_user_id,
                 "record_bought_content": bool(record_bought_content),
@@ -684,7 +696,7 @@ async def save_content_to_db(
                 f"Could not queue {len(batch)} {content_type} item(s) for {normalized_site}"
             ) from exc
         items_saved += int(result.get("items_saved") or 0)
-        errors.extend(str(error) for error in result.get("errors") or [])
+        errors.extend(str(error) for error in result.get("errors") or ())
         if on_progress:
             await on_progress(
                 min(offset + len(batch), total_items),
@@ -774,7 +786,12 @@ async def scrape_content_type(
     return items_scraped, items_saved, errors, media_urls
 
 
-async def _write_scrape_evidence(writer, selection, offset, errors):
+async def _write_scrape_evidence(
+    writer: DatabaseWriteClient,
+    selection: Mapping[str, Any],
+    offset: int,
+    errors: Sequence[str],
+) -> None:
     payload = {"action": "evidence", "spec": selection,
         "categories": [{"kind": "errors", "offset": offset, "values": errors}]}
     await writer.submit(DatabaseWriteOperation.UPDATE_MEDIA_SELECTION, payload,
@@ -783,7 +800,14 @@ async def _write_scrape_evidence(writer, selection, offset, errors):
 
 
 async def _iter_content_batches(
-    user, content_type, max_items, job_id: str, worker_id, *, batch_size, on_progress=None
+    user: Any,
+    content_type: ContentType,
+    max_items: int | None,
+    job_id: str | None,
+    worker_id: str,
+    *,
+    batch_size: int,
+    on_progress: Callable[[int, int, int], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[list[Any]]:
     method = {
         ContentType.POSTS: "iter_posts",
@@ -794,7 +818,7 @@ async def _iter_content_batches(
     }.get(content_type)
     iterator = getattr(user, method, None) if method else None
     if callable(iterator):
-        kwargs = {"on_progress": on_progress, "job_id": job_id}
+        kwargs: dict[str, Any] = {"on_progress": on_progress, "job_id": job_id}
         if content_type in (
             ContentType.MESSAGES,
             ContentType.STORIES,
@@ -805,8 +829,11 @@ async def _iter_content_batches(
             kwargs["limit"] = max_items
         if content_type == ContentType.ARCHIVED_POSTS:
             kwargs["label"] = "archived"
-        batch = []
-        async with aclosing(iterator(**kwargs)) as items:
+        stream = iterator(**kwargs)
+        if not is_async_generator(stream):
+            raise InvalidValueTypeError(f"{method} must return an async generator")
+        batch: list[Any] = []
+        async with aclosing(stream) as items:
             async for item in items:
                 batch.append(item)
                 if len(batch) == batch_size:
@@ -970,8 +997,8 @@ async def _fetch_content_items(
         mass_cached_mapping = _as_mapping(mass_cached)
         if mass_cached_mapping is not None:
             return [value for value in mass_cached_mapping.values()]
-        if isinstance(mass_cached, list):
-            return list(cast(list[Any], mass_cached))
+        if is_json_array(mass_cached):
+            return list(mass_cached)
 
         # Last resort: derive mass messages from paid content feed.
         authed = getattr(user, "get_authed", lambda: None)()

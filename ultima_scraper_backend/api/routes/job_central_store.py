@@ -137,9 +137,9 @@ def _task_to_central_row(job_id: str, task: Task) -> dict[str, Any]:
 
 
 def central_task_insert_batch_size(value: int | None = None) -> int:
-    from ...database.write_queue import _positive_int_env
+    from ...database.write_queue import positive_int_env
 
-    return _positive_int_env(
+    return positive_int_env(
         "ULTIMA_JOB_TASK_INSERT_BATCH_SIZE", CENTRAL_TASK_INSERT_BATCH_SIZE, value=value
     )
 

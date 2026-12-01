@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel
 
 from ..config import ExecutionMode, ProcessRole
+from ..helpers.json_values import is_dict
 from ..ultima_control.system_stats_reporter import SystemStatsReporter
 from .event_bus import EventBus, InMemoryEventBus, RedisEventBus
 from .queue import InMemoryQueue, JobQueue, RedisQueue
@@ -52,7 +53,7 @@ def _redis_client(redis: RedisManager) -> Any:
 
 
 def _decode_pubsub_message(message: object) -> dict[str, Any] | None:
-    if not isinstance(message, dict):
+    if not is_dict(message):
         return None
     return cast(dict[str, Any], message)
 

@@ -1,13 +1,18 @@
 """Decode bounded durable source pages into executable tasks."""
 
+from __future__ import annotations
+
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..sites import SUPPORTED_SITE_KEYS, site_title
 from .models import Task, TaskResult, TaskState
 from .mps_tasks import build_mps_task_batch
+
+if TYPE_CHECKING:
+    from ..database.mps_manifest import MPSManifestStore
 
 _PROFILE_SITES = {key: site_title(key) for key in SUPPORTED_SITE_KEYS}
 
@@ -19,31 +24,36 @@ class SourcePage:
 
 
 async def ready_tasks(
-    store, plan, *, offset, limit: int, byte_limit,
+    store: MPSManifestStore,
+    plan: Mapping[str, Any],
+    *,
+    offset: int,
+    limit: int,
+    byte_limit: int,
     exclude_task_ids: Sequence[str] = (),
     active_candidate_ordinals: Sequence[int] = (),
     candidate_cursor: int | None = None,
-):
-    selection = plan["selection"]
-    tasks = []
-    candidate_ordinals = {}
-    manifest_id = selection.get("task_manifest_id")
+) -> SourcePage:
+    selection: Mapping[str, Any] = plan["selection"]
+    tasks: list[Task] = []
+    candidate_ordinals: dict[str, int] = {}
+    manifest_id: str | None = selection.get("task_manifest_id")
     if manifest_id is None:
-        total = selection.get("candidate_total", plan["total"])
-        checkpoint = selection.get("candidate_checkpoint", {
+        total = int(selection.get("candidate_total", plan["total"]))
+        checkpoint: Mapping[str, Any] = selection.get("candidate_checkpoint", {
             "next": min(offset, total), "pending": [],
         })
         excluded = set(active_candidate_ordinals)
-        positions = []
+        positions: list[int] = []
         for first, last in checkpoint["pending"]:
-            for position in range(first, last):
+            for position in range(int(first), int(last)):
                 if position not in excluded:
                     positions.append(position)
                 if len(positions) >= limit:
                     break
             if len(positions) >= limit:
                 break
-        cursor = max(checkpoint["next"], candidate_cursor or 0)
+        cursor = max(int(checkpoint["next"]), candidate_cursor or 0)
         while len(positions) < limit and cursor < total:
             if cursor not in excluded:
                 positions.append(cursor)

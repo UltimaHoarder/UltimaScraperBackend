@@ -23,9 +23,10 @@ from ..database.write_queue import (
     DatabaseWriteClient,
     DatabaseWriteOperation,
     DatabaseWriteRejected,
-    _positive_int_env,
+    positive_int_env,
     stable_command_id,
 )
+from ..helpers.json_values import is_dict
 from ..redis.client import RedisManager
 from . import mps_attempt, ordinary_edit, recovery_scripts, retention
 from .models import Job, JobConfig, JobRuntimeState, JobState, Task, TaskState, TaskType
@@ -79,7 +80,7 @@ def _normalize_site_key(value: Any) -> str | None:
 
 
 def _job_snapshot_job_type(job_snapshot: dict[str, Any] | None) -> str:
-    snapshot = job_snapshot if isinstance(job_snapshot, dict) else {}
+    snapshot = job_snapshot if is_dict(job_snapshot) else {}
     for candidate in (
         snapshot.get("name"),
         snapshot.get("job_name"),
@@ -92,10 +93,10 @@ def _job_snapshot_job_type(job_snapshot: dict[str, Any] | None) -> str:
 
 
 def _job_snapshot_site(job_snapshot: dict[str, Any] | None) -> str:
-    snapshot = job_snapshot if isinstance(job_snapshot, dict) else {}
+    snapshot = job_snapshot if is_dict(job_snapshot) else {}
     metadata = snapshot.get("metadata")
     metadata_map: dict[str, Any] = (
-        cast(dict[str, Any], metadata) if isinstance(metadata, dict) else {}
+        cast(dict[str, Any], metadata) if is_dict(metadata) else {}
     )
 
     for candidate in (
@@ -113,7 +114,7 @@ def _job_snapshot_site(job_snapshot: dict[str, Any] | None) -> str:
 def _build_terminal_job_args_payload(
     job_snapshot: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    snapshot = job_snapshot if isinstance(job_snapshot, dict) else {}
+    snapshot = job_snapshot if is_dict(job_snapshot) else {}
     payload: dict[str, Any] = {
         "job_name": _job_snapshot_job_type(snapshot),
     }
@@ -129,7 +130,7 @@ def _build_terminal_job_args_payload(
         payload["task_count"] = task_count
 
     metadata = snapshot.get("metadata")
-    if isinstance(metadata, dict):
+    if is_dict(metadata):
         metadata_map = cast(dict[str, Any], metadata)
         for key in ("source", "source_job_id", "template_id", "template_name"):
             value = metadata_map.get(key)
@@ -201,7 +202,7 @@ def _task_progress_values(task: Task) -> tuple[int, int | None, str | None]:
         metrics: dict[str, Any] = dict(result.metrics or {})
         output_raw = result.output
         output: dict[str, Any] = (
-            cast(dict[str, Any], output_raw) if isinstance(output_raw, dict) else {}
+            cast(dict[str, Any], output_raw) if is_dict(output_raw) else {}
         )
 
         processed = _first_int_from_mapping(metrics, _TASK_PROGRESS_KEYS)
@@ -399,7 +400,7 @@ class JobStorage(RuntimeTelemetryMixin):
             self.DEFAULT_COMPLETED_JOB_RETENTION_SECONDS
         )
 
-    def _client(self) -> Any:
+    def redis_client(self) -> Any:
         """Return the underlying Redis client cast for dynamic attribute use."""
 
         return cast(Any, self.redis.client)
@@ -428,7 +429,7 @@ class JobStorage(RuntimeTelemetryMixin):
         """Yield set members in bounded batches."""
 
         cursor = 0
-        client = self._client()
+        client = self.redis_client()
         while True:
             cursor, members = await client.sscan(key, cursor=cursor, count=batch_size)
             normalized = [
@@ -459,7 +460,7 @@ class JobStorage(RuntimeTelemetryMixin):
 
     async def _scan_dependency_index_keys(self, job_id: str) -> AsyncIterator[str]:
         pattern = self.TASK_DEPENDENTS_KEY.format(job_id=job_id, task_id="*")
-        async for raw_key in self._client().scan_iter(match=pattern, count=100):
+        async for raw_key in self.redis_client().scan_iter(match=pattern, count=100):
             yield raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
 
     async def _clear_dependency_index(self, job_id: str) -> None:
@@ -476,7 +477,7 @@ class JobStorage(RuntimeTelemetryMixin):
 
         member_prefix = f"{job_id}:"
         pattern = self.DEFERRED_TASKS_KEY.format(dedup_key="*")
-        client = self._client()
+        client = self.redis_client()
         async for raw_key in client.scan_iter(match=pattern, count=100):
             deferred_key = (
                 raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
@@ -496,7 +497,7 @@ class JobStorage(RuntimeTelemetryMixin):
 
         if not task.depends_on:
             return
-        client = self._client()
+        client = self.redis_client()
         for dependency_id in task.depends_on:
             dependents_key = self.TASK_DEPENDENTS_KEY.format(
                 job_id=job_id,
@@ -552,7 +553,7 @@ class JobStorage(RuntimeTelemetryMixin):
             "failed_tasks": failed_delta,
         }
         state_key = self.JOB_STATE_KEY.format(job_id=job_id)
-        pipe = self._client().pipeline(transaction=True)
+        pipe = self.redis_client().pipeline(transaction=True)
         for field_name, delta in field_deltas.items():
             if delta:
                 pipe.hincrby(state_key, field_name, int(delta))
@@ -689,7 +690,7 @@ return 1
             return
 
         effective_batch_size = max(1, int(batch_size))
-        client = self._client()
+        client = self.redis_client()
         task_index_key = self.TASK_INDEX_KEY.format(job_id=job_id)
         for offset in range(0, len(tasks), effective_batch_size):
             batch = tasks[offset : offset + effective_batch_size]
@@ -748,7 +749,7 @@ return count
         state_key = self.JOB_STATE_KEY.format(job_id=job_id)
         config_data, state_data = (
             await self.redis.get(config_key),
-            await self._client().hgetall(state_key),
+            await self.redis_client().hgetall(state_key),
         )
         if not config_data:
             return None
@@ -840,8 +841,8 @@ return count
         self, *, batch_size: int | None = None, max_bytes: int | None = None,
     ) -> tuple[int, int]:
         return (
-            _positive_int_env("ULTIMA_JOB_TASK_INPUT_BATCH_SIZE", self.DEFAULT_WRITE_BATCH_SIZE, value=batch_size),
-            _positive_int_env("ULTIMA_JOB_TASK_INPUT_MAX_BYTES", self.database_writes.max_command_bytes, value=max_bytes),
+            positive_int_env("ULTIMA_JOB_TASK_INPUT_BATCH_SIZE", self.DEFAULT_WRITE_BATCH_SIZE, value=batch_size),
+            positive_int_env("ULTIMA_JOB_TASK_INPUT_MAX_BYTES", self.database_writes.max_command_bytes, value=max_bytes),
         )
 
     async def fetch_archived_task_page(
@@ -908,7 +909,7 @@ return count
                 break
             try:
                 definition = json.loads(raw)
-                if not isinstance(definition, dict) or definition.get("task_id") != task_id or definition.get("job_id") not in (None, job_id):
+                if not is_dict(definition) or definition.get("task_id") != task_id or definition.get("job_id") not in (None, job_id):
                     raise ValueError("Stored task identity does not match its archive row")
                 task = Task.from_dict(definition)
                 task.job_id = job_id
@@ -970,7 +971,7 @@ return count
         task_keys = [
             self.TASK_KEY.format(job_id=job_id, task_id=task_id) for task_id in task_ids
         ]
-        raw_tasks = cast(Sequence[Any], await self._client().mget(task_keys))
+        raw_tasks = cast(Sequence[Any], await self.redis_client().mget(task_keys))
         return [
             self._decode_task(job_id, task_id, raw_task)
             for task_id, raw_task in zip(task_ids, raw_tasks, strict=True)
@@ -989,7 +990,7 @@ return count
         ]
         if not keys:
             return [], 0
-        size, overflow, raw_tasks = await self._client().eval(
+        size, overflow, raw_tasks = await self.redis_client().eval(
             _TASK_PREFIX_WITHIN_BYTES,
             len(keys),
             *keys,
@@ -1034,7 +1035,7 @@ return count
             return True
         # Materialization reserves tasks before a worker claims them. Renew
         # only this task's reservation; a different owner remains a collision.
-        return bool(await self._client().eval(
+        return bool(await self.redis_client().eval(
             recovery_scripts.COMPARE_EXPIRE, 1, key, task.task_id, ttl_seconds
         ))
 
@@ -1043,7 +1044,7 @@ return count
         if task.mps_task_manifest is not None:
             # A replaced task can share both task ID and dedup key. The owner
             # comparison alone is insufficient after that definition changes.
-            await self._client().eval("""
+            await self.redis_client().eval("""
                 if redis.call('HGET', KEYS[1], 'mps_manifest') ~= '1' then return 0 end
                 if (redis.call('HGET', KEYS[1], 'mps_task_manifest') or '') ~= ARGV[1] then return 0 end
                 if redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
@@ -1082,7 +1083,7 @@ return count
     ) -> None:
         """Release dedupe reservations for every task in a job in batches and wake deferred tasks."""
 
-        client = self._client()
+        client = self.redis_client()
         if default_backend_id is None:
             backend_raw = await client.hget(
                 self.JOB_STATE_KEY.format(job_id=job_id), "backend_id"
@@ -1187,7 +1188,7 @@ return count
             return []
 
         effective_batch_size = max(1, int(batch_size))
-        client = self._client()
+        client = self.redis_client()
         reserved: list[str] = []
         for offset in range(0, len(tasks), effective_batch_size):
             batch = tasks[offset : offset + effective_batch_size]
@@ -1236,7 +1237,7 @@ return count
             return
 
         effective_batch_size = max(1, int(batch_size))
-        client = self._client()
+        client = self.redis_client()
         outputs_key = self.TASK_OUTPUTS_KEY.format(job_id=job_id)
         for offset in range(0, len(deferred_tasks), effective_batch_size):
             batch = deferred_tasks[offset : offset + effective_batch_size]
@@ -1262,7 +1263,7 @@ return count
                 await pipe.execute()
 
     async def list_job_ids(self) -> list[str]:
-        raw_ids = await self._client().zrange(self.JOB_INDEX_KEY, 0, -1)
+        raw_ids = await self.redis_client().zrange(self.JOB_INDEX_KEY, 0, -1)
         ids = cast(Sequence[Any], raw_ids)
         normalized_ids: list[str] = []
         for item in ids:
@@ -1286,13 +1287,13 @@ return count
             return []
         index_key = self.TASK_INDEX_KEY.format(job_id=job_id)
         if reverse:
-            raw_tasks = await self._client().zrevrange(
+            raw_tasks = await self.redis_client().zrevrange(
                 index_key,
                 offset,
                 offset + limit - 1,
             )
         else:
-            raw_tasks = await self._client().zrange(
+            raw_tasks = await self.redis_client().zrange(
                 index_key,
                 offset,
                 offset + limit - 1,
@@ -1362,7 +1363,7 @@ return count
             )
 
         if max_bytes is not None:
-            max_bytes = _positive_int_env("Task page max_bytes", 1, value=max_bytes)
+            max_bytes = positive_int_env("Task page max_bytes", 1, value=max_bytes)
         from ..database.threads import run_database_call
         from .ledger import ExecutionLedger
         ledger = ExecutionLedger()
@@ -1523,14 +1524,14 @@ return count
         indexed_count = 0
         try:
             indexed_count = int(
-                await self._client().zcard(self.TASK_INDEX_KEY.format(job_id=job_id))
+                await self.redis_client().zcard(self.TASK_INDEX_KEY.format(job_id=job_id))
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug(
                 "Failed to read indexed task count for job %s: %s", job_id, exc
             )
 
-        total_raw = await self._client().hget(state_key, "total_tasks")
+        total_raw = await self.redis_client().hget(state_key, "total_tasks")
         if total_raw is not None:
             try:
                 return max(int(total_raw), indexed_count)
@@ -1545,7 +1546,7 @@ return count
         """Return the number of ready tasks currently queued for a job."""
 
         ready_key = self.TASKS_READY_KEY.format(job_id=job_id)
-        return int(await self._client().scard(ready_key))
+        return int(await self.redis_client().scard(ready_key))
 
     async def get_job_task_stats(self, job_id: str) -> dict[str, Any]:
         """Return task-state counters, using live state sets for active jobs."""
@@ -1557,7 +1558,7 @@ return count
             return stats
 
         state_key = self.JOB_STATE_KEY.format(job_id=job_id)
-        raw_state = await self._client().hgetall(state_key)
+        raw_state = await self.redis_client().hgetall(state_key)
         decoded_state = {
             (key.decode() if isinstance(key, bytes) else str(key)): (
                 value.decode() if isinstance(value, bytes) else str(value)
@@ -1607,7 +1608,7 @@ return count
             JobState.PENDING.value,
             JobState.RUNNING.value,
         }:
-            client = self._client()
+            client = self.redis_client()
             pipe = client.pipeline(transaction=False)
             pipe.exists(self.TASK_INDEX_KEY.format(job_id=job_id))
             pipe.zcard(self.TASK_INDEX_KEY.format(job_id=job_id))
@@ -1675,7 +1676,7 @@ return count
                 [item for pair in mapping.items() for item in pair],
             )
         else:
-            await self._client().hset(
+            await self.redis_client().hset(
                 self.JOB_STATE_KEY.format(job_id=job_id), mapping=mapping
             )
 
@@ -1692,7 +1693,7 @@ return count
             return 0
 
         metadata = config_blob.get("metadata")
-        if not isinstance(metadata, dict):
+        if not is_dict(metadata):
             return 0
         typed_metadata = cast(dict[str, Any], metadata)
 
@@ -1713,7 +1714,7 @@ return count
         ready_key = self.TASKS_READY_KEY.format(job_id=job_id)
         cursor = 0
         while True:
-            cursor, members = await self._client().sscan(
+            cursor, members = await self.redis_client().sscan(
                 ready_key,
                 cursor=cursor,
                 count=batch_size,
@@ -1735,7 +1736,7 @@ return count
         """
         identity = mps_attempt.current(job_id)
         if identity is None:
-            state = await self._client().hmget(
+            state = await self.redis_client().hmget(
                 self.JOB_STATE_KEY.format(job_id=job_id),
                 "mps_manifest", "mps_task_manifest",
             )
@@ -1751,7 +1752,7 @@ return count
         from .event_log import EventLog
         from .routing import BackendRouter
 
-        client = self._client()
+        client = self.redis_client()
         state_key = self.JOB_STATE_KEY.format(job_id=job_id)
         backend_id = _decode_redis_text(await client.hget(state_key, "backend_id"))
         router = BackendRouter(self.redis)
@@ -1940,7 +1941,7 @@ return count
 
     async def get_task_output(self, job_id: str, task_id: str) -> Any:
         outputs_key = self.TASK_OUTPUTS_KEY.format(job_id=job_id)
-        client = self._client()
+        client = self.redis_client()
         data = await client.hget(outputs_key, task_id)
         if data is None:
             return None
@@ -1954,7 +1955,7 @@ return count
         identity = mps_attempt.current(job_id)
         if identity is not None:
             await mps_attempt.assert_current(self, job_id, identity.manifest_id)
-        client = self._client()
+        client = self.redis_client()
         if await client.hget(self.JOB_STATE_KEY.format(job_id=job_id), 'mps_manifest') in (b'1', '1'):
             from .mps_state import clear_runtime
 
@@ -2176,7 +2177,7 @@ return count
         """Stream deferred members; atomically validate, transition and enqueue each."""
         from .routing import BackendRouter
 
-        client = self._client()
+        client = self.redis_client()
         lock_key = self.DEFERRED_REQUEUE_LOCK_KEY.format(dedup_key=dedup_key)
         owner = uuid4().hex
         if not await client.set(lock_key, owner, nx=True, ex=30):
@@ -2205,7 +2206,7 @@ return count
                         # Preserve malformed evidence for inspection; never invent a task.
                         continue
                     if (
-                        not isinstance(task_blob, dict)
+                        not is_dict(task_blob)
                         or task_blob.get("task_id") != task_id
                         or task_blob.get("state") != TaskState.DEFERRED.value
                         or task_blob.get("deferred_dedup_key") != dedup_key
@@ -2298,7 +2299,7 @@ return count
             or batch_size <= 0
         ):
             raise ValueError("Retention batch_size must be a positive integer")
-        client = self._client()
+        client = self.redis_client()
         try:
             offset = max(0, int(await client.get(self.RETENTION_CURSOR_KEY) or 0))
         except (TypeError, ValueError):
@@ -2488,11 +2489,11 @@ return count
             except Exception:
                 logger.debug("Ignoring a failure in task_archive_limits", exc_info=True)
         return (
-            _positive_int_env(
+            positive_int_env(
                 "task_archive_batch_size", 500,
                 value=500 if batch_size is None else batch_size,
             ),
-            _positive_int_env(
+            positive_int_env(
                 "ULTIMA_JOB_TASK_ARCHIVE_MAX_BYTES",
                 self.database_writes.max_command_bytes,
                 value=max_bytes,
@@ -2567,8 +2568,8 @@ return count
         # archived before that partial working set can be released.
         task_index_key = self.TASK_INDEX_KEY.format(job_id=job_id)
         task_index_exists, expected_count = await asyncio.gather(
-            self._client().exists(task_index_key),
-            self._client().zcard(task_index_key),
+            self.redis_client().exists(task_index_key),
+            self.redis_client().zcard(task_index_key),
         )
         expected_count = int(expected_count)
         if not task_index_exists:
@@ -2617,7 +2618,7 @@ return count
             await self._publish_task_archive_marker(job_id, archived_count)
             return archived_count
 
-        is_mps = identity is not None or await self._client().hget(
+        is_mps = identity is not None or await self.redis_client().hget(
             self.JOB_STATE_KEY.format(job_id=job_id), "mps_manifest"
         ) in (b"1", "1")
         if not is_mps:
@@ -2791,9 +2792,9 @@ return count
 
     @staticmethod
     def reconciliation_batch_size(value: int | None = None) -> int:
-        from ..database.write_queue import _positive_int_env
+        from ..database.write_queue import positive_int_env
 
-        return _positive_int_env(
+        return positive_int_env(
             "ULTIMA_JOB_RECONCILE_BATCH_SIZE",
             JobStorage.DEFAULT_WRITE_BATCH_SIZE,
             value=value,
@@ -2926,7 +2927,7 @@ return count
                 row = selected[0] if selected is not None else None
                 snapshot = job_snapshot or {}
                 config = snapshot.get("job_config")
-                if not isinstance(config, dict):
+                if not is_dict(config):
                     config = {"metadata": snapshot.get("metadata") or {}}
                 if selected is not None and selected[1] != retention.definition_id(job_id, config):
                     return False
@@ -3067,7 +3068,7 @@ return count
         await self.clear_task_state(job_id, reset_stats=False)
         task_index_key = self.TASK_INDEX_KEY.format(job_id=job_id)
         deleted = 0
-        client = self._client()
+        client = self.redis_client()
         while True:
             task_ids = await self.list_task_ids_window(
                 job_id,
@@ -3202,7 +3203,7 @@ return count
         added = 0
         for start in range(0, len(pending), self.DEFAULT_WRITE_BATCH_SIZE):
             added += int(
-                await self._client().eval(
+                await self.redis_client().eval(
                     """
                     local added = 0
                     for i = 1, #ARGV do
@@ -3241,7 +3242,7 @@ return count
         inflight_key = self.TASKS_INFLIGHT_KEY.format(job_id=job.job_id)
         outputs_key = self.TASK_OUTPUTS_KEY.format(job_id=job.job_id)
 
-        client = self._client()
+        client = self.redis_client()
         mps_state = await client.hmget(self.JOB_STATE_KEY.format(job_id=job.job_id), 'mps_manifest', 'mps_archived_completed', 'mps_archived_failed')
         is_mps = mps_state[0] in (b'1', '1')
         archived_completed = int(mps_state[1] or 0) if is_mps else 0
