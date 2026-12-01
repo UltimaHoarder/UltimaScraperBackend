@@ -57,7 +57,7 @@ def prepare_task_plan(
                 run = ledger.locked_run(session, submission["job_id"])
                 plan_row = session.get(MPSPlanModel, submission["job_id"])
                 assert plan_row is not None, "admission created this plan"
-                plan = ledger.manifests._snapshot(plan_row)
+                plan = ledger.manifests.plan_snapshot(plan_row)
                 config = revise(session, run, plan)
         session.commit()
         return config

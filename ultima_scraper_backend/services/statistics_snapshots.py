@@ -17,8 +17,9 @@ from dataclasses import asdict, replace
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Literal
 
-from sqlalchemy import select, text
+from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlmodel import select
 from ultima_scraper_db_archive import StatisticsSeriesModel
 
 from ..database.factory import MultiSiteDatabaseManager
@@ -91,22 +92,24 @@ def seasonality_params(
     }
 
 
+def _fields_except(data: dict[str, Any], name: str) -> dict[str, Any]:
+    return {key: value for key, value in data.items() if key != name}
+
+
 def activity_from_dict(data: dict[str, Any]) -> ActivityStatistics:
     sites = [
         ActivitySiteSeries(
-            **{
-                **site,
-                "points": [ActivityPoint(**point) for point in site.get("points", [])],
-            }
+            **_fields_except(site, "points"),
+            points=[ActivityPoint(**point) for point in site.get("points", [])],
         )
         for site in data.get("sites", [])
     ]
-    return ActivityStatistics(**{**data, "sites": sites})
+    return ActivityStatistics(**_fields_except(data, "sites"), sites=sites)
 
 
 def seasonality_from_dict(data: dict[str, Any]) -> SeasonalityStatistics:
     sites = [SeasonalSite(**site) for site in data.get("sites", [])]
-    return SeasonalityStatistics(**{**data, "sites": sites})
+    return SeasonalityStatistics(**_fields_except(data, "sites"), sites=sites)
 
 
 def _complete(result: ChartResult) -> bool:
@@ -138,11 +141,11 @@ class StatisticsSnapshots:
         manager = MultiSiteDatabaseManager().get_or_create_manager(site)
         with manager.get_session() as session:
             session.execute(text("SET TRANSACTION READ ONLY"))
-            row = session.execute(
+            row = session.exec(
                 select(StatisticsSeriesModel).where(
                     StatisticsSeriesModel.series_key == key
                 )
-            ).scalar_one_or_none()
+            ).one_or_none()
             if row is not None:
                 session.expunge(row)
             return row
@@ -175,7 +178,7 @@ class StatisticsSnapshots:
         )
         manager = MultiSiteDatabaseManager().get_or_create_manager(site)
         with manager.get_session() as session:
-            session.execute(statement)
+            session.exec(statement)
             session.commit()
 
     @staticmethod
@@ -184,7 +187,7 @@ class StatisticsSnapshots:
         manager = MultiSiteDatabaseManager().get_or_create_manager(site)
         with manager.get_session() as session:
             session.execute(text("SET TRANSACTION READ ONLY"))
-            rows = session.execute(
+            rows = session.exec(
                 select(StatisticsSeriesModel.kind, StatisticsSeriesModel.payload).where(
                     StatisticsSeriesModel.user_id.is_(None),
                     StatisticsSeriesModel.bucket_date < before,

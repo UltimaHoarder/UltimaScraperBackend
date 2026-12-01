@@ -79,7 +79,7 @@ def first_int(mapping: dict[str, Any], keys: list[str]) -> int | None:
     return None
 
 
-def _stringify_mapping(value: Mapping[Any, Any] | None) -> dict[str, object]:
+def stringify_mapping(value: Mapping[Any, Any] | None) -> dict[str, object]:
     if not value:
         return {}
     return {str(key): item for key, item in value.items()}
@@ -101,7 +101,7 @@ def task_result_output(task: Task | Any) -> dict[str, object]:
         return {}
     raw_output: object = task.result.output
     if is_mapping(raw_output):
-        return _stringify_mapping(raw_output)
+        return stringify_mapping(raw_output)
     return {}
 
 
@@ -178,7 +178,7 @@ def build_task_stats_model(raw_stats: Mapping[str, object] | None) -> TaskStats:
     normalized_type_counts = (
         {
             str(key): int(value)
-            for key, value in cast(dict[str, object], type_counts).items()
+            for key, value in type_counts.items()
         }
         if is_mapping(type_counts)
         else {}
@@ -348,8 +348,8 @@ def central_task_row_to_detail(
     proxy_routes: list[str | None] | None = None
     proxy_hop_used: int | None = None
     if archived_result:
-        metrics = archived_result.get("metrics") or {}
-        output = archived_result.get("output") or {}
+        metrics = archived_result.get("metrics")
+        output = archived_result.get("output")
         if is_dict(metrics) and "proxy_url" in metrics:
             proxy_url = metrics.get("proxy_url")
         elif is_dict(output) and "proxy_url" in output:
@@ -381,7 +381,7 @@ def central_task_row_to_detail(
             from ...job_system.handlers.scrape.handler import build_guest_proxy_routes
 
             g_proxy = archived_payload.get("guest_proxy_url")
-            g_fallbacks = archived_payload.get("guest_fallback_proxy_urls") or []
+            g_fallbacks = archived_payload.get("guest_fallback_proxy_urls") or ()
             g_direct_idx = archived_payload.get("guest_direct_route_index")
             proxy_routes = build_guest_proxy_routes(
                 guest_proxy_url=str(g_proxy) if g_proxy else None,

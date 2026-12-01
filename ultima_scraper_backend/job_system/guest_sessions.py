@@ -9,17 +9,27 @@ import logging
 import time
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, cast
 
 from ultima_scraper_backend.helpers.json_values import (
     is_dict,
     is_json_array,
-    is_json_object,
 )
 
 from .mps_tasks import mps_proxy_connection_limit
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True, eq=False)
+class SharedGuestInit:
+    """One in-flight guest sign-in that concurrent callers for a key share."""
+
+    task: asyncio.Task[Any | None]
+    observations: list[tuple[str, float]]
+    reported: bool = False
+    waiters: int = 0
 
 
 class GuestSessionPool:
@@ -57,7 +67,8 @@ class GuestSessionPool:
         def score(key: str) -> tuple[bool, int]:
             authed = cache.get(key)
             if authed is None:
-                return False, int(pending.get(key, {}).get("waiters", 0))
+                shared: SharedGuestInit | None = pending.get(key)
+                return False, shared.waiters if shared is not None else 0
             session = authed.auth_session
             limited = session.session_manager.is_route_rate_limited(
                 session.get_rate_limit_key()
@@ -171,12 +182,12 @@ def configure_guest_route_rate_limit(
 
 def _proxy_log_label(raw_proxy_url: str | None) -> str:
     """Return a credential-free label for proxy-related log messages."""
-    from .handlers.scrape.content import _mask_proxy_url
+    from .handlers.scrape.content import mask_proxy_url
 
-    return _mask_proxy_url(raw_proxy_url) or "direct"
+    return mask_proxy_url(raw_proxy_url) or "direct"
 
 
-def _normalize_proxy_url(raw_proxy_url: str | None) -> str | None:
+def normalize_proxy_url(raw_proxy_url: str | None) -> str | None:
     if not raw_proxy_url:
         return None
     proxy_url = str(raw_proxy_url).strip()
@@ -196,7 +207,7 @@ def get_auth_proxy_url(authed: Any) -> str | None:
         try:
             details = details_getter()
             if details is not None:
-                return _normalize_proxy_url(getattr(details, "proxy_url", None))
+                return normalize_proxy_url(getattr(details, "proxy_url", None))
         except Exception:
             logger.debug("Ignoring a failure in get_auth_proxy_url", exc_info=True)
             return None
@@ -206,11 +217,11 @@ def get_auth_proxy_url(authed: Any) -> str | None:
 def is_guest_auth(authed: Any) -> bool:
     return bool(getattr(authed, "guest", False))
 
-_guest_auth_observer: ContextVar[Any] = ContextVar("guest_auth_observer", default=None)
+guest_auth_observer: ContextVar[Any] = ContextVar("guest_auth_observer", default=None)
 
 
 def observe_guest_auth(name: str, started: float | None = None) -> None:
-    observer = _guest_auth_observer.get()
+    observer = guest_auth_observer.get()
     if callable(observer):
         observer("guest_auth_" + name, 0.0 if started is None else
                  max(0.0, (time.monotonic() - started) * 1000.0))
@@ -236,7 +247,7 @@ async def resolve_guest_auth(
     site_api: Any, *, proxy_url: str | None, worker_id: str,
 ) -> Any | None:
     """A request owns its wait, while the route owns its bounded login."""
-    normalized_proxy = _normalize_proxy_url(proxy_url)
+    normalized_proxy = normalize_proxy_url(proxy_url)
     pool = _guest_session_pool_for(site_api, normalized_proxy) if normalized_proxy else None
     session_key = pool.select(site_api, normalized_proxy) if pool and normalized_proxy else None
     key = session_key or _guest_cache_key(normalized_proxy)
@@ -246,20 +257,21 @@ async def resolve_guest_auth(
         observe_guest_auth("cache_hit")
         return cached
     pending = getattr(site_api, "_guest_auth_pending", None)
-    if not is_json_object(pending):
-        pending = {}
+    if not is_dict(pending):
+        pending = dict[str, SharedGuestInit]()
         site_api._guest_auth_pending = pending
-    entry = pending.get(key)
+    entry: SharedGuestInit | None = pending.get(key)
     joined = entry is not None
     if entry is None:
-        entry = {"observations": [], "reported": False, "waiters": 0}
+        observations: list[tuple[str, float]] = []
+
+        def observe(name: str, ms: float) -> None:
+            observations.append((name, ms))
 
         async def initialize() -> Any | None:
             # Detached initialization must not retain a cancelled task's telemetry
             # callback. One surviving waiter publishes these observations once.
-            token = _guest_auth_observer.set(
-                lambda name, ms: entry["observations"].append((name, ms))
-            )
+            token = guest_auth_observer.set(observe)
             try:
                 async with asyncio.timeout(GUEST_SHARED_INIT_TIMEOUT_SECONDS):
                     return await _initialize_guest_auth(
@@ -267,29 +279,30 @@ async def resolve_guest_auth(
                         **({"session_key": session_key} if session_key else {}),
                     )
             except TimeoutError:
-                entry["observations"].append(("guest_auth_shared_init_timeout", 0.0))
+                observations.append(("guest_auth_shared_init_timeout", 0.0))
                 return None
             finally:
-                _guest_auth_observer.reset(token)
-                if pending.get(key) is entry:
+                guest_auth_observer.reset(token)
+                current = pending.get(key)
+                if current is not None and current.task is asyncio.current_task():
                     pending.pop(key, None)
 
-        entry["task"] = asyncio.create_task(initialize())
+        entry = SharedGuestInit(asyncio.create_task(initialize()), observations)
         pending[key] = entry
     started = time.monotonic()
-    entry["waiters"] = entry.get("waiters", 0) + 1
+    entry.waiters += 1
     try:
-        result = await asyncio.shield(entry["task"])
+        result = await asyncio.shield(entry.task)
     except asyncio.CancelledError:
         observe_guest_auth("shared_wait_cancelled", started)
         raise
     finally:
-        entry["waiters"] -= 1
+        entry.waiters -= 1
     observe_guest_auth("shared_wait", started)
-    observer = _guest_auth_observer.get()
-    if observer is not None and not entry["reported"]:
-        entry["reported"] = True
-        for name, ms in entry["observations"]:
+    observer = guest_auth_observer.get()
+    if observer is not None and not entry.reported:
+        entry.reported = True
+        for name, ms in entry.observations:
             observer(name, ms)
     if joined and result is not None:
         observe_guest_auth("cache_hit_after_shared_wait")
@@ -303,7 +316,7 @@ async def _initialize_guest_auth(
     worker_id: str,
     session_key: str | None = None,
 ) -> Any | None:
-    normalized_proxy = _normalize_proxy_url(proxy_url)
+    normalized_proxy = normalize_proxy_url(proxy_url)
     cache_key = session_key or _guest_cache_key(normalized_proxy)
 
     cache_attr = "_guest_auth_cache"
@@ -432,7 +445,8 @@ def guest_site_api(site_name: str) -> Any | None:
     """The process's site API for guest requests, created on first use."""
     key = site_name.lower()
     if key not in _GUEST_SITE_APIS:
-        from ultima_scraper_api import FanslyAPI, OnlyFansAPI
+        from ultima_scraper_api.apis.fansly.fansly import FanslyAPI
+        from ultima_scraper_api.apis.onlyfans.onlyfans import OnlyFansAPI
 
         factory = {"onlyfans": OnlyFansAPI, "fansly": FanslyAPI}.get(key)
         if factory is None:

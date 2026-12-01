@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
@@ -59,11 +58,6 @@ def _decode_redis_text(value: Any) -> str | None:
     if value is None:
         return None
     return value.decode() if isinstance(value, bytes) else str(value)
-
-
-def _env_flag(name: str) -> bool:
-    raw = os.getenv(name, "")
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _coerce_optional_int(value: Any) -> int | None:
@@ -264,7 +258,7 @@ def task_history_columns(task: Task, job_id: str) -> dict[str, Any]:
     # while the archive's user_id column only stores numeric profile IDs.
     # The original identity remains in definition_json for task restoration.
     try:
-        user_id = int(task.user_id) if task.user_id is not None else None
+        user_id = int(task.user_id)
     except (TypeError, ValueError):
         user_id = None
 
@@ -607,6 +601,7 @@ return 1
         payload = runtime_admission.configuration_payload(job.job_id, config)
         header_limits = runtime_admission.policy()
         header_reservation = runtime_admission.validate_payload(job.job_id, payload, header_limits, reserve_metadata=True)
+        edit_owner = ordinary_edit.current(job.job_id)
         state = {key: value for key, value in job.to_state().to_dict().items() if value is not None}
         if runtime_only:
             state = {key: value for key, value in state.items() if key in {
@@ -649,7 +644,7 @@ return 1
 """, [self.JOB_CONFIG_KEY.format(job_id=job.job_id), self.JOB_STATE_KEY.format(job_id=job.job_id), self.JOB_INDEX_KEY, self.SCHEDULED_KEY], [
             job.job_id, retention.definition_id(job.job_id, config), ordinary_edit.revision(job.job_id, config),
             payload, json.dumps(state), int(runtime_only), int(config_only), int(reset_state),
-            ordinary_edit.current(job.job_id).token if ordinary_edit.current(job.job_id) is not None else "",
+            edit_owner.token if edit_owner is not None else "",
             _utc_timestamp(), scheduled_score, header_limits.count, header_limits.bytes, header_limits.metadata_bytes, header_reservation,
         ])
         if result == -1:
@@ -742,6 +737,9 @@ return count
         config = await run_database_call(ledger.job, job_id)
         if config is not None:
             stats = await run_database_call(ledger.stats, job_id)
+            if stats is None:
+                # The run was retired between the two reads.
+                return None
             config["metadata"].update(completed_tasks_count_override=stats["completed"],
                                       failed_tasks_count_override=stats["failed"])
             # Large input graphs stay paged even for legacy inline callers.
@@ -972,7 +970,7 @@ return count
         from .ledger import ExecutionLedger
         ledger = ExecutionLedger()
         if await run_database_call(ledger.job, job_id) is not None:
-            output = []
+            output: list[Task | None] = []
             for task_id in task_ids:
                 payload = await run_database_call(ledger.task, job_id, task_id)
                 output.append(Task.from_dict(payload) if payload else None)
@@ -1033,6 +1031,8 @@ return count
         if task.mps_task_manifest is not None:
             from .mps_attempt import mutate
 
+            if task.job_id is None:
+                raise ValueError(f"MPS task {task.task_id} has no job_id")
             return bool(await mutate(self, task.job_id, task.mps_task_manifest, """
                 if not redis.call('ZSCORE', KEYS[4], ARGV[2]) then return -1 end
                 local owner = redis.call('GET', KEYS[3])
@@ -1380,11 +1380,14 @@ return count
             after = cursor.removeprefix("ledger:") if cursor and cursor.startswith("ledger:") else ""
             offset = 0 if after else self._parse_task_cursor(cursor)
             if state or task_type or error_only:
+                def matches(payload: dict[str, Any]) -> bool:
+                    return self._task_matches_filters(
+                        Task.from_dict(payload), state=state, task_type=task_type, error_only=error_only)
+
                 page = await run_database_call(
                     ledger.filtered_task_page,
                     job_id,
-                    lambda payload: self._task_matches_filters(
-                        Task.from_dict(payload), state=state, task_type=task_type, error_only=error_only),
+                    matches,
                     after=after,
                     offset=offset,
                     limit=limit,
@@ -1394,7 +1397,12 @@ return count
             else:
                 page = await run_database_call(ledger.task_page, job_id, after=after,
                     offset=offset, limit=limit, max_bytes=max_bytes)
-            return TaskPageResult(**{**page, "tasks": [Task.from_dict(payload) for payload in page["tasks"]]})
+            return TaskPageResult(
+                tasks=[Task.from_dict(payload) for payload in page["tasks"]],
+                next_cursor=page["next_cursor"],
+                has_more=page["has_more"],
+                scanned_count=page["scanned_count"],
+            )
         read_bytes = 0
         total_tasks = await self.get_total_task_count(job_id)
         scan_offset = self._parse_task_cursor(cursor)
@@ -1574,9 +1582,9 @@ return count
 
         from ..database.threads import run_database_call
         from .ledger import ExecutionLedger
-        stats = await run_database_call(ExecutionLedger().stats, job_id)
-        if stats is not None:
-            return stats
+        ledger_stats = await run_database_call(ExecutionLedger().stats, job_id)
+        if ledger_stats is not None:
+            return ledger_stats
 
         state_key = self.JOB_STATE_KEY.format(job_id=job_id)
         raw_state = await self.redis_client().hgetall(state_key)
@@ -2393,8 +2401,8 @@ return count
                 "completed_at" if state.get("completed_at") else "updated_at"
             )
             archive_generation = state.get(generation_field)
-            completed_at = iso_to_datetime(archive_generation)
-            if completed_at is None:
+            completed_at = iso_to_datetime(archive_generation) if archive_generation else None
+            if archive_generation is None or completed_at is None:
                 logger.warning(
                     "Skipping retention cleanup for terminal job %s without a completion timestamp",
                     job_id,
@@ -2588,11 +2596,9 @@ return count
         # its planned task set; every task that actually exists must still be
         # archived before that partial working set can be released.
         task_index_key = self.TASK_INDEX_KEY.format(job_id=job_id)
-        task_index_exists, expected_count = await asyncio.gather(
-            self.redis_client().exists(task_index_key),
-            self.redis_client().zcard(task_index_key),
-        )
-        expected_count = int(expected_count)
+        client = self.redis_client()
+        task_index_exists = bool(await client.exists(task_index_key))
+        expected_count = int(await client.zcard(task_index_key))
         if not task_index_exists:
             if ordinary_snapshot is not None:
                 # Older terminal cleanup removed the marker with the task index.
@@ -2730,7 +2736,7 @@ return count
     @staticmethod
     def _count_central_tasks_sync(job_id: str) -> int:
         from sqlalchemy import func
-        from sqlalchemy import select as sql_select
+        from sqlmodel import select as sql_select
         from ultima_scraper_db_archive.global_db import (
             CentralTaskModel,
             global_session,
@@ -2739,12 +2745,11 @@ return count
         with global_session() as session:
             mps_attempt.sql_assert_current(session, job_id)
             retention.sql_assert_current(session, job_id)
-            result = session.execute(
+            return session.exec(
                 sql_select(func.count())
                 .select_from(CentralTaskModel)
                 .where(CentralTaskModel.job_id == job_id)
-            )
-            return int(result.scalar_one())
+            ).one()
 
     @staticmethod
     def _delete_central_tasks_sync(job_id: str) -> int:
@@ -2757,16 +2762,11 @@ return count
         with global_session() as session:
             try:
                 retention.sql_assert_current(session, job_id)
-                result = cast(
-                    Any,
-                    session.execute(
-                        sql_delete(CentralTaskModel).where(
-                            CentralTaskModel.job_id == job_id
-                        )
-                    ),
+                result = session.exec(
+                    sql_delete(CentralTaskModel).where(CentralTaskModel.job_id == job_id)
                 )
                 session.commit()
-                return int(result.rowcount or 0)
+                return result.rowcount
             except Exception:
                 session.rollback()
                 raise
@@ -2785,7 +2785,7 @@ return count
         with global_session() as session:
             try:
                 retention.sql_assert_current(session, str(rows[0]["job_id"]))
-                session.execute(sql_insert(CentralTaskModel), rows)
+                session.exec(sql_insert(CentralTaskModel), params=rows)
                 session.commit()
                 return len(rows)
             except Exception:
@@ -2803,11 +2803,11 @@ return count
         statement = insert(CentralTaskModel)
         with global_session() as session:
             mps_attempt.sql_assert_current(session, str(rows[0]["job_id"]))
-            session.execute(statement.on_conflict_do_update(
+            session.exec(statement.on_conflict_do_update(
                 index_elements=task_conflict_columns(session),
                 set_={column.name: getattr(statement.excluded, column.name)
                       for column in CentralTaskModel.__table__.columns if column.name != 'task_id'},
-            ), rows)
+            ), params=rows)
             session.commit()
         return len(rows)
 
@@ -2830,6 +2830,7 @@ return count
     ) -> dict[str, Any]:
         """Repair one task-ID page; only counts and a cursor leave PostgreSQL."""
         from sqlalchemy import func, select, update
+        from sqlmodel import select as sm_select
         from ultima_scraper_db_archive.global_db import (
             CentralJobModel,
             CentralTaskModel,
@@ -2837,9 +2838,7 @@ return count
         )
 
         limit = JobStorage.reconciliation_batch_size(batch_size)
-        if after_task_id is not None and (
-            not isinstance(after_task_id, str) or len(after_task_id) > 64
-        ):
+        if after_task_id is not None and len(after_task_id) > 64:
             raise ValueError("after_task_id must be a task identifier")
         jobs = CentralJobModel.__table__
         tasks = CentralTaskModel.__table__
@@ -2861,7 +2860,7 @@ return count
             func.now(),
         )
         repaired = (
-            update(tasks)
+            update(CentralTaskModel)
             .where(
                 tasks.c.task_id == candidates.c.task_id,
                 tasks.c.job_id == jobs.c.job_id,
@@ -2877,14 +2876,14 @@ return count
             .returning(tasks.c.task_id)
             .cte("reconciled_tasks")
         )
-        statement = select(
+        statement = sm_select(
             select(func.count()).select_from(repaired).scalar_subquery(),
             select(func.count()).select_from(candidates).scalar_subquery(),
             select(func.max(candidates.c.task_id)).scalar_subquery(),
         )
         with (nullcontext(db_session) if db_session is not None else global_session()) as session:
             try:
-                count, selected, cursor = session.execute(statement).one()
+                count, selected, cursor = session.exec(statement).one()
                 if db_session is None:
                     session.commit()
                 return {
@@ -2907,8 +2906,9 @@ return count
     ) -> bool:
         """Writer-only terminal job status mutation."""
 
-        from sqlalchemy import select, update
+        from sqlalchemy import update
         from sqlalchemy.orm import defer
+        from sqlmodel import select
         from ultima_scraper_db_archive.global_db import (
             CentralJobModel,
             CentralTaskModel,
@@ -2940,16 +2940,19 @@ return count
 
         with (nullcontext(db_session) if db_session is not None else global_session()) as session:
             try:
-                selected = session.execute(
+                selected = session.exec(
                     select(CentralJobModel, ordinary_edit.sql_definition_expression())
                     .options(defer(CentralJobModel.args_json))
                     .where(CentralJobModel.job_id == job_id).with_for_update()
                 ).first()
                 row = selected[0] if selected is not None else None
                 snapshot = job_snapshot or {}
-                config = snapshot.get("job_config")
-                if not is_dict(config):
-                    config = {"metadata": snapshot.get("metadata") or {}}
+                raw_config = snapshot.get("job_config")
+                config: dict[str, Any] = (
+                    raw_config
+                    if is_dict(raw_config)
+                    else {"metadata": snapshot.get("metadata") or {}}
+                )
                 if selected is not None and selected[1] != retention.definition_id(job_id, config):
                     return False
                 if row is not None and row.last_event_at is not None:

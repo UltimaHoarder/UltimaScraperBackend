@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterable, Iterable
 from contextlib import aclosing
 from datetime import datetime
 from typing import Any, cast
@@ -22,6 +22,7 @@ from ....database.write_queue import (
     DatabaseWriteOperation,
     stable_command_id,
 )
+from ....helpers.attributes import bound_method
 from ....helpers.json_values import is_dict, is_json_array
 from ...models import Task, TaskExecutionError, TaskResult, TaskRunContext
 from ...paid_subscription_messages import PaidSubscriptionCollector
@@ -47,20 +48,20 @@ def _subscription_batch_size() -> int:
 
 
 async def _subscription_batches(
-    subscriptions: Any,
-) -> AsyncIterator[tuple[int, list[Any]]]:
+    subscriptions: AsyncIterable[Any] | Iterable[Any],
+) -> AsyncGenerator[tuple[int, list[Any]]]:
     batch_size = _subscription_batch_size()
     offset = 0
-    batch = []
+    batch: list[Any] = []
 
-    async def source():
+    async def source() -> AsyncGenerator[Any]:
         if isinstance(subscriptions, AsyncIterable):
             try:
                 async for item in subscriptions:
                     yield item
             finally:
-                close = getattr(subscriptions, "aclose", None)
-                if callable(close):
+                close = bound_method(subscriptions, "aclose")
+                if close is not None:
                     await close()
         else:
             for item in subscriptions:
@@ -201,8 +202,8 @@ async def handle_get_subscriptions(task: Task, context: TaskRunContext) -> TaskR
     updated_count = 0
 
     try:
-        iterator = getattr(authed, "iter_subscriptions", None)
-        if callable(iterator):
+        iterator = bound_method(authed, "iter_subscriptions")
+        if iterator is not None:
             subscriptions = iterator(job_id=job.job_id, cache=False)
             count = 0  # Discovery proceeds as pages arrive; final count is exact.
         else:

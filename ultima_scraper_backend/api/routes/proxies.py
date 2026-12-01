@@ -2492,7 +2492,7 @@ async def update_group_settings(
             network.proxy_groups.pop(group_name, None)
 
     persist_proxy_config(config)
-    group_settings = (getattr(network, "proxy_groups", None) or {}).get(group_name)
+    group_settings = network.proxy_groups.get(group_name)
     return GroupSettingsUpdateResponse(
         status="success",
         message=f"Updated {len(matched)} proxies in group '{group_name}'",
@@ -2511,7 +2511,7 @@ async def get_group_settings(
     config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
 ) -> GroupSettingsResponse:
     """Return a proxy group's own settings (values its proxies inherit)."""
-    group_settings = (getattr(config.settings.network, "proxy_groups", None) or {}).get(group_name)
+    group_settings = config.settings.network.proxy_groups.get(group_name)
     return GroupSettingsResponse(
         group=group_name,
         guest_lookup_timeout=group_settings.guest_lookup_timeout if group_settings else None,
@@ -2576,7 +2576,7 @@ async def bulk_edit_proxies(
 
     persist_proxy_config(config)
 
-    parts = []
+    parts: list[str] = []
     if request.max_connections is not None:
         parts.append(f"max_connections={request.max_connections}")
     if request.max_concurrency is not None:
@@ -2646,6 +2646,14 @@ class _ProxyUrlParts(TypedDict):
     host: str  # without IPv6 brackets
     port: str  # ":port" or ""
     tail: str  # path, query and fragment
+
+
+class _MovedAuth(TypedDict):
+    """An account whose assigned proxy was renamed."""
+
+    user_id: int
+    username: str | None
+    site: str
 
 
 def _proxy_url_parts(url: str) -> _ProxyUrlParts:
@@ -2775,7 +2783,8 @@ def _plan_proxy_replace(
         if new_parts is not None and problem is None:
             problem = _replaced_proxy_url_problem(new_parts)
         item = BulkProxyReplaceItem(before=before, after=after, status="changed")
-        if problem is not None:
+        if new_parts is None or problem is not None:
+            # A URL that fails to parse always carries its problem.
             item.status, item.message = "invalid", problem
         elif getattr(proxy, "managed_by", None) is not None:
             item.status = "managed"
@@ -2805,13 +2814,13 @@ def _plan_proxy_replace(
     return list(items.values()), renames, len(in_scope), matched, errors
 
 
-def _move_proxy_assignments(renames: dict[str, str]) -> tuple[list[dict[str, object]], list[str]]:
+def _move_proxy_assignments(renames: dict[str, str]) -> tuple[list[_MovedAuth], list[str]]:
     """Point accounts assigned to a renamed proxy at its new URL."""
     db_manager = MultiSiteDatabaseManager()
-    moved: list[dict[str, object]] = []
+    moved: list[_MovedAuth] = []
     errors: list[str] = []
     for site_name in ENABLED_SITE_KEYS:
-        site_moved: list[dict[str, object]] = []
+        site_moved: list[_MovedAuth] = []
         try:
             site_db = db_manager.get_or_create_manager(site_name)
             if not site_db:
@@ -2821,6 +2830,8 @@ def _move_proxy_assignments(renames: dict[str, str]) -> tuple[list[dict[str, obj
                     select(UserAuthModel).where(UserAuthModel.proxy_id.in_(list(renames)))
                 ).all()
                 for auth in auths:
+                    if auth.proxy_id is None:  # excluded by the IN filter
+                        continue
                     auth.proxy_id = renames[auth.proxy_id]
                     session.add(auth)
                     site_moved.append(
@@ -2841,7 +2852,7 @@ def _move_proxy_assignments(renames: dict[str, str]) -> tuple[list[dict[str, obj
 
 def _commit_proxy_renames(
     config: UltimaScraperCollectionConfig, renames: dict[str, str]
-) -> tuple[list[dict[str, object]], list[str]]:
+) -> tuple[list[_MovedAuth], list[str]]:
     """Save the renamed proxies, then move their accounts, under the assignment lock."""
     from ultima_scraper_core import archive_database_url
 

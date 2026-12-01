@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Container, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
@@ -227,8 +228,8 @@ class BaseDatabaseManager(ABC):
 
     def get_user_identity_matches(
         self,
-        user_ids,
-        source_usernames,
+        user_ids: Iterable[int],
+        source_usernames: Container[str],
         *,
         fetch_size: int,
         strip_stored_at: bool = True,
@@ -252,9 +253,9 @@ class BaseDatabaseManager(ABC):
             return {}
         result: dict[int, dict[str, Any]] = {}
 
-        def normalized(value):
-            value = str(value or "").strip().casefold()
-            return value.lstrip("@") if strip_stored_at else value
+        def normalized(value: str | None) -> str:
+            folded = (value or "").strip().casefold()
+            return folded.lstrip("@") if strip_stored_at else folded
 
         with self.get_session() as session:
             rows = session.exec(
@@ -310,12 +311,17 @@ class BaseDatabaseManager(ABC):
         statement = self._username_candidate_ids(username)
         if statement is None:
             return
-        statement = statement.order_by("id").execution_options(yield_per=fetch_size)
+        candidates = statement.subquery()
+        query = (
+            select(candidates.c.id)
+            .order_by(candidates.c.id)
+            .execution_options(yield_per=fetch_size)
+        )
         with self.get_session() as session:
-            rows = session.exec(statement)
+            rows = session.exec(query)
             try:
-                for row in rows:
-                    yield int(row[0])
+                for user_id in rows:
+                    yield int(user_id)
             finally:
                 rows.close()
 
@@ -1126,15 +1132,15 @@ class BaseDatabaseManager(ABC):
             if newly_downloaded is not None:
                 newly_downloaded.extend(
                     int(media_id)
-                    for media_id in session.execute(
-                        sa_select(MediaModel.id)
+                    for media_id in session.exec(
+                        select(MediaModel.id)
                         .where(
                             MediaModel.id.in_(media_ids),
                             MediaModel.downloaded.isnot(True),
                         )
                         .order_by(MediaModel.id)
                         .with_for_update()
-                    ).scalars()
+                    )
                 )
             stmt = (
                 update(MediaModel)

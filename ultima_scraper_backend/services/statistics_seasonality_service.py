@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import ClassVar, Literal
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, text
+from sqlmodel import select
 from ultima_scraper_db_archive import PostModel, UserModel
 
 from ..database.factory import MultiSiteDatabaseManager
@@ -23,6 +24,10 @@ from .statistics_activity_service import (
 
 logger = logging.getLogger(__name__)
 SeasonalityCycle = Literal["hour", "weekday", "monthday", "month"]
+# (sites, metric, cycle, account date, start, end)
+type _ResultKey = tuple[
+    tuple[str, ...], ActivityMetric, SeasonalityCycle, AccountDateField, date | None, date
+]
 
 
 @dataclass(slots=True)
@@ -50,10 +55,10 @@ class SeasonalityStatistics:
 
 
 class StatisticsSeasonalityService:
-    _cache: ClassVar[OrderedDict[tuple, tuple[float, SeasonalityStatistics]]] = (
+    _cache: ClassVar[OrderedDict[_ResultKey, tuple[float, SeasonalityStatistics]]] = (
         OrderedDict()
     )
-    _inflight: ClassVar[dict[tuple, asyncio.Task[SeasonalityStatistics]]] = {}
+    _inflight: ClassVar[dict[_ResultKey, asyncio.Task[SeasonalityStatistics]]] = {}
 
     @staticmethod
     def exposures(start: date, end: date, cycle: SeasonalityCycle) -> list[float]:
@@ -153,14 +158,14 @@ class StatisticsSeasonalityService:
                         .order_by(UserModel.join_date.asc())
                         .limit(1)
                     )
-                    first = session.execute(fast_stmt).scalar_one_or_none()
+                    first = session.exec(fast_stmt).one_or_none()
                 if first is None:
-                    first = session.execute(
+                    first = session.exec(
                         StatisticsActivityService.first_timestamp_statement(
                             metric, account_date, end
                         )
-                    ).scalar_one_or_none()
-            rows = session.execute(
+                    ).one_or_none()
+            rows = session.exec(
                 cls.count_statement(metric, cycle, account_date, start, end)
             ).all()
         counts = [0] * {"hour": 24, "weekday": 7, "monthday": 31, "month": 12}[cycle]
@@ -196,7 +201,7 @@ class StatisticsSeasonalityService:
             raise ValueError(
                 "Choose at least one completed day, starting in 1900 or later."
             )
-        key = (tuple(sorted(sites)), metric, cycle, account_date, start, end)
+        key: _ResultKey = (tuple(sorted(sites)), metric, cycle, account_date, start, end)
         cached = cls._cache.get(key)
         if cached and cached[0] > time.monotonic():
             cls._cache.move_to_end(key)

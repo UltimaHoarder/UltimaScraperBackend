@@ -27,6 +27,7 @@ from sqlalchemy import func as sa_func
 from sqlalchemy import or_
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
+from sqlmodel.sql.expression import Select as SQLModelSelect
 from ultima_scraper_api import ContentType, user_types
 from ultima_scraper_api.helpers import media_types
 from ultima_scraper_db_archive import (
@@ -595,9 +596,10 @@ def _get_chats_from_db(
                 else_=MessageModel.receiver_id,
             ).label("own_id")
 
-            # Get the latest message per partner
+            # Get the latest message per partner. select() is typed for at
+            # most four columns, so five use the Select constructor.
             subq = (
-                select(
+                SQLModelSelect[Any](
                     partner_col,
                     own_col,
                     sa_func.max(MessageModel.created_at).label("last_msg_at"),
@@ -616,18 +618,15 @@ def _get_chats_from_db(
                 .subquery()
             )
 
-            rows = cast(
-                list[ChatSummaryRow],
-                session.exec(
-                    select(
-                        subq.c.partner_id,
-                        subq.c.own_id,
-                        subq.c.last_msg_at,
-                        subq.c.last_msg_id,
-                        subq.c.msg_count,
-                    )
-                ).all(),
-            )
+            rows = session.exec(
+                SQLModelSelect[ChatSummaryRow](
+                    subq.c.partner_id,
+                    subq.c.own_id,
+                    subq.c.last_msg_at,
+                    subq.c.last_msg_id,
+                    subq.c.msg_count,
+                )
+            ).all()
 
             if not rows:
                 return chats

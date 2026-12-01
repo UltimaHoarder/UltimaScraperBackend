@@ -1809,7 +1809,7 @@ async def _query_missing_ranges_summary(
     gaps, and consecutive eligible IDs merge across source boundaries. Preview
     entries retain their complete boundaries even when their ID preview is short.
     """
-    def _run():
+    def _run() -> tuple[int, int, list[tuple[int, int]], tuple[int, int] | None]:
         missing_count = missing_groups = candidate_count = candidate_groups = 0
         missing_preview: list[tuple[int, int]] = []
         candidate_preview: list[tuple[int, int]] = []
@@ -2275,7 +2275,7 @@ async def _query_recent_plan_preview(
                 if not rows:
                     return None
                 summary_raw = rows[0][0]
-                summary = json.loads(summary_raw) if summary_raw else {}
+                summary: dict[str, Any] = json.loads(summary_raw) if summary_raw else {}
                 ranges = [(int(r[2]), int(r[3])) for r in rows]
                 return {
                     "summary": summary,

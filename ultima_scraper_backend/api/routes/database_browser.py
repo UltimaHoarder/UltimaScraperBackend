@@ -22,6 +22,8 @@ from sqlalchemy import func as sa_func
 from sqlalchemy import select as sa_select
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
+from sqlmodel.sql.expression import Select as SQLModelSelect
+from sqlmodel.sql.expression import SelectOfScalar
 from ultima_scraper_db_archive import (
     BoughtContentModel,
     ContentMediaAssoModel,
@@ -1600,24 +1602,31 @@ def browse_user_content(
                     )
             else:
                 # All content types: SQL UNION ALL with pagination
-                _union_parts = []
+                # select() is typed for at most four columns, so these
+                # five-column rows use the Select constructor.
+                _union_parts: list[SQLModelSelect[Any]] = []
                 for ct_name, model in models_to_query.items():
-                    has_text = hasattr(model, "text")
-                    has_media_count = hasattr(model, "media_count")
+                    # Stories have no text and no media_count column.
+                    text_column = getattr(model, "text", None)
+                    media_count_column = getattr(model, "media_count", None)
                     _union_parts.append(
-                        select(
+                        SQLModelSelect[Any](
                             model.id.label("id"),
                             literal(ct_name).label("content_type"),
-                            (model.text if has_text else literal(None)).label("text"),
+                            (
+                                text_column if text_column is not None else literal(None)
+                            ).label("text"),
                             model.created_at.label("created_at"),
                             (
-                                model.media_count if has_media_count else literal(0)
+                                media_count_column
+                                if media_count_column is not None
+                                else literal(0)
                             ).label("media_count"),
                         ).where(model.user_id == user_id)
                     )
                 combined = union_all(*_union_parts).subquery()
                 stmt = (
-                    select(
+                    SQLModelSelect[tuple[int, str, str | None, datetime | None, int | None]](
                         combined.c.id,
                         combined.c.content_type,
                         combined.c.text,
@@ -1628,16 +1637,17 @@ def browse_user_content(
                     .offset(sql_offset)
                     .limit(page_size_int)
                 )
-                rows = session.execute(stmt).mappings().all()
-                for m in rows:
+                for row_id, row_type, row_text, row_created, row_media in session.exec(
+                    stmt
+                ).all():
                     content_items.append(
                         ContentItem(
-                            id=int(m["id"]),
+                            id=int(row_id),
                             user_id=user_id,
-                            content_type=str(m["content_type"]),
-                            text=m["text"] if m["text"] is not None else None,
-                            created_at=_isoformat_or_none(m["created_at"]),
-                            media_count=int(m["media_count"] or 0),
+                            content_type=str(row_type),
+                            text=row_text,
+                            created_at=_isoformat_or_none(row_created),
+                            media_count=int(row_media or 0),
                             site=site_str,
                         )
                     )
@@ -2133,10 +2143,12 @@ def browse_all_content(
                 bought_content_scoped=bought_content_scoped,
             )
 
-        def _content_count_statement(model: ContentModelType, can_search: bool) -> Any:
+        def _content_count_statement(
+            model: ContentModelType, can_search: bool
+        ) -> SelectOfScalar[int]:
             """Build an index-friendly exact count for one content table."""
 
-            stmt: Any = cast(Any, select)(func.count(_model_attr(model, "id")))
+            stmt = select(func.count(_model_attr(model, "id")))
             bought_content_scoped = purchased_scope and _supports_bought_content(model)
             if bought_content_scoped:
                 stmt = _apply_bought_content_scope(stmt, model)
@@ -2396,7 +2408,7 @@ def browse_all_content(
                 for obj in session.exec(stmt).all():
                     detail_lookup[(site_name, ctype, int(obj.id))] = obj
 
-            favourite_lookup = set()
+            favourite_lookup: set[tuple[str, str, int]] = set()
             if selected_content:
                 favourite_session = next(iter(site_sessions.values()))
                 favourites_service.ensure_active(favourite_session)
@@ -2828,7 +2840,7 @@ def get_post_linked_data(
             linked_users=[
                 LinkedUserItem(
                     id=r.id,
-                    post_id=r.post_id,
+                    post_id=post_id,  # the query selects this post's mentions
                     linked_user_id=r.mentioned_user_id,
                     raw_mention=r.raw_mention,
                     mention_kind=r.mention_kind,

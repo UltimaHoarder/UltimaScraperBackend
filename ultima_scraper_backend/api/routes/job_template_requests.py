@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 from ultima_scraper_api import ContentType
 
+from ...helpers.attributes import bound_method
 from ...helpers.json_values import is_json_array, is_mapping
 from ...job_system import JobSchedule
 from ...job_system.templates import JobTemplate
@@ -24,7 +25,7 @@ from .job_schemas import (
     RetryPolicyPayload,
     TemplateParameterPayload,
 )
-from .job_views import _stringify_mapping
+from .job_views import stringify_mapping
 
 if TYPE_CHECKING:
     from ...job_system.templates import TemplateParameterDefinition
@@ -72,17 +73,14 @@ def coerce_json_mapping(value: Mapping[str, object] | None) -> dict[str, JsonVal
 def payload_to_template_payload(payload: object | None) -> dict[str, JsonValue]:
     if payload is None:
         return {}
-    if hasattr(payload, "model_dump"):
-        model_dump = payload.model_dump
-        if callable(model_dump):
-            dumped = model_dump()
-            if is_mapping(dumped):
-                return coerce_json_mapping(
-                    _stringify_mapping(dumped)
-                )
+    model_dump = bound_method(payload, "model_dump")
+    if model_dump is not None:
+        dumped = model_dump()
+        if is_mapping(dumped):
+            return coerce_json_mapping(stringify_mapping(dumped))
     if is_mapping(payload):
         return coerce_json_mapping(
-            _stringify_mapping(payload)
+            stringify_mapping(payload)
         )
     if is_json_array(payload):
         sequence = cast(list[object], payload)
@@ -178,7 +176,7 @@ ALL_SCRAPABLE_TYPES = [
 ]
 
 
-def _normalize_site_name(site: str) -> str:
+def normalize_site_name(site: str) -> str:
     """Normalize site name to proper case format.
 
     Args:
@@ -397,6 +395,6 @@ def payload_to_template(payload: object | None) -> dict[str, object]:
         return _strip_compatibility_keys(payload.model_dump())
     if is_mapping(payload):
         return _strip_compatibility_keys(
-            _stringify_mapping(payload)
+            stringify_mapping(payload)
         )
     return {}

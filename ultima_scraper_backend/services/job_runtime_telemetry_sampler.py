@@ -113,8 +113,8 @@ class JobRuntimeTelemetrySampler:
         if not active_job_ids:
             return
 
-        stats_by_job = {}
-        observed_at = {}
+        stats_by_job: dict[str, dict[str, Any]] = {}
+        observed_at: dict[str, int] = {}
         ordered_ids = sorted(active_job_ids)
         for offset in range(0, len(ordered_ids), 256):
             batch = ordered_ids[offset:offset + 256]

@@ -426,7 +426,7 @@ class MPSTaskDefinitions:
             if staged_selection.get("source_job_id") != job_id:
                 raise ValueError("Replacement belongs to another job")
             if selection.get("task_manifest_id") == manifest_id:
-                return self.manifests._snapshot(source)
+                return self.manifests.plan_snapshot(source)
             if selection.get("task_manifest_id") != staged_selection["expected_manifest_id"]:
                 raise ValueError("Job task selection changed during replacement upload")
             if stage.status != "staging" or total <= 0 or stage.total != total:
@@ -492,7 +492,7 @@ class MPSTaskDefinitions:
                 MPSPlanModel.parent_job_id == job_id,
                 MPSPlanModel.job_id != manifest_id,
             ))
-            snapshot = self.manifests._snapshot(source)
+            snapshot = self.manifests.plan_snapshot(source)
             if db_session is None:
                 session.commit()
             return snapshot

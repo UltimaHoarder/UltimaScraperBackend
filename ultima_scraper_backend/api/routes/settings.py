@@ -36,6 +36,7 @@ from ultima_scraper_backend.config import (
 from ultima_scraper_backend.config import (
     Network as NetworkConfig,
 )
+from ultima_scraper_backend.config import Proxy as ProxyConfig
 from ultima_scraper_backend.config import (
     Redis as RedisConfig,
 )
@@ -209,9 +210,12 @@ def merge_model_update(
         if field_name == "password" and value in (SECRET_MASK, "***"):
             continue
         if field_name == "proxies" and is_json_array(value):
-            existing = {(proxy.url, proxy.username): proxy for proxy in current_value or []}
-            owners = {proxy.url: proxy.managed_by for proxy in current_value or []}
-            for proxy in value:
+            # Network.proxies on both the patch and the saved settings.
+            current_proxies: list[ProxyConfig] = current_value or []
+            patched_proxies: list[ProxyConfig] = value
+            existing = {(proxy.url, proxy.username): proxy for proxy in current_proxies}
+            owners = {proxy.url: proxy.managed_by for proxy in current_proxies}
+            for proxy in patched_proxies:
                 proxy.managed_by = owners.get(proxy.url)
                 if proxy.password in (SECRET_MASK, "***"):
                     prior = existing.get((proxy.url, proxy.username))
@@ -464,15 +468,16 @@ def _validate_format_tokens(raw_update: dict[str, Any]) -> None:
     problems: list[str] = []
     fields: list[str] = []
     for section in ("download_setup", "metadata_setup"):
-        values = cast(dict[str, Any], raw_update.get(section) or {})
-        templates = [
+        raw_section = raw_update.get(section)
+        values: dict[str, Any] = raw_section if is_dict(raw_section) else {}
+        templates: list[tuple[str, Any]] = [
             (f"{section}.{key}", values[key])
             for key in ("directory_format", "filename_format")
             if values.get(key)
         ]
         templates += [
             (f"{section}.alt_directory_formats", template)
-            for template in values.get("alt_directory_formats") or []
+            for template in values.get("alt_directory_formats") or ()
         ]
         for field, template in templates:
             for token in invalid_format_tokens(str(template)):

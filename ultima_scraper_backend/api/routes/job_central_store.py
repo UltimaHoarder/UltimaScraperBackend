@@ -14,7 +14,7 @@ from ...job_system.resources import (
     task_insert_max_bytes as _central_task_insert_max_bytes,
 )
 from .job_schemas import TaskDetail
-from .job_template_requests import SupportedSiteName, _normalize_site_name
+from .job_template_requests import SupportedSiteName, normalize_site_name
 from .job_views import (
     ACTIVE_LIVE_JOB_STATUSES,
     ACTIVE_MATERIALIZATION_STATUSES,
@@ -108,7 +108,7 @@ def restore_central_ghost_jobs_sync(job_statuses: Mapping[str, str]) -> None:
 
 
 def normalize_supported_site_name(site: object) -> SupportedSiteName:
-    return cast(SupportedSiteName, _normalize_site_name(str(site)))
+    return cast(SupportedSiteName, normalize_site_name(str(site)))
 
 
 CENTRAL_TASK_INSERT_BATCH_SIZE = 1000
@@ -256,10 +256,12 @@ def purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
     """Purge tasks in bounded batches with intermediate commits to avoid locking."""
     import time
 
+    from sqlalchemy import CursorResult, text
     from sqlalchemy import delete as sql_delete
-    from sqlalchemy import select as sql_select
-    from sqlalchemy import text
+    from sqlmodel import select as sql_select
     from ultima_scraper_db_archive.global_db import CentralTaskModel, global_session
+
+    from ...helpers.errors import UnsupportedObjectError
 
     total_deleted = 0
     query = text("""
@@ -280,13 +282,16 @@ def purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
             drop_history_partition(session, job_id, "job_tasks", allow_orphan=True)
             try:
                 with session.begin_nested():
-                    count = session.execute(query, {"job_id": job_id, "limit": batch_size}).rowcount
+                    result = session.execute(query, {"job_id": job_id, "limit": batch_size})
+                    if not isinstance(result, CursorResult):
+                        raise UnsupportedObjectError("A DELETE did not return a CursorResult")
+                    count = result.rowcount
             except Exception:
                 logger.debug("Ignoring a failure in purge_job_tasks_sync", exc_info=True)
-                subq = session.execute(
+                subq = session.exec(
                     sql_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(batch_size)
-                ).scalars().all()
-                count = session.execute(
+                ).all()
+                count = session.exec(
                     sql_delete(CentralTaskModel).where(CentralTaskModel.job_id == job_id, CentralTaskModel.task_id.in_(subq))
                 ).rowcount
             if count < batch_size:

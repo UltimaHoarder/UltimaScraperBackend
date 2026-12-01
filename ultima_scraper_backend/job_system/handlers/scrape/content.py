@@ -138,7 +138,7 @@ def _get_fetcher(
     return cast(Callable[..., Awaitable[list[Any]]], candidate)
 
 
-def _mask_proxy_url(raw_proxy_url: object) -> str | None:
+def mask_proxy_url(raw_proxy_url: object) -> str | None:
     if not isinstance(raw_proxy_url, str):
         return None
     normalized = raw_proxy_url.strip()
@@ -147,7 +147,7 @@ def _mask_proxy_url(raw_proxy_url: object) -> str | None:
     try:
         parsed = urlparse(normalized)
     except Exception:
-        logger.debug("Ignoring a failure in _mask_proxy_url", exc_info=True)
+        logger.debug("Ignoring a failure in mask_proxy_url", exc_info=True)
         return "<configured>"
     if not parsed.scheme or not parsed.hostname:
         return "<configured>"
@@ -167,7 +167,7 @@ def _summarize_auth_transport(authed: object) -> str:
     if auth_details is None:
         auth_details = getattr(authed, "auth_details", None)
 
-    proxy_url = _mask_proxy_url(getattr(auth_details, "proxy_url", None))
+    proxy_url = mask_proxy_url(getattr(auth_details, "proxy_url", None))
 
     auth_session = getattr(authed, "auth_session", None)
     if auth_session is None:

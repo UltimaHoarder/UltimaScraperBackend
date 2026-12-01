@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, ClassVar, Literal
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import Select, func, or_, text
+from sqlmodel import select
 from ultima_scraper_db_archive import PostModel, UserModel
 
 from ..database.factory import MultiSiteDatabaseManager
@@ -156,7 +157,7 @@ class StatisticsActivityService:
         )
 
     @staticmethod
-    def _for_user(statement: Any, user_id: int | None) -> Any:
+    def _for_user[S: Select[Any]](statement: S, user_id: int | None) -> S:
         """Limit a post statement to one author; None keeps the whole site."""
         return (
             statement
@@ -172,7 +173,7 @@ class StatisticsActivityService:
         user_id: int | None = None,
     ):
         model = UserModel if metric == "accounts" else PostModel
-        timestamp = model.join_date if metric == "accounts" else model.created_at
+        timestamp = UserModel.join_date if metric == "accounts" else PostModel.created_at
         statement = (
             select(func.min(timestamp))
             .select_from(model)
@@ -217,11 +218,11 @@ class StatisticsActivityService:
                     .order_by(UserModel.join_date.asc())
                     .limit(1)
                 )
-                first = session.execute(fast_stmt).scalar_one_or_none()
+                first = session.exec(fast_stmt).one_or_none()
             if first is None:
-                first = session.execute(
+                first = session.exec(
                     cls.first_timestamp_statement(metric, account_date, cutoff, user_id)
-                ).scalar_one_or_none()
+                ).one_or_none()
         return first.astimezone(UTC) if first else None
 
     @staticmethod
@@ -236,9 +237,7 @@ class StatisticsActivityService:
         if metric == "accounts" and account_date != "join_date":
             raise ValueError("Account creation uses join_date.")
         model = UserModel if metric == "accounts" else PostModel
-        timestamp = getattr(
-            model, account_date if metric == "accounts" else "created_at"
-        )
+        timestamp = UserModel.join_date if metric == "accounts" else PostModel.created_at
         # Convert before truncation so the database/session timezone cannot change grouping.
         bucket = func.date_trunc(interval, func.timezone("UTC", timestamp)).label(
             "bucket"
@@ -278,7 +277,7 @@ class StatisticsActivityService:
         with manager.get_session() as session:
             session.execute(text("SET TRANSACTION READ ONLY"))
             session.execute(text("SET LOCAL statement_timeout = '60s'"))
-            rows = session.execute(
+            rows = session.exec(
                 cls.count_statement(metric, interval, account_date, start, now, user_id)
             ).all()
             span = len(rows)
@@ -297,9 +296,9 @@ class StatisticsActivityService:
             if span > cls.MAX_BUCKETS:
                 raise ValueError("Too many activity buckets; select a larger interval.")
             model = UserModel if metric == "accounts" else PostModel
-            timestamp = model.join_date if metric == "accounts" else model.created_at
+            timestamp = UserModel.join_date if metric == "accounts" else PostModel.created_at
             undated = int(
-                session.execute(
+                session.exec(
                     cls._for_user(
                         select(func.count())
                         .select_from(model)
@@ -308,7 +307,7 @@ class StatisticsActivityService:
                         ),
                         user_id,
                     )
-                ).scalar_one()
+                ).one()
             )
             totals = (None, None, None)
             if coverage_end is not None:
@@ -328,7 +327,7 @@ class StatisticsActivityService:
                 if coverage_start is not None:
                     statement = statement.where(timestamp >= coverage_start)
                 statement = cls._for_user(statement, user_id)
-                totals = tuple(int(value) for value in session.execute(statement).one())
+                totals = tuple(int(value) for value in session.exec(statement).one())
         return ActivitySiteSeries(
             site=site,
             available=True,

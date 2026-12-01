@@ -36,16 +36,16 @@ from ....helpers.errors import UnsupportedObjectError
 from ....helpers.json_values import is_dict, is_json_array
 from ...events import OperationProgressEvent, publish_event
 from ...guest_sessions import (
-    _guest_auth_observer,
-    _normalize_proxy_url,
     get_auth_proxy_url,
+    guest_auth_observer,
     is_guest_auth,
+    normalize_proxy_url,
     observe_guest_auth,
     resolve_guest_auth,
 )
 from ...models import Task, TaskResult, TaskRunContext, TaskType
 from ...payloads import DownloadTaskPayload, ScrapeTaskPayload
-from .content import _mask_proxy_url, scrape_content_type, scrape_paid_content_feed
+from .content import mask_proxy_url, scrape_content_type, scrape_paid_content_feed
 from .events import publish_hook_event
 from .subscriptions import handle_get_subscriptions
 
@@ -108,10 +108,10 @@ def _resolve_mps_guest_lookup_timeout(
             network = cfg.settings.network
             route_proxy = None
             if route_proxy_url and hasattr(network, "proxies") and network.proxies:
-                route_masked = _mask_proxy_url(route_proxy_url)
+                route_masked = mask_proxy_url(route_proxy_url)
                 for p in network.proxies:
                     p_url = getattr(p, "url", None)
-                    if p_url == route_proxy_url or (route_masked and _mask_proxy_url(p_url) == route_masked):
+                    if p_url == route_proxy_url or (route_masked and mask_proxy_url(p_url) == route_masked):
                         route_proxy = p
                         break
             configured = resolve_guest_lookup_timeout(network, route_proxy)
@@ -141,13 +141,13 @@ def _resolve_mps_guest_route_timeout(
 def _proxy_log_label(raw_proxy_url: str | None) -> str:
     """Return a credential-free label for proxy-related log messages."""
 
-    return _mask_proxy_url(raw_proxy_url) or "direct"
+    return mask_proxy_url(raw_proxy_url) or "direct"
 
 
 def _route_telemetry_id(raw_proxy_url: str | None) -> str:
     """Return a stable route label without exposing proxy URL details."""
 
-    normalized_proxy_url = _normalize_proxy_url(raw_proxy_url)
+    normalized_proxy_url = normalize_proxy_url(raw_proxy_url)
     if normalized_proxy_url is None:
         return "direct"
     digest = hashlib.sha256(normalized_proxy_url.encode("utf-8")).hexdigest()[:16]
@@ -253,7 +253,7 @@ def _select_mps_guest_routes(
         if not reserves or not _mps_guest_route_is_deferred(site_api, url):
             continue
         for raw_reserve in reserves:
-            reserve = _normalize_proxy_url(raw_reserve)
+            reserve = normalize_proxy_url(raw_reserve)
             if reserve is None or reserve in assigned:
                 continue
             if _mps_guest_route_is_deferred(site_api, reserve):
@@ -316,7 +316,7 @@ def build_guest_proxy_routes(
 
     proxy_routes: list[str | None] = []
     for raw_proxy_url in [guest_proxy_url, *guest_fallback_proxy_urls]:
-        proxy_url = _normalize_proxy_url(raw_proxy_url)
+        proxy_url = normalize_proxy_url(raw_proxy_url)
         if proxy_url and proxy_url not in proxy_routes:
             proxy_routes.append(proxy_url)
 
@@ -660,7 +660,7 @@ async def _fetch_profile_socials(
 
     failed_route_urls: set[str | None] = set()
     current_proxy = get_auth_proxy_url(authed)
-    normalized_current = _normalize_proxy_url(current_proxy)
+    normalized_current = normalize_proxy_url(current_proxy)
 
     # Attempt 1: Try with primary route/session
     primary_requester = bound_method(user, "get_requester")
@@ -698,7 +698,7 @@ async def _fetch_profile_socials(
 
     # Attempt 2+: Fail over across assigned fallback routes
     for fallback_proxy_url in guest_proxy_routes:
-        normalized_fallback = _normalize_proxy_url(fallback_proxy_url)
+        normalized_fallback = normalize_proxy_url(fallback_proxy_url)
         if normalized_fallback in failed_route_urls:
             continue
         try:
@@ -931,7 +931,7 @@ class _ScrapeRun:
 def _guest_route_plan(payload: Any, uses_guest_auth: bool) -> list[str | None]:
     """The proxy routes a guest-auth task tries, in order."""
     guest_proxy_url = (
-        _normalize_proxy_url(payload.guest_proxy_url)
+        normalize_proxy_url(payload.guest_proxy_url)
         if isinstance(payload, ScrapeTaskPayload)
         else None
     )
@@ -940,7 +940,7 @@ def _guest_route_plan(payload: Any, uses_guest_auth: bool) -> list[str | None]:
             normalized
             for raw_fallback in getattr(payload, "guest_fallback_proxy_urls", [])
             or []
-            if (normalized := _normalize_proxy_url(raw_fallback))
+            if (normalized := normalize_proxy_url(raw_fallback))
             and normalized != guest_proxy_url
         ]
         if isinstance(payload, ScrapeTaskPayload)
@@ -1373,7 +1373,7 @@ class _GuestRouteLookup:
         route_lookup_observed = False
         state = _RouteAttempt()
 
-        auth_observer_token = _guest_auth_observer.set(self.record_handler_timing)
+        auth_observer_token = guest_auth_observer.set(self.record_handler_timing)
         init_started = time.monotonic()
         try:
             resolve_auth = resolve_guest_auth(
@@ -1422,7 +1422,7 @@ class _GuestRouteLookup:
                     internal_cancel_event=internal_cancel_event,
                 )
         finally:
-            _guest_auth_observer.reset(auth_observer_token)
+            guest_auth_observer.reset(auth_observer_token)
             if state.lookup_started is not None:
                 route_lookup_ms = self.finish_handler_timing(
                     "initial_lookup", state.lookup_started

@@ -8,7 +8,7 @@ import logging
 import os
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from ultima_scraper_backend.helpers.json_values import is_json_object
 
@@ -527,16 +527,26 @@ class RuntimeTelemetryMixin:
     """Per-task runtime samples and their job-level aggregates for JobStorage."""
 
     if TYPE_CHECKING:
+        # Provided by JobStorage, the class this mixes into.
+        JOB_STATE_KEY: ClassVar[str]
+        JOB_RUNTIME_TELEMETRY_KEY: ClassVar[str]
+        JOB_RUNTIME_SAMPLES_KEY: ClassVar[str]
+        JOB_RUNTIME_WORKERS_KEY: ClassVar[str]
+        JOB_RUNTIME_SAMPLES_MAXLEN: ClassVar[int]
+        completed_job_retention_seconds: int
+        # Unset until the first telemetry write picks the batching mode.
+        _telemetry_batcher: RuntimeTelemetryBatcher | None
 
         def redis_client(self) -> Any: ...
 
     def _runtime_telemetry_batcher(self) -> RuntimeTelemetryBatcher | None:
-        batcher = getattr(self, "_telemetry_batcher", False)
-        if batcher is False:
+        try:
+            return self._telemetry_batcher
+        except AttributeError:
             interval = telemetry_batch_seconds()
             batcher = RuntimeTelemetryBatcher(self, interval) if interval > 0 else None
             self._telemetry_batcher = batcher
-        return batcher
+            return batcher
 
     async def flush_runtime_telemetry(self) -> None:
         """Apply any batched task samples now (no-op on the per-task path)."""
@@ -1437,7 +1447,7 @@ return 1
             try:
                 sample = {
                     "cursor": cursor,
-                    "timestamp_ms": int(fields.get("timestamp_ms", "0")),
+                    "timestamp_ms": (timestamp_ms := int(fields.get("timestamp_ms", "0"))),
                     "total": int(fields.get("total", "0")),
                     "ready": int(fields.get("ready", "0")),
                     "inflight": int(fields.get("inflight", "0")),
@@ -1446,7 +1456,7 @@ return 1
                 }
             except (TypeError, ValueError):
                 continue
-            if sample["timestamp_ms"] > 0:
+            if timestamp_ms > 0:
                 samples.append(sample)
 
         next_after_id = samples[-1]["cursor"] if samples else after_id

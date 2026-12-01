@@ -16,7 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict
 
 from ultima_scraper_backend.config import (
     DownloadPathSetup,
@@ -110,7 +110,7 @@ class UserDirectorySelection:
             if self.kept_root is not None and self.kept_relative_path is not None
             else ()
         )
-        directories = []
+        directories: list[Path] = []
         for folder in folders:
             if self.requires_full_directory_render:
                 directories.append(
@@ -918,7 +918,16 @@ def _requires_full_directory_render(directory_format: Path) -> bool:
     )
 
 
-def _kept_fields(kept: list[UserDirectorySelection]) -> dict[str, object]:
+class _KeptFields(TypedDict, total=False):
+    """UserDirectorySelection's kept_* fields, set when other folders exist."""
+
+    kept_root: Path | None
+    kept_relative_path: Path | None
+    kept_site_name: str
+    kept_folders: tuple[KeptFolder, ...]
+
+
+def _kept_fields(kept: list[UserDirectorySelection]) -> _KeptFields:
     if not kept:
         return {}
     return {

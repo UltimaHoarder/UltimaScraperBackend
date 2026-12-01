@@ -743,7 +743,7 @@ class MPSManifestStore:
             )
             existing = session.get(MPSPlanModel, job_id)
             if existing is not None:
-                return self._snapshot(existing)
+                return self.plan_snapshot(existing)
             missing_only = (
                 params["include_missing"]
                 and not params["include_invalid"]
@@ -787,7 +787,7 @@ class MPSManifestStore:
             )
             result = session.get(MPSPlanModel, job_id)
             assert result is not None
-            snapshot = self._snapshot(result)
+            snapshot = self.plan_snapshot(result)
             from ..job_system.runtime_admission import validate_durable_configuration
 
             validate_durable_configuration(job_id, snapshot["job_config"])
@@ -823,7 +823,7 @@ class MPSManifestStore:
         )
         existing = session.get(MPSPlanModel, job_id)
         if existing is not None:
-            return self._snapshot(existing)
+            return self.plan_snapshot(existing)
         source = session.execute(
             select(MPSPlanModel)
             .where(MPSPlanModel.job_id == source_job_id)
@@ -954,7 +954,7 @@ class MPSManifestStore:
             )
         )
         session.flush()
-        return self._snapshot(plan)
+        return self.plan_snapshot(plan)
 
     @staticmethod
     def _retry_metadata(plan: Any, type_counts: dict[str, int], *, graph: bool, session: Any) -> None:
@@ -1004,11 +1004,11 @@ class MPSManifestStore:
         if plan is None:
             return {"deleted": True}
         if plan.status != "preparing":
-            return self._snapshot(plan)
+            return self.plan_snapshot(plan)
         selection = json.loads(plan.selection_json)
         state = selection["retry_preparation"]
         if after != state["after"]:
-            return self._snapshot(plan)
+            return self.plan_snapshot(plan)
         source_snapshot = SimpleNamespace(
             job_id=state["source_job_id"], site=plan.site, proxy_pool_json=plan.proxy_pool_json,
         )
@@ -1039,10 +1039,10 @@ class MPSManifestStore:
         plan.selection_json = json.dumps(selection)
         plan.updated_at = datetime.now(UTC)
         session.flush()
-        return self._snapshot(plan)
+        return self.plan_snapshot(plan)
 
     @staticmethod
-    def _snapshot(plan: MPSPlanModel) -> dict[str, Any]:
+    def plan_snapshot(plan: MPSPlanModel) -> dict[str, Any]:
         return {
             "job_id": plan.job_id,
             "site": plan.site,
@@ -1060,7 +1060,7 @@ class MPSManifestStore:
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self.session_factory() as session:
             plan = session.get(MPSPlanModel, job_id)
-            return self._snapshot(plan) if plan is not None else None
+            return self.plan_snapshot(plan) if plan is not None else None
 
     def update_config(
         self,
@@ -1109,16 +1109,16 @@ class MPSManifestStore:
                     or plan.status != "ready"
                     or not when
                 ):
-                    return self._snapshot(plan)
+                    return self.plan_snapshot(plan)
                 due = datetime.fromisoformat(when)
                 if due.tzinfo is None:
                     due = due.replace(tzinfo=UTC)
                 if due > datetime.now(UTC):
-                    return self._snapshot(plan)
+                    return self.plan_snapshot(plan)
                 metadata["mps_schedule_pending"] = False
             else:
                 if new_name is None and schedule is None:
-                    return self._snapshot(plan)
+                    return self.plan_snapshot(plan)
                 if new_name is not None:
                     config["name"] = new_name.strip()
                     history_changes["job_name"] = config["name"]
@@ -1148,7 +1148,7 @@ class MPSManifestStore:
                     ),
                     {"job_id": job_id, "changes": json.dumps(history_changes)},
                 )
-            result = self._snapshot(plan)
+            result = self.plan_snapshot(plan)
             if db_session is None:
                 session.commit()
             return result
@@ -1416,7 +1416,7 @@ class MPSManifestStore:
                     session, plan, rows, candidate_ordinals
                 )
                 if not rows:
-                    return self._snapshot(plan)
+                    return self.plan_snapshot(plan)
                 start, end = plan.cursor, plan.cursor + len(rows)
             elif source_manifest is None:
                 ids = self.candidate_page(
@@ -1464,7 +1464,7 @@ class MPSManifestStore:
                     "MPS archive window has incomplete or different candidate evidence"
                 )
             if plan.cursor >= end:
-                return self._snapshot(plan)
+                return self.plan_snapshot(plan)
             if plan.cursor != start or not start < end <= plan.total:
                 raise ValueError("MPS archive window does not match the durable checkpoint")
             if len(rows) != end - start or len({row["task_id"] for row in rows}) != len(
@@ -1746,7 +1746,7 @@ class MPSManifestStore:
                 result_data_json=json.dumps({"completed_tasks": plan.completed, "failed_tasks": plan.failed, "total_tasks": plan.total}),
             ))
         plan.job_config_json = json.dumps(config)
-        snapshot = self._snapshot(plan)
+        snapshot = self.plan_snapshot(plan)
         lap("checkpoint")
         return snapshot
 

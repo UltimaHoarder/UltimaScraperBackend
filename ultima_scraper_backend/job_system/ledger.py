@@ -1781,7 +1781,7 @@ class ExecutionLedger:
             return plan, len(history)
         if not plan_locked:
             # Explicit or spawned rows keep the serial path: plan lock first.
-            plan = self.manifests._snapshot(self._lock_plan(session, run.run_id))
+            plan = self.manifests.plan_snapshot(self._lock_plan(session, run.run_id))
             lap("plan_lock")
         plan = self.manifests.archive_window(
             run.run_id,
@@ -1966,14 +1966,14 @@ class ExecutionLedger:
             lap = PhaseTimer(phases, start=started)
             lap("select_run")
             plan, archived = self._archive_finished(
-                session, run, self.manifests._snapshot(source), timings=phases,
+                session, run, self.manifests.plan_snapshot(source), timings=phases,
                 parallel=parallel, plan_locked=plan_locked,
             )
             lap.skip()
             if plan["cursor"] >= plan["total"]:
                 if not plan_locked:
                     source = self._lock_plan(session, run.run_id)
-                    plan = self.manifests._snapshot(source)
+                    plan = self.manifests.plan_snapshot(source)
                 if plan["cursor"] >= plan["total"]:
                     self._complete_run(session, run, source, plan, _now(session))
             session.commit()
@@ -2128,7 +2128,7 @@ class ExecutionLedger:
                     if source is None:
                         return None
                     session.refresh(source)
-                    plan = self.manifests._snapshot(source)
+                    plan = self.manifests.plan_snapshot(source)
                 plan = self.manifests.advance_retry(
                     run.run_id,
                     after=plan["selection"]["retry_preparation"]["after"],
@@ -2365,7 +2365,7 @@ class ExecutionLedger:
         from .storage import _task_to_central_row
 
         source = _require(session, MPSPlanModel, run.run_id)
-        plan = self.manifests._snapshot(source)
+        plan = self.manifests.plan_snapshot(source)
         while True:
             plan, archived = self._archive_finished(session, run, plan)
             if not archived:
@@ -2449,7 +2449,7 @@ class ExecutionLedger:
                             "A started run cannot be rescheduled; create a retry run"
                         )
                     config["schedule"] = schedule
-                plan = self.manifests._snapshot(source)
+                plan = self.manifests.plan_snapshot(source)
                 plan["job_config"] = config
                 config = revise(session, run, plan)
             else:
@@ -2768,7 +2768,7 @@ class ExecutionLedger:
                     is None
                 ):
                     raise ValueError(f"Auth {auth_id} is not active for {source.site}")
-            plan = self.manifests._snapshot(source)
+            plan = self.manifests.plan_snapshot(source)
             while True:
                 plan, archived = self._archive_finished(session, run, plan)
                 if not archived:
