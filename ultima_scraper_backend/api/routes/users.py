@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 
-import ultima_scraper_api
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, and_, case, exists, func, or_
@@ -26,8 +25,6 @@ from sqlalchemy.sql.selectable import FromClause
 from sqlmodel import select
 from sqlmodel.sql.expression import Select as SQLModelSelect
 from ultima_scraper_api import get_enabled_sites, user_types
-from ultima_scraper_api.apis.fansly.fansly import FanslyAPI
-from ultima_scraper_api.apis.onlyfans.onlyfans import OnlyFansAPI
 from ultima_scraper_db_archive import (
     HistoUserInfoModel,
     SocialModel,
@@ -48,15 +45,9 @@ from ...database.helpers.user_sync import (
 from ...database.threads import run_database_call
 from ...helpers.errors import UnsupportedObjectError
 from ...helpers.user_refresh import needs_user_refresh, normalize_utc
-from ...manager import BackendManager
 from ...models.backend import BackendInstance
 from ...services.statistics_service import StatisticsService
 from ...services.user_stats_cache import user_stats_cache
-from ...usapi_initializer import (
-    AssignedProxyResolutionError,
-    resolve_assigned_proxy_url,
-    site_auth_json,
-)
 from ..dependencies import get_backend_instance, get_backend_manager
 
 logger = logging.getLogger(__name__)
@@ -1041,121 +1032,6 @@ async def _get_guest_api(
         )
         return None
     return authed if authed and authed.is_authed() else None
-
-
-async def _get_authenticated_api(
-    site: str,
-    backend_manager: BackendManager | None = None,
-) -> Any | None:
-    """Get an authenticated API instance for the given site.
-
-    Loads auth credentials from the database and authenticates with the API.
-
-    Args:
-        site: Site name (OnlyFans, Fansly)
-
-    Returns:
-        Authenticated auth object or None
-    """
-    try:
-        site_lower = site.strip().lower()
-
-        if backend_manager is not None and site_lower == "onlyfans":
-            for account in backend_manager.list_accounts(site_lower):
-                auth = await backend_manager.get_authed_session(
-                    site_lower, account.id
-                )
-                if auth is None:
-                    continue
-                try:
-                    user = await auth.get_authed_user()
-                except Exception as auth_exc:
-                    logger.warning(
-                        "Worker API authentication failed for OnlyFans auth_id=%s: %s",
-                        account.user_id or account.id,
-                        auth_exc,
-                        exc_info=True,
-                    )
-                    continue
-                if user is not None:
-                    return auth
-            return None
-
-        if site_lower not in SUPPORTED_SITES:
-            logger.warning("Unsupported site for authenticated lookup: %s", site)
-            return None
-
-        db_manager = MultiSiteDatabaseManager()
-        site_db = db_manager.get_or_create_manager(site_lower)
-
-        if not site_db:
-            logger.warning(f"No database manager for site: {site}")
-            return None
-
-        with site_db.get_session() as session:
-            statement = select(UserAuthModel).where(
-                UserAuthModel.site == site_lower,
-                UserAuthModel.active.is_(True),
-            )
-            auths = session.exec(statement).all()
-
-        if not auths:
-            logger.warning(
-                "No active auth records for site: %s; falling back to guest auth",
-                site,
-            )
-            return await _get_guest_api(site)
-
-        guest_proxy_url: str | None = None
-        for auth_record in auths:
-            auth_json = site_auth_json(site_lower, auth_record)
-            if site_lower == "onlyfans":
-                api = OnlyFansAPI()
-            elif site_lower == "fansly":
-                api = FanslyAPI()
-            else:
-                api = ultima_scraper_api.select_api(site_lower)
-
-            try:
-                proxy_url = resolve_assigned_proxy_url(auth_record.proxy_id)
-            except AssignedProxyResolutionError as exc:
-                logger.warning(
-                    "Assigned proxy resolution failed for %s auth_id=%s: %s",
-                    site,
-                    auth_record.user_id,
-                    exc,
-                )
-                continue
-
-            if proxy_url:
-                auth_json["proxy_url"] = proxy_url
-                if guest_proxy_url is None:
-                    guest_proxy_url = proxy_url
-
-            try:
-                authed = await api.login(auth_json=auth_json)
-            except Exception as auth_exc:
-                logger.warning(
-                    "Authenticated API login failed for %s auth_id=%s: %s",
-                    site,
-                    auth_record.user_id,
-                    auth_exc,
-                    exc_info=True,
-                )
-                continue
-
-            if authed and authed.is_authed():
-                return authed
-
-        logger.warning(
-            "Failed to authenticate with active %s auth(s); falling back to guest auth",
-            site,
-        )
-        return await _get_guest_api(site, proxy_url=guest_proxy_url)
-
-    except Exception:
-        logger.exception(f"Failed to get authenticated API for {site}")
-        return None
 
 
 def _configured_profile_proxy_urls() -> tuple[str, ...]:

@@ -7,7 +7,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -35,12 +35,7 @@ from ...boundary_discovery import (
 )
 from ...config import UltimaScraperCollectionConfig
 from ...job_system.mps_tasks import (
-    MPS_MAX_ROUTE_HOPS,
-    build_mps_route_alternatives,
-    get_cached_proxy_geo_map,
-    group_mps_proxy_countries,
     mps_proxy_connection_limit,
-    resolve_mps_task_routes,
 )
 from ...manager import BackendManager
 from ...models.backend import BackendInstance
@@ -52,7 +47,6 @@ from ..dependencies import (
 )
 from .jobs import (
     JobResponse,
-    TaskPayload,
 )
 
 logger = logging.getLogger(__name__)
@@ -346,27 +340,6 @@ def _normalize_site_name(site: str) -> tuple[str, str]:
     return SUPPORTED_SITES[site_key], site_key
 
 
-def _build_missing_ranges(
-    *,
-    start_id: int,
-    end_id: int,
-    known_ids: list[int],
-) -> list[tuple[int, int]]:
-    ranges: list[tuple[int, int]] = []
-    cursor = start_id
-    for known_id in known_ids:
-        if known_id < cursor:
-            continue
-        if known_id > end_id:
-            break
-        if known_id > cursor:
-            ranges.append((cursor, known_id - 1))
-        cursor = known_id + 1
-    if cursor <= end_id:
-        ranges.append((cursor, end_id))
-    return ranges
-
-
 def _preview_missing_ids(
     ranges: list[tuple[int, int]],
     limit: int,
@@ -427,53 +400,6 @@ def _ids_to_ranges(ids: list[int]) -> list[tuple[int, int]]:
         range_end = user_id
     ranges.append((range_start, range_end))
     return ranges
-
-
-def _select_candidate_ids(
-    *,
-    candidate_ranges: list[tuple[int, int]],
-    eligible_existing_ids: list[int],
-    offset: int,
-    limit: int | None,
-) -> list[int]:
-    if limit is not None and limit <= 0:
-        return []
-
-    remaining_to_skip = offset
-    remaining_to_take = limit
-    selected: list[int] = []
-
-    for start_id, end_id in candidate_ranges:
-        range_count = end_id - start_id + 1
-        if remaining_to_skip >= range_count:
-            remaining_to_skip -= range_count
-            continue
-
-        take_start = start_id + remaining_to_skip
-        available = end_id - take_start + 1
-        take_count = (
-            available
-            if remaining_to_take is None
-            else min(available, remaining_to_take)
-        )
-        selected.extend(range(take_start, take_start + take_count))
-        remaining_to_skip = 0
-        if remaining_to_take is not None:
-            remaining_to_take -= take_count
-            if remaining_to_take <= 0:
-                return selected
-
-    if remaining_to_skip >= len(eligible_existing_ids):
-        return selected
-
-    existing_start = remaining_to_skip
-    if remaining_to_take is None:
-        selected.extend(eligible_existing_ids[existing_start:])
-    else:
-        selected.extend(
-            eligible_existing_ids[existing_start : existing_start + remaining_to_take]
-        )
-    return selected
 
 
 def _build_batch_recommendations(candidate_count: int) -> list[MPSBatchRecommendation]:
@@ -660,64 +586,6 @@ def _validate_proxy_urls(proxy_urls: list[str] | None) -> list[str]:
     return list(dict.fromkeys(normalized_urls))
 
 
-def _build_mps_task_payloads(
-    *,
-    site_display: str,
-    target_user_ids: list[int],
-    proxy_pool: list[str],
-    proxy_start_index: int = 0,
-    include_direct: bool = False,
-    proxy_geo_map: Mapping[str, str] | None = None,
-    max_route_hops: int = MPS_MAX_ROUTE_HOPS,
-    conclusive_miss_threshold: int = MPS_MAX_ROUTE_HOPS,
-) -> list[TaskPayload]:
-    tasks: list[TaskPayload] = []
-    if proxy_geo_map is None:
-        proxy_geo_map = get_cached_proxy_geo_map()
-    country_groups = group_mps_proxy_countries(proxy_pool, proxy_geo_map)
-    for index, target_user_id in enumerate(target_user_ids):
-        guest_proxy_url, fallback_urls, guest_direct_route_index = (
-            resolve_mps_task_routes(
-                task_index=index,
-                proxy_pool=proxy_pool,
-                proxy_start_index=proxy_start_index,
-                include_direct=include_direct,
-                proxy_geo_map=proxy_geo_map,
-                max_route_hops=max_route_hops,
-                proxy_country_groups=country_groups,
-            )
-        )
-        params: dict[str, Any] = {
-            "site": site_display,
-            "user_id": target_user_id,
-            "username": str(target_user_id),
-            "content_types": ["Profile"],
-            "download_media": False,
-            "max_items": 1,
-            "use_guest_auth": True,
-            "guest_direct_route_index": guest_direct_route_index,
-            "track_invalid_user": True,
-            "conclusive_miss_threshold": conclusive_miss_threshold,
-            "max_route_hops": max_route_hops,
-        }
-        if guest_proxy_url:
-            params["guest_proxy_url"] = guest_proxy_url
-        if fallback_urls:
-            params["guest_fallback_proxy_urls"] = fallback_urls
-        alternatives = build_mps_route_alternatives(
-            selected_proxy_urls=(
-                ([guest_proxy_url] if guest_proxy_url else []) + fallback_urls
-            ),
-            route_offset=proxy_start_index + index,
-            proxy_geo_map=proxy_geo_map,
-            proxy_country_groups=country_groups,
-        )
-        if alternatives:
-            params["guest_proxy_alternatives"] = alternatives
-        tasks.append(TaskPayload(task_type="scrape_user", params=params))
-    return tasks
-
-
 async def _query_min_max(
     db_manager: Any,
     *,
@@ -861,84 +729,6 @@ async def resolve_analysis_scope(
         end_id=end_id,
         discovery_result=discovery_result,
     )
-
-
-async def _query_ids_in_range(
-    db_manager: Any,
-    *,
-    site_key: str,
-    start_id: int,
-    end_id: int,
-    include_invalid: bool,
-    invalid_last_checked_older_than_hours: float | None,
-) -> tuple[list[int], list[int], list[int], bool]:
-    def _run() -> tuple[list[int], list[int], list[int], bool]:
-        with db_manager.get_session() as session:
-            existing_rows = session.exec(
-                select(UserModel.id)
-                .where(
-                    UserModel.id >= start_id,
-                    UserModel.id <= end_id,
-                )
-                .order_by(UserModel.id)
-            ).all()
-            existing_ids = [int(value) for value in existing_rows if value is not None]
-
-            invalid_ids: list[int] = []
-            eligible_invalid_ids: list[int] = []
-            invalid_table_ready = True
-            try:
-                invalid_rows = session.exec(
-                    select(
-                        InvalidUserModel.user_id,
-                        InvalidUserModel.last_checked_at,
-                        InvalidUserModel.updated_at,
-                    )
-                    .where(
-                        InvalidUserModel.site == site_key,
-                        InvalidUserModel.user_id >= start_id,
-                        InvalidUserModel.user_id <= end_id,
-                    )
-                    .order_by(InvalidUserModel.user_id)
-                ).all()
-                existing_id_set = set(existing_ids)
-                cutoff = (
-                    datetime.now(UTC)
-                    - timedelta(hours=invalid_last_checked_older_than_hours)
-                    if invalid_last_checked_older_than_hours is not None
-                    else None
-                )
-                for raw_user_id, last_checked_at, updated_at in invalid_rows:
-                    if raw_user_id is None:
-                        continue
-                    invalid_user_id = int(raw_user_id)
-                    invalid_ids.append(invalid_user_id)
-                    if not include_invalid or invalid_user_id in existing_id_set:
-                        continue
-                    checked_at = updated_at or last_checked_at
-                    if checked_at is not None and checked_at.tzinfo is None:
-                        checked_at = checked_at.replace(tzinfo=UTC)
-                    if cutoff is None or checked_at is None or checked_at <= cutoff:
-                        eligible_invalid_ids.append(invalid_user_id)
-            except Exception as exc:
-                invalid_table_ready = False
-                logger.warning(
-                    "invalid_users query failed for site %s (likely pending migration): %s",
-                    site_key,
-                    exc,
-                    exc_info=True,
-                )
-                invalid_ids = []
-                eligible_invalid_ids = []
-
-            return (
-                existing_ids,
-                invalid_ids,
-                eligible_invalid_ids,
-                invalid_table_ready,
-            )
-
-    return await asyncio.to_thread(_run)
 
 
 # Optional partition span for statement ID spans; defaults to None (unified full-range counts).
@@ -1389,40 +1179,6 @@ async def _query_invalid_candidate_ids_preview(
                     exc_info=True,
                 )
                 return []
-
-    return await asyncio.to_thread(_run)
-
-
-async def _query_existing_candidate_ids(
-    db_manager: Any,
-    *,
-    start_id: int,
-    end_id: int,
-    last_checked_older_than_hours: float | None,
-) -> list[int]:
-    def _run() -> list[int]:
-        with db_manager.get_session() as session:
-            query = (
-                select(UserModel.id)
-                .where(
-                    UserModel.id >= start_id,
-                    UserModel.id <= end_id,
-                )
-                .order_by(UserModel.id)
-            )
-            if last_checked_older_than_hours is not None:
-                cutoff = datetime.now(UTC) - timedelta(
-                    hours=last_checked_older_than_hours
-                )
-                query = query.where(
-                    or_(
-                        UserModel.last_checked_at.is_(None),
-                        UserModel.last_checked_at <= cutoff,
-                    )
-                )
-
-            rows = session.exec(query).all()
-            return [int(value) for value in rows if value is not None]
 
     return await asyncio.to_thread(_run)
 
@@ -2135,95 +1891,6 @@ async def _query_missing_ranges_summary(
         return (missing_count, missing_groups, missing_preview, frontier) if include_missing else (0, 0, [], None)
 
     return await asyncio.to_thread(_run)
-
-
-async def _compute_analysis(
-    request: MPSAnalyzeRequest | MPSCreateJobRequest,
-    backend_manager: BackendManager,
-) -> _AnalyzeComputation:
-    scope = await resolve_analysis_scope(request, backend_manager)
-
-    (
-        existing_ids,
-        invalid_ids,
-        eligible_invalid_ids,
-        invalid_table_ready,
-    ) = await _query_ids_in_range(
-        scope.db_manager,
-        site_key=scope.site_key,
-        start_id=scope.start_id,
-        end_id=scope.end_id,
-        include_invalid=request.include_invalid,
-        invalid_last_checked_older_than_hours=request.invalid_last_checked_older_than_hours,
-    )
-
-    include_missing_ids = not bool(request.ignore_missing_ids)
-    known_ids = _merge_sorted_unique_ids(existing_ids, invalid_ids)
-    missing_ranges = (
-        _build_missing_ranges(
-            start_id=scope.start_id,
-            end_id=scope.end_id,
-            known_ids=known_ids,
-        )
-        if include_missing_ids
-        else []
-    )
-    missing_count = sum((end - start + 1) for start, end in missing_ranges)
-
-    if include_missing_ids:
-        if request.include_invalid:
-            eligible_invalid_id_set = set(eligible_invalid_ids)
-            excluded_invalid_ids = [
-                invalid_id
-                for invalid_id in invalid_ids
-                if invalid_id not in eligible_invalid_id_set
-            ]
-            candidate_known_ids = _merge_sorted_unique_ids(
-                existing_ids, excluded_invalid_ids
-            )
-            candidate_ranges = _build_missing_ranges(
-                start_id=scope.start_id,
-                end_id=scope.end_id,
-                known_ids=candidate_known_ids,
-            )
-        else:
-            candidate_ranges = missing_ranges
-    elif request.include_invalid:
-        candidate_ranges = _ids_to_ranges(eligible_invalid_ids)
-    else:
-        candidate_ranges = []
-    eligible_existing_ids: list[int] = []
-    if request.include_existing_users:
-        if request.existing_last_checked_older_than_hours is None:
-            eligible_existing_ids = list(existing_ids)
-        else:
-            eligible_existing_ids = await _query_existing_candidate_ids(
-                scope.db_manager,
-                start_id=scope.start_id,
-                end_id=scope.end_id,
-                last_checked_older_than_hours=request.existing_last_checked_older_than_hours,
-            )
-    ranged_candidate_count = sum((end - start + 1) for start, end in candidate_ranges)
-    candidate_count = ranged_candidate_count + len(eligible_existing_ids)
-
-    return _AnalyzeComputation(
-        site_display=scope.site_display,
-        site_key=scope.site_key,
-        database_min_id=scope.database_min_id,
-        database_max_id=scope.database_max_id,
-        start_id=scope.start_id,
-        end_id=scope.end_id,
-        existing_count=len(existing_ids),
-        eligible_existing_ids=eligible_existing_ids,
-        invalid_count=len(invalid_ids),
-        eligible_invalid_ids=eligible_invalid_ids,
-        invalid_table_ready=invalid_table_ready,
-        missing_ranges=missing_ranges,
-        candidate_ranges=candidate_ranges,
-        missing_count=missing_count,
-        include_missing_ids=include_missing_ids,
-        candidate_count=candidate_count,
-    )
 
 
 async def _query_recent_plan_preview(

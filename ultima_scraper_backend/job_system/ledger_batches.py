@@ -221,13 +221,6 @@ def _encoded_requests(
     return rows, encoded
 
 
-def _requests(
-    ledger: ExecutionLedger, requests: Sequence[LifecycleRequest]
-) -> list[LifecycleRequest]:
-    # Preserve the private rows-only helper for existing callers.
-    return _encoded_requests(ledger, requests)[0]
-
-
 def checkpoint_batch(
     ledger: ExecutionLedger, requests: Sequence[LifecycleRequest]
 ) -> list[StaleAttempt | None]:
