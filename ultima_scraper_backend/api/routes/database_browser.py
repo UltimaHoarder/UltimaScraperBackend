@@ -305,7 +305,7 @@ async def backfill_content_mentions(
 
     try:
         # Kept in the maintenance script so CLI and WebUI produce identical rows.
-        from scripts.backfill_content_mentions import backfill_site
+        from ...database.content_mentions_backfill import backfill_site
 
         started_at = time.monotonic()
         stats = await asyncio.to_thread(
@@ -364,7 +364,7 @@ async def start_content_mention_backfill_job(
             state["total_content_rows"] = total
 
         try:
-            from scripts.backfill_content_mentions import backfill_site
+            from ...database.content_mentions_backfill import backfill_site
 
             stats = backfill_site(
                 site,
