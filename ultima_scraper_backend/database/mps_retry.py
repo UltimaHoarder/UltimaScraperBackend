@@ -291,18 +291,17 @@ def retry_batch_limits(job_config: dict[str, Any] | None = None) -> tuple[int, i
 
     if job_config and job_config.get("metadata", {}).get("durable_job_kind") == "ordinary":
         from ..api.routes.job_central_store import central_task_insert_batch_size
-        from ..api.routes.jobs import _central_task_insert_max_bytes
+        from ..job_system.resources import task_insert_max_bytes
 
         return central_task_insert_batch_size(), positive_int_env(
             "ULTIMA_JOB_RETRY_BATCH_MAX_BYTES", 0
-        ) or _central_task_insert_max_bytes()
+        ) or task_insert_max_bytes()
 
     from ..job_system.resources import window_policy
-    from ..job_system.storage import JobStorage
 
     metadata: dict[str, Any] = (job_config or {}).get("metadata") or {}
     return (
-        window_policy(metadata, JobStorage).replacement_rows,
+        window_policy(metadata).replacement_rows,
         positive_int_env(
             "ULTIMA_MPS_RETRY_BATCH_MAX_BYTES",
             positive_int_env("ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES),

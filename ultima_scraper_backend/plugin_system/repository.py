@@ -44,6 +44,7 @@ def _utcnow_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+
 class PluginRepository(DurablePluginRepository):
     """Versioned, process-safe repository for plugin runtime state."""
 
@@ -59,7 +60,10 @@ class PluginRepository(DurablePluginRepository):
     # Connection / transaction helpers
     # ------------------------------------------------------------------
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self) -> RepositoryConnection:
+        return self._sqlite_connect()
+
+    def _sqlite_connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(
             self.database_path,
             timeout=10.0,
@@ -71,7 +75,7 @@ class PluginRepository(DurablePluginRepository):
         return connection
 
     def _initialize_schema(self) -> None:
-        with self._connect() as connection:
+        with self._sqlite_connect() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA synchronous = FULL")
             connection.executescript(
@@ -217,7 +221,7 @@ class PluginRepository(DurablePluginRepository):
             )
         os.chmod(self.database_path, 0o600)
 
-    def _transaction(self, callback: Callable[[sqlite3.Connection], _T]) -> _T:
+    def _transaction(self, callback: Callable[[RepositoryConnection], _T]) -> _T:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -235,7 +239,7 @@ class PluginRepository(DurablePluginRepository):
         return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
     @staticmethod
-    def _decode(raw: str) -> dict[str, Any]:
+    def decode_payload(raw: str) -> dict[str, Any]:
         decoded = json.loads(raw)
         if not is_json_object(decoded):
             raise ValueError("Stored plugin payload must be a JSON object")
@@ -251,7 +255,7 @@ class PluginRepository(DurablePluginRepository):
                 "SELECT value FROM plugin_repository_meta WHERE key=?",
                 (f"plugin:{plugin_id}:host:{name}",),
             ).fetchone()
-        return self._decode(row["value"]) if row else {}
+        return self.decode_payload(row["value"]) if row else {}
 
     def update_host_document(
         self,
@@ -263,7 +267,7 @@ class PluginRepository(DurablePluginRepository):
             key = f"plugin:{plugin_id}:host:{name}"
             connection.execute("INSERT INTO plugin_repository_meta(key,value) VALUES (?,?) ON CONFLICT DO NOTHING", (key, "{}"))
             row = connection.execute("SELECT value FROM plugin_repository_meta WHERE key=?", (key,)).fetchone()
-            payload = update(self._decode(row["value"]))
+            payload = update(self.decode_payload(row["value"]))
             connection.execute("UPDATE plugin_repository_meta SET value=? WHERE key=?", (self._encode(payload), key))
             return payload
         return self._transaction(apply)
@@ -358,7 +362,7 @@ class PluginRepository(DurablePluginRepository):
         return int(row["value"]) if row is not None else 0
 
     def bump_catalog_revision(self) -> int:
-        def _bump(connection: sqlite3.Connection) -> int:
+        def _bump(connection: RepositoryConnection) -> int:
             row = connection.execute(
                 """
                 SELECT value FROM plugin_repository_meta
@@ -397,7 +401,7 @@ class PluginRepository(DurablePluginRepository):
     def replace_grants(self, plugin_id: str, capabilities: set[str]) -> set[str]:
         now = _utcnow_iso()
 
-        def _replace(connection: sqlite3.Connection) -> set[str]:
+        def _replace(connection: RepositoryConnection) -> set[str]:
             connection.execute(
                 "DELETE FROM plugin_capability_grants WHERE plugin_id = ?",
                 (plugin_id,),
@@ -442,7 +446,7 @@ class PluginRepository(DurablePluginRepository):
         query += " ORDER BY plugin_id, scope_kind, scope_name"
         with self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
-        return [self._decode(str(row["payload_json"])) for row in rows]
+        return [self.decode_payload(str(row["payload_json"])) for row in rows]
 
     def upsert_secret_payload(self, payload: dict[str, Any]) -> None:
         with self._connect() as connection:
@@ -470,7 +474,7 @@ class PluginRepository(DurablePluginRepository):
     ) -> dict[str, Any]:
         """Atomically initialize one secret and return the authoritative value."""
 
-        def _insert(connection: sqlite3.Connection) -> dict[str, Any]:
+        def _insert(connection: RepositoryConnection) -> dict[str, Any]:
             plugin_id = str(payload["plugin_id"])
             scope_kind = str(payload["scope_kind"])
             scope_name = str(payload["scope_name"])
@@ -497,7 +501,7 @@ class PluginRepository(DurablePluginRepository):
             ).fetchone()
             if row is None:
                 raise RuntimeError("Plugin secret initialization did not persist")
-            return self._decode(str(row["payload_json"]))
+            return self.decode_payload(str(row["payload_json"]))
 
         return self._transaction(_insert)
 
@@ -543,7 +547,7 @@ class PluginRepository(DurablePluginRepository):
                 """,
                 (plugin_id, key),
             ).fetchone()
-        return self._decode(str(row["payload_json"])) if row is not None else None
+        return self.decode_payload(str(row["payload_json"])) if row is not None else None
 
     def list_state_payloads(self, plugin_id: str) -> list[dict[str, Any]]:
         with self._connect() as connection:
@@ -554,7 +558,7 @@ class PluginRepository(DurablePluginRepository):
                 """,
                 (plugin_id,),
             ).fetchall()
-        return [self._decode(str(row["payload_json"])) for row in rows]
+        return [self.decode_payload(str(row["payload_json"])) for row in rows]
 
     def set_state_payload(
         self,
@@ -571,7 +575,7 @@ class PluginRepository(DurablePluginRepository):
     ) -> None:
         now = _utcnow_iso()
 
-        def _set(connection: sqlite3.Connection) -> None:
+        def _set(connection: RepositoryConnection) -> None:
             quota_row = connection.execute(
                 "SELECT quota_bytes FROM plugin_quotas WHERE plugin_id = ?",
                 (plugin_id,),
@@ -625,7 +629,7 @@ class PluginRepository(DurablePluginRepository):
                     plugin_id,
                     self._encode(
                         audit_factory(
-                            self._decode(str(existing["payload_json"]))
+                            self.decode_payload(str(existing["payload_json"]))
                             if existing is not None
                             else None
                         )
@@ -645,7 +649,7 @@ class PluginRepository(DurablePluginRepository):
     ) -> bool:
         now = _utcnow_iso()
 
-        def _delete(connection: sqlite3.Connection) -> bool:
+        def _delete(connection: RepositoryConnection) -> bool:
             row = connection.execute(
                 """
                 SELECT payload_json FROM plugin_state
@@ -655,7 +659,7 @@ class PluginRepository(DurablePluginRepository):
             ).fetchone()
             if row is None:
                 return False
-            old_payload = self._decode(str(row["payload_json"]))
+            old_payload = self.decode_payload(str(row["payload_json"]))
             connection.execute(
                 "DELETE FROM plugin_state WHERE plugin_id = ? AND state_key = ?",
                 (plugin_id, key),
@@ -680,7 +684,7 @@ class PluginRepository(DurablePluginRepository):
                 """,
                 (plugin_id, int(limit)),
             ).fetchall()
-        return [self._decode(str(row["payload_json"])) for row in reversed(rows)]
+        return [self.decode_payload(str(row["payload_json"])) for row in reversed(rows)]
 
     def total_state_size(self, plugin_id: str) -> int:
         with self._connect() as connection:
@@ -694,7 +698,7 @@ class PluginRepository(DurablePluginRepository):
         return int(row["total"]) if row is not None else 0
 
     def clear_plugin_state(self, plugin_id: str) -> None:
-        def _clear(connection: sqlite3.Connection) -> None:
+        def _clear(connection: RepositoryConnection) -> None:
             connection.execute("DELETE FROM plugin_state WHERE plugin_id = ?", (plugin_id,))
             connection.execute(
                 "DELETE FROM plugin_state_audit WHERE plugin_id = ?", (plugin_id,)
@@ -738,7 +742,7 @@ class PluginRepository(DurablePluginRepository):
                 """,
                 (correlation_id,),
             ).fetchone()
-        return self._decode(str(row["payload_json"])) if row is not None else None
+        return self.decode_payload(str(row["payload_json"])) if row is not None else None
 
     def list_correlation_payloads(self, plugin_id: str | None = None) -> list[dict[str, Any]]:
         query = "SELECT payload_json FROM plugin_runtime_correlations"
@@ -749,7 +753,7 @@ class PluginRepository(DurablePluginRepository):
         query += " ORDER BY created_at DESC"
         with self._connect() as connection:
             rows = connection.execute(query, params).fetchall()
-        return [self._decode(str(row["payload_json"])) for row in rows]
+        return [self.decode_payload(str(row["payload_json"])) for row in rows]
 
     def delete_correlation(self, correlation_id: str) -> bool:
         with self._connect() as connection:
@@ -795,10 +799,10 @@ class PluginRepository(DurablePluginRepository):
                 f"SELECT payload_json FROM {table} WHERE plugin_id = ?",
                 (plugin_id,),
             ).fetchone()
-        return self._decode(str(row["payload_json"])) if row is not None else None
+        return self.decode_payload(str(row["payload_json"])) if row is not None else None
 
     def clear_plugin_runtime(self, plugin_id: str) -> None:
-        def _clear(connection: sqlite3.Connection) -> None:
+        def _clear(connection: RepositoryConnection) -> None:
             connection.execute(
                 "DELETE FROM plugin_runtime_correlations WHERE plugin_id = ?",
                 (plugin_id,),
@@ -841,7 +845,7 @@ class PluginRepository(DurablePluginRepository):
             "plugin_delivery_attempts",
         )
 
-        def _purge(connection: sqlite3.Connection) -> dict[str, int]:
+        def _purge(connection: RepositoryConnection) -> dict[str, int]:
             counts: dict[str, int] = {}
             connection.execute("DELETE FROM plugin_repository_meta WHERE key LIKE ?", (f"plugin:{plugin_id}:host:%",))
             for table in tables:
@@ -921,7 +925,7 @@ class PluginRepository(DurablePluginRepository):
         params.append(int(limit))
         with self._connect() as connection:
             rows = connection.execute(query, tuple(params)).fetchall()
-        return [self._decode(str(row["payload_json"])) for row in rows]
+        return [self.decode_payload(str(row["payload_json"])) for row in rows]
 
     # ------------------------------------------------------------------
     # Cross-worker runtime ownership observability
@@ -1033,7 +1037,7 @@ class PluginRepository(DurablePluginRepository):
             if payload is not None and not is_json_object(payload):
                 raise ValueError(f"Legacy {name} must contain a JSON object")
 
-        def _import(connection: sqlite3.Connection) -> bool:
+        def _import(connection: RepositoryConnection) -> bool:
             # Multiple Uvicorn workers may initialize concurrently. Re-check
             # under the write transaction so the one-time import is truly
             # process-safe rather than only instance-safe.

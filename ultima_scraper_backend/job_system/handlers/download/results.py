@@ -105,7 +105,7 @@ def categorize_media_items(
             content_expires = media_metadata.content_metadata.expires_at
             if content_expires and content_expires < now:
                 result = DownloadResultItem(
-                    media_id=item.media_id,
+                    media_id=item.media_id or 0,
                     content_id=content_id,
                     status="skipped",
                     path=str(item.get_filepath()) if item.filename else None,
@@ -122,7 +122,7 @@ def categorize_media_items(
         # Check for missing URL (media has no download URL at all)
         if not item.url:
             result = DownloadResultItem(
-                media_id=item.media_id,
+                media_id=item.media_id or 0,
                 content_id=content_id,
                 status="skipped",
                 path=str(item.get_filepath()) if item.filename else None,
@@ -145,7 +145,7 @@ def categorize_media_items(
                 and url_diag.policy.expires_at
             ):
                 result = DownloadResultItem(
-                    media_id=item.media_id,
+                    media_id=item.media_id or 0,
                     content_id=content_id,
                     status="skipped",
                     path=str(item.get_filepath()) if item.filename else None,
@@ -164,7 +164,7 @@ def categorize_media_items(
             existing_size = item.get_filepath().stat().st_size
             if item.size is None or existing_size == item.size:
                 result = DownloadResultItem(
-                    media_id=item.media_id,
+                    media_id=item.media_id or 0,
                     content_id=content_id,
                     status="skipped",
                     path=str(item.get_filepath()) if item.filename else None,

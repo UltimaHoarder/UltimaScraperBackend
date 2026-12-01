@@ -9,7 +9,7 @@ from sqlalchemy import select, text, tuple_
 from sqlalchemy.orm import Session
 
 from . import run_turnstile
-from .ledger import Attempt, StaleAttempt, _dump, attempt_timings, task_event
+from .ledger import Attempt, StaleAttempt, attempt_timings, compact_json, task_event
 from .models import TaskResult, TaskState
 from .profile_completion import PROFILE_COMPLETION_KEY
 
@@ -29,7 +29,7 @@ def checkpoint_request(
     persisting: bool = False,
     renew: bool = False,
 ) -> LifecycleRequest:
-    encoded = _dump(payload)
+    encoded = compact_json(payload)
     if len(encoded) > ledger.limits.result_bytes:
         raise ValueError("Task progress exceeds the ledger payload budget")
     return {
@@ -50,7 +50,7 @@ def completion_request(
     timings: dict[str, Any] | None = None,
 ) -> LifecycleRequest:
     if task.result and any(
-        len(_dump(child.to_dict()))
+        len(compact_json(child.to_dict()))
         > min(ledger.limits.bytes, ledger.limits.global_bytes)
         for child in task.result.new_tasks
     ):
@@ -61,7 +61,7 @@ def completion_request(
         )
         task.completed_at, retry = task.result.completed_at, False
     payload = task.to_dict()
-    encoded = _dump(payload)
+    encoded = compact_json(payload)
     if len(encoded) > ledger.limits.result_bytes:
         task.state = TaskState.FAILED
         task.result = TaskResult(
@@ -70,7 +70,7 @@ def completion_request(
         )
         task.completed_at, task.subtasks, retry = task.result.completed_at, [], False
         payload = task.to_dict()
-        encoded = _dump(payload)
+        encoded = compact_json(payload)
         if len(encoded) > ledger.limits.result_bytes:
             raise ValueError("Task input exceeds the result page byte budget")
     success = (
@@ -82,10 +82,10 @@ def completion_request(
     final_state = "completed" if success else "failed"
     if payload.get("state") != final_state:
         payload["state"] = final_state
-        encoded = _dump(payload)
+        encoded = compact_json(payload)
     retry_payload = None
     if retry and not success:
-        retry_payload = _dump(
+        retry_payload = compact_json(
             {
                 **payload,
                 **({PROFILE_COMPLETION_KEY: claim.task[PROFILE_COMPLETION_KEY]}
@@ -212,10 +212,10 @@ def _encoded_requests(
     if len({(r["run_id"], r["task_id"]) for r in requests}) != len(requests):
         raise ValueError("Lifecycle batch contains duplicate tasks")
     # Budget actual JSON transport bytes, including escaping and retry payloads.
-    rows = [{**request, "ordinal": i} for i, request in enumerate(requests)]
-    if any(len(r["payload"] or "") > ledger.limits.result_bytes for r in rows):
+    if any(len(r["payload"] or "") > ledger.limits.result_bytes for r in requests):
         raise ValueError("Lifecycle request exceeds its payload byte budget")
-    encoded = _dump(rows)
+    rows = [{**request, "ordinal": i} for i, request in enumerate(requests)]
+    encoded = compact_json(rows)
     if len(requests) > 1 and len(encoded) > ledger.limits.result_bytes:
         raise ValueError("Lifecycle batch exceeds its byte budget")
     return rows, encoded
@@ -281,7 +281,7 @@ def finish_batch(
             changed = session.execute(
                 _FINISH,
                 {
-                    "requests": encoded if len(pending) == len(rows) else _dump(pending),
+                    "requests": encoded if len(pending) == len(rows) else compact_json(pending),
                     "history_run_ids": sorted({r["run_id"] for r in pending}),
                 },
             ).all()

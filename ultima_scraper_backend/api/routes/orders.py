@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import logging
 import math
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, NamedTuple, cast
 from uuid import uuid4
@@ -145,14 +145,13 @@ async def refresh_spender_balance_after_purchase(
             exc,
             exc_info=True,
         )
-    return _extract_balance(refreshed_user)
+    return extract_balance(refreshed_user)
 
 
 def _wallet_tax_percent(payment_methods: object) -> float | None:
     if not is_dict(payment_methods):
         return None
-    methods = cast(dict[str, Any], payment_methods)
-    for method in methods.get("cards") or []:
+    for method in payment_methods.get("cards") or ():
         if is_dict(method) and method.get("isInternal"):
             return sum(
                 float(method.get(key) or 0)
@@ -360,7 +359,7 @@ class CalculateOrderResponse(BaseModel):
     error: str | None = None
 
 
-def _extract_balance(user: object) -> float | None:
+def extract_balance(user: object) -> float | None:
     for attr in ("credit_balance", "balance"):
         value = getattr(user, attr, None)
         if isinstance(value, (int, float)):
@@ -541,7 +540,7 @@ def _order_item_ref(item: OrderedPerformerModel) -> _OrderItemRef:
 
 
 async def _estimate_order_sizes(
-    order_sites: dict[int, int | None],
+    order_sites: Mapping[int, int | None],
     items: list[Any],
 ) -> tuple[
     dict[int, order_size_estimates.SizeEstimate],
@@ -646,7 +645,7 @@ def _resolve_spender_usernames(site: str, auth_ids: set[int]) -> dict[int, str |
 
 
 def _recalculate_order_total(
-    items: list[OrderedPerformerModel],
+    items: Sequence[OrderedPerformerModel],
 ) -> float | None:
     total = 0.0
     has_price = False
@@ -657,7 +656,7 @@ def _recalculate_order_total(
     return total if has_price else None
 
 
-def _derive_order_status(items: list[OrderedPerformerModel]) -> str:
+def _derive_order_status(items: Sequence[OrderedPerformerModel]) -> str:
     if not items:
         return "pending"
 
@@ -1338,7 +1337,7 @@ async def _select_spender(
         if not callable(get_authed_user):
             continue
         user = await cast(Callable[[], Awaitable[object]], get_authed_user)()
-        balance = _extract_balance(user)
+        balance = extract_balance(user)
         if balance is not None:
             tax_percent = _get_stored_tax_percents(site, {auth_id}).get(auth_id)
             balance = _after_tax(balance, tax_percent)

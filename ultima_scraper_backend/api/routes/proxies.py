@@ -87,13 +87,13 @@ def _own_downloads(proxy: Proxy, network: Network) -> DownloadSettings:
 
 def persist_proxy_config(config: UltimaScraperCollectionConfig) -> None:
     """Persist proxy edits to canonical settings in PostgreSQL."""
-    if not getattr(config, "is_configured", False) or getattr(config, "_settings_version", None) is None:
+    if not config.is_configured or config.settings_version is None:
         return
 
     try:
         persist_config_snapshot(
             config,
-            expected_version=config._settings_version,
+            expected_version=config.settings_version,
         )
     except ConfigVersionRequired as exc:
         raise HTTPException(

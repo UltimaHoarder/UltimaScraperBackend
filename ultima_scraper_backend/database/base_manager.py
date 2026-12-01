@@ -19,6 +19,8 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 from ultima_scraper_db_archive.site import utcnow
 
+from ..helpers.validation import is_positive_int
+
 if TYPE_CHECKING:
     from sqlalchemy import Engine
     from ultima_scraper_db_archive import (
@@ -241,11 +243,7 @@ class BaseDatabaseManager(ABC):
         """
         from ultima_scraper_db_archive import UserAliasModel, UserModel
 
-        if (
-            isinstance(fetch_size, bool)
-            or not isinstance(fetch_size, int)
-            or fetch_size <= 0
-        ):
+        if not is_positive_int(fetch_size):
             raise ValueError("Identity fetch size must be a positive integer")
         self.ensure_connected()
         identifiers = tuple(dict.fromkeys(user_ids))
@@ -301,11 +299,7 @@ class BaseDatabaseManager(ABC):
 
     def iter_user_ids_by_username(self, username: str, *, fetch_size: int):
         """Stream canonical/alias candidates without hydrating user objects."""
-        if (
-            isinstance(fetch_size, bool)
-            or not isinstance(fetch_size, int)
-            or fetch_size <= 0
-        ):
+        if not is_positive_int(fetch_size):
             raise ValueError("Identity fetch size must be a positive integer")
         self.ensure_connected()
         statement = self._username_candidate_ids(username)
@@ -329,11 +323,7 @@ class BaseDatabaseManager(ABC):
         """Stream complete candidate names/IDs without unrelated alias graphs."""
         from ultima_scraper_db_archive import UserModel
 
-        if (
-            isinstance(fetch_size, bool)
-            or not isinstance(fetch_size, int)
-            or fetch_size <= 0
-        ):
+        if not is_positive_int(fetch_size):
             raise ValueError("Identity fetch size must be a positive integer")
         self.ensure_connected()
         candidates = self._username_candidate_ids(username)

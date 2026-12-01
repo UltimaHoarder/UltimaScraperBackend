@@ -140,7 +140,7 @@ class StatisticsSnapshots:
     def _load_sync(site: str, key: str) -> StatisticsSeriesModel | None:
         manager = MultiSiteDatabaseManager().get_or_create_manager(site)
         with manager.get_session() as session:
-            session.execute(text("SET TRANSACTION READ ONLY"))
+            session.connection().execute(text("SET TRANSACTION READ ONLY"))
             row = session.exec(
                 select(StatisticsSeriesModel).where(
                     StatisticsSeriesModel.series_key == key
@@ -186,7 +186,7 @@ class StatisticsSnapshots:
         """Site-wide rows (no user) saved before *before*: (kind, params)."""
         manager = MultiSiteDatabaseManager().get_or_create_manager(site)
         with manager.get_session() as session:
-            session.execute(text("SET TRANSACTION READ ONLY"))
+            session.connection().execute(text("SET TRANSACTION READ ONLY"))
             rows = session.exec(
                 select(StatisticsSeriesModel.kind, StatisticsSeriesModel.payload).where(
                     StatisticsSeriesModel.user_id.is_(None),

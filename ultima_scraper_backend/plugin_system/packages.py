@@ -134,7 +134,7 @@ def package_directory(platform: PlatformCore, plugin_id: str, digest: str) -> Pa
         raise ValueError("Invalid plugin package digest")
     if not plugin_id or Path(plugin_id).name != plugin_id:
         raise ValueError("Invalid plugin identity")
-    return platform._plugins_dir / ".runtime" / "packages" / plugin_id / digest
+    return platform.plugins_dir / ".runtime" / "packages" / plugin_id / digest
 
 
 def stage_upgrade(
@@ -145,9 +145,13 @@ def stage_upgrade(
     candidate = load_manifest_from_dict(manifest_data)
     if candidate.plugin_id != plugin_id:
         raise ValueError("Staged package identity does not match the installation")
-    record = platform._require_known(plugin_id)
+    record = platform.require_known(plugin_id)
     manifest = candidate.model_dump(mode="json")
-    digest = snapshot_package(platform, record, manifest=manifest)
+    digest = snapshot_package(
+        platform,
+        StagedPackage(record.plugin_id, record.loaded_manifest, record.manifest_path),
+        manifest=manifest,
+    )
     current = record.manifest
     granted: dict[str, Any] = platform.repository.get_document("plugin_scope_grants", plugin_id) or {}
     requested = candidate.sdk.access.model_dump(mode="json") if candidate.sdk else {}

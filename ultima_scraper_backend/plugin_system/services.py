@@ -140,7 +140,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
         return targets
 
     def plugin_settings(self, plugin_id: str) -> dict[str, Any]:
-        manifest = self._require_known(plugin_id).manifest
+        manifest = self.require_known(plugin_id).manifest
         if manifest is None:
             raise ValueError("Plugin manifest is unavailable")
         return {
@@ -155,7 +155,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
     async def test_plugin_connection(
         self, plugin_id: str, target_name: str, configuration: dict[str, Any]
     ) -> dict[str, Any]:
-        manifest = self._require_known(plugin_id).manifest
+        manifest = self.require_known(plugin_id).manifest
         if manifest is None:
             raise ValueError("Plugin manifest is unavailable")
         values = self.configuration(manifest)
@@ -180,7 +180,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
         await asyncio.to_thread(validate_plugin_http_url, manifest, target["url"])
         if manifest.sdk:
             self.require_outbound_scope(plugin_id, target["url"], require_enabled=False)
-        response = await self._http_request("HEAD", target["url"], None, {}, timeout=5)
+        response = await self.http_request("HEAD", target["url"], None, {}, timeout=5)
         return {
             "reachable": True,
             "status_code": response.status_code,
@@ -206,13 +206,15 @@ class PluginServices(PluginExtensions, PluginInstallations):
         return package_directory(self, plugin_id, digest)
 
     def package_digest(self, record: PluginRecord) -> str:
-        from .packages import snapshot_package
+        from .packages import StagedPackage, snapshot_package
 
         if record.loaded_manifest.manifest_schema_version == 2:
             active = self.repository.active_package(record.plugin_id)
             if active:
                 return active["digest"]
-        return snapshot_package(self, record)
+        return snapshot_package(
+            self, StagedPackage(record.plugin_id, record.loaded_manifest, record.manifest_path)
+        )
 
     def sdk_checks(
         self, manifest: PluginManifest
@@ -278,7 +280,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
             )
 
     def require_scope(self, plugin_id: str, name: str, value: str) -> PluginRecord:
-        record = self._require_enabled(plugin_id)
+        record = self.require_enabled(plugin_id)
         if record.loaded_manifest.sdk is None:
             raise PermissionError("Scoped operations require an SDK manifest")
         requested = getattr(record.loaded_manifest.sdk.access, name)
@@ -303,16 +305,16 @@ class PluginServices(PluginExtensions, PluginInstallations):
             else bool(value and grants.get(key))
             for key, value in requested.items()
         }
-        if not self._has_capability(record, PluginCapability.PROFILES_READ):
+        if not self.has_plugin_capability(record, PluginCapability.PROFILES_READ):
             result["profile_fields"] = []
-        if not self._has_capability(record, PluginCapability.PROFILES_PROPOSE):
+        if not self.has_plugin_capability(record, PluginCapability.PROFILES_PROPOSE):
             result["propose_profile_changes"] = False
         return result
 
     def require_outbound_scope(
         self, plugin_id: str, url: str, *, require_enabled: bool = True
     ) -> None:
-        record = self._require_enabled(plugin_id) if require_enabled else self._require_known(plugin_id)
+        record = self.require_enabled(plugin_id) if require_enabled else self.require_known(plugin_id)
         if record.loaded_manifest.sdk is None:
             return
         granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
@@ -330,8 +332,8 @@ class PluginServices(PluginExtensions, PluginInstallations):
     def set_configuration(
         self, plugin_id: str, configuration: dict[str, Any]
     ) -> dict[str, Any]:
-        record = self._require_known(plugin_id)
-        schema = self.configuration_schema(record.manifest)
+        record = self.require_known(plugin_id)
+        schema = self.configuration_schema(record.loaded_manifest)
         if schema is None:
             raise ValueError("Plugin has no configuration contract")
         validate_schema(
@@ -356,7 +358,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
     def activate_upgrade(
         self, plugin_id: str, digest: str, *, approve_permissions: bool = False
     ) -> dict[str, Any]:
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         payload = self.repository.get_package(plugin_id, digest)
         if payload is None or not self.package_directory(plugin_id, digest).is_dir():
             raise ValueError("Staged plugin package is missing")
@@ -442,7 +444,7 @@ class PluginServices(PluginExtensions, PluginInstallations):
         capability = (
             PluginCapability.STATE_WRITE if write else PluginCapability.STATE_READ
         )
-        if not self._has_capability(record, capability):
+        if not self.has_plugin_capability(record, capability):
             raise PermissionError(f"Plugin requires {capability.value}")
         if write:
             self.set_state(
@@ -462,8 +464,8 @@ class PluginServices(PluginExtensions, PluginInstallations):
         from ultima_scraper_api import get_enabled_sites
         from ultima_scraper_db_archive import UserInfoModel, UserModel
 
-        record = self._require_enabled(plugin_id)
-        if not record.loaded_manifest.sdk or not self._has_capability(
+        record = self.require_enabled(plugin_id)
+        if not record.loaded_manifest.sdk or not self.has_plugin_capability(
             record, PluginCapability.PROFILES_READ
         ):
             raise PermissionError("Plugin requires approved profile access")

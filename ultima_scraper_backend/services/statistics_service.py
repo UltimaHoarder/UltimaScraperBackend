@@ -465,7 +465,7 @@ class StatisticsService:
         return None
 
     @classmethod
-    def _classify_category(cls, category: Any) -> str:
+    def classify_category(cls, category: Any) -> str:
         if isinstance(category, str):
             normalized = category.strip().lower()
             if normalized in {"image", "video", "audio"}:
@@ -603,7 +603,7 @@ class StatisticsService:
                 raise ValueError(
                     "ULTIMA_STATS_BATCH_SIZE must be a positive integer"
                 ) from exc
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        if value <= 0:
             raise ValueError("ULTIMA_STATS_BATCH_SIZE must be a positive integer")
         return value
 
@@ -692,7 +692,7 @@ class StatisticsService:
 
             for batch_row in batch_rows:
                 media_id = cls._coerce_int(batch_row[0])
-                category = cls._classify_category(batch_row[1])
+                category = cls.classify_category(batch_row[1])
                 size = cls._coerce_int(batch_row[2])
                 downloaded = bool(batch_row[3])
 
@@ -1240,7 +1240,7 @@ class StatisticsService:
         return snapshot
 
     @staticmethod
-    def _pick_average(preferred: int, fallback: int) -> int:
+    def pick_average(preferred: int, fallback: int) -> int:
         return preferred if preferred > 0 else fallback
 
     @classmethod
@@ -1255,10 +1255,10 @@ class StatisticsService:
         snapshot: DailyStatisticsSnapshot,
     ) -> int | None:
         overall_avg = snapshot.avg_media_size_bytes
-        image_avg = cls._pick_average(snapshot.avg_image_size_bytes, overall_avg)
-        video_avg = cls._pick_average(snapshot.avg_video_size_bytes, overall_avg)
-        audio_avg = cls._pick_average(snapshot.avg_audio_size_bytes, overall_avg)
-        other_avg = cls._pick_average(snapshot.avg_other_size_bytes, overall_avg)
+        image_avg = cls.pick_average(snapshot.avg_image_size_bytes, overall_avg)
+        video_avg = cls.pick_average(snapshot.avg_video_size_bytes, overall_avg)
+        audio_avg = cls.pick_average(snapshot.avg_audio_size_bytes, overall_avg)
+        other_avg = cls.pick_average(snapshot.avg_other_size_bytes, overall_avg)
 
         estimated = 0
         estimated += max(0, image_count) * image_avg
@@ -1308,7 +1308,7 @@ class StatisticsService:
         ).all()
 
         for row in rows:
-            category = cls._classify_category(row[0])
+            category = cls.classify_category(row[0])
             count = cls._coerce_int(row[1])
             size = cls._coerce_int(row[2])
 

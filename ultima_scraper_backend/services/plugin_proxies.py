@@ -77,7 +77,7 @@ def proxy_assignment_lock() -> Generator[None]:
     Site commits finish before the lock's management transaction is released.
     """
     with get_global_session() as session:
-        session.execute(
+        session.connection().execute(
             text("SELECT pg_advisory_xact_lock(hashtext('usr:proxy-assignments'))")
         )
         yield
@@ -261,7 +261,7 @@ def sync_plugin_proxies(
 
     def require_permission() -> None:
         record = platform.require_scope(plugin_id, "proxy_sources", request.source)
-        if not platform._has_capability(record, PluginCapability.PROXIES_SYNC):
+        if not platform.has_plugin_capability(record, PluginCapability.PROXIES_SYNC):
             raise PermissionError("Proxy sync permission is required")
 
     fingerprint = hashlib.sha256(

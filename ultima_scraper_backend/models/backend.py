@@ -147,7 +147,7 @@ class BackendInstance:
         self._redis_event_bus: RedisEventBus | None = None
 
         # Backend registry for multi-backend visibility
-        self._registry: BackendRegistryType | None = None
+        self.registry: BackendRegistryType | None = None
         self._stats_reporter: SystemStatsReporter | None = None
 
 
@@ -268,8 +268,8 @@ class BackendInstance:
             return
 
         config = UltimaScraperCollectionConfig.load_or_create_default_config()
-        target_scope = getattr(config, "_settings_backend", None)
-        if not isinstance(target_scope, str) or not target_scope.strip():
+        target_scope = config.settings_backend
+        if target_scope is None or not target_scope.strip():
             target_scope = config.config_write_backend()
 
         hostname = str(config.settings.hostname or socket.gethostname()).strip()
@@ -507,7 +507,7 @@ class BackendInstance:
 
             target_scope = config.config_write_backend()
             snapshot = persist_config_snapshot(
-                config, expected_version=event.get("expected_version") if event.get("expected_version") is not None else config._settings_version
+                config, expected_version=event.get("expected_version") if event.get("expected_version") is not None else config.settings_version
             )
             persisted_settings_id = snapshot.settings_id
             persisted_version = snapshot.version
@@ -618,7 +618,7 @@ class BackendInstance:
             ttl=60,
             status_provider=self._get_registry_status,
         )
-        self._registry = registry
+        self.registry = registry
 
         # Register and start heartbeat
         await registry.register()
@@ -924,14 +924,14 @@ class BackendInstance:
         self._settings_reload_latest_events.clear()
 
         # Unregister from backend registry
-        if self._registry:
+        if self.registry:
             try:
-                await self._registry.stop_heartbeat()
-                await self._registry.unregister()
+                await self.registry.stop_heartbeat()
+                await self.registry.unregister()
                 logger.info(f"Backend '{self.instance_id}' unregistered from registry")
             except Exception as e:
                 logger.warning(f"Failed to unregister backend: {e}", exc_info=True)
-            self._registry = None
+            self.registry = None
 
         if self._redis_event_bus:
             await self._redis_event_bus.close()

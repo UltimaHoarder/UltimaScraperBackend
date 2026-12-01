@@ -168,8 +168,10 @@ async def run_deletion_worker(redis_manager: RedisManager | None) -> None:
                     logger.warning("Job receipt cleanup waiting for writer queue inventory", exc_info=True)
             result = await run_database_call(_cleanup_pass, receipt_queue=inventory)
             retry.succeeded()
-            for job_id in result.finished:
-                await JobStorage(redis_manager).delete_job(job_id)
+            if redis_manager is not None:
+                # Without Redis there is no live job state to remove.
+                for job_id in result.finished:
+                    await JobStorage(redis_manager).delete_job(job_id)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - service preserves retry/shutdown

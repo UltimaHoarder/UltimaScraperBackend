@@ -160,7 +160,7 @@ class PluginInstallations(PlatformCore):
         return (
             Path(configured).expanduser().resolve()
             if configured
-            else self._plugins_dir.resolve().parent.parent / "USRPlugins"
+            else self.plugins_dir.resolve().parent.parent / "USRPlugins"
         )
 
     def is_uninstalled(self, plugin_id: str) -> bool:
@@ -176,7 +176,7 @@ class PluginInstallations(PlatformCore):
             raise ValueError("Invalid plugin identity")
         resource = "plugin-install:" + plugin_id
         owner = uuid4().hex
-        directory = self._plugins_dir / ".runtime" / "installation-locks"
+        directory = self.plugins_dir / ".runtime" / "installation-locks"
         directory.mkdir(parents=True, exist_ok=True)
         ownership = PluginRuntimeOwnership(directory / plugin_id)
         if not ownership.try_acquire():
@@ -208,7 +208,7 @@ class PluginInstallations(PlatformCore):
         if not self.is_uninstalled(plugin_id) and (
             self.registry.get(plugin_id) is not None
             or plugin_id in self.repository.list_installed_plugins()
-            or (self._plugins_dir / plugin_id).exists()
+            or (self.plugins_dir / plugin_id).exists()
         ):
             raise InstallationConflict(
                 f"Plugin {plugin_id!r} is already installed. Select its existing installation."
@@ -497,13 +497,13 @@ class PluginInstallations(PlatformCore):
                 raise ValueError("Prepared package changed. Prepare it again.")
             candidate = load_manifest_from_dict(manifest)
             self._validate_install_package(root, candidate, immutable=True)
-            destination = self._plugins_dir / plugin_id
+            destination = self.plugins_dir / plugin_id
             if destination.exists() or destination.is_symlink():
                 raise InstallationConflict(
                     "The runtime installation directory already exists"
                 )
             temporary = Path(
-                tempfile.mkdtemp(prefix=".install-", dir=self._plugins_dir)
+                tempfile.mkdtemp(prefix=".install-", dir=self.plugins_dir)
             )
             source_destination = None
             source_published = False
@@ -596,10 +596,10 @@ class PluginInstallations(PlatformCore):
         with self.installation_lock(plugin_id) as fence:
             if delete_data and confirmation != plugin_id:
                 raise ValueError("Type the exact plugin ID to delete retained data")
-            self._require_known(plugin_id)
-            directory = self._plugins_dir / plugin_id
+            self.require_known(plugin_id)
+            directory = self.plugins_dir / plugin_id
             if directory.is_symlink() or not directory.resolve().is_relative_to(
-                self._plugins_dir.resolve()
+                self.plugins_dir.resolve()
             ):
                 raise ValueError("Unsafe plugin installation directory")
             fence()
@@ -609,7 +609,7 @@ class PluginInstallations(PlatformCore):
                 "installation",
                 lambda old: {**old, "uninstalled": True, "data_retained": True},
             )
-            retired = self._plugins_dir / (".uninstall-" + uuid4().hex)
+            retired = self.plugins_dir / (".uninstall-" + uuid4().hex)
             if directory.exists():
                 directory.rename(retired)
             self.repository.set_plugin_missing(plugin_id, True)

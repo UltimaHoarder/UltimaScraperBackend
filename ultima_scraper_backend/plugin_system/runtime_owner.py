@@ -123,28 +123,28 @@ class PluginRuntimeCoordinator:
                 platform.repository, self.owner_id
             )
         self._watcher: PluginFileWatcher | None = None
-        self._task: asyncio.Task[None] | None = None
+        self.task: asyncio.Task[None] | None = None
 
     @property
     def is_owner(self) -> bool:
         return self.ownership.is_owner
 
     def start(self) -> None:
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(
                 self._run(),
                 name="plugin-runtime-coordinator",
             )
 
     async def stop(self) -> None:
-        if self._task is None:
+        if self.task is None:
             return
-        self._task.cancel()
+        self.task.cancel()
         try:
-            await self._task
+            await self.task
         except asyncio.CancelledError:
             pass
-        self._task = None
+        self.task = None
 
     async def _on_plugin_change(
         self,
@@ -211,7 +211,7 @@ class PluginRuntimeCoordinator:
                 self._watcher = None
         finally:
             try:
-                if runtime_started or self.platform._runtime_started:
+                if runtime_started or self.platform.runtime_started:
                     await self.platform.stop_runtime()
             finally:
                 try:

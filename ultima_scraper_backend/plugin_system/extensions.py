@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 class PluginExtensions(PlatformCore):
     def setup_description(self, plugin_id: str) -> dict[str, Any]:
-        manifest = self._require_known(plugin_id).manifest
+        manifest = self.require_known(plugin_id).manifest
         setup = manifest.sdk.setup if manifest and manifest.sdk else None
         credentials: list[dict[str, Any]] = []
         if setup:
@@ -76,14 +76,14 @@ class PluginExtensions(PlatformCore):
         self, plugin_id: str, service_id: str, *, setup: bool = False
     ) -> tuple[PluginRecord, HTTPService]:
         record = (
-            self._require_known(plugin_id)
+            self.require_known(plugin_id)
             if setup
-            else self._require_enabled(plugin_id)
+            else self.require_enabled(plugin_id)
         )
         sdk = record.loaded_manifest.sdk
         if not sdk:
             raise PermissionError("HTTP services require an SDK installation")
-        if not self._has_capability(record, PluginCapability.HTTP_REQUEST):
+        if not self.has_plugin_capability(record, PluginCapability.HTTP_REQUEST):
             raise PermissionError("HTTP request permission is required")
         requested = sdk.access.http_services
         granted: dict[str, Any] = self.repository.get_document("plugin_scope_grants", plugin_id) or {}
@@ -115,8 +115,8 @@ class PluginExtensions(PlatformCore):
         record, service = self._require_http_service(plugin_id, service_id, setup=setup)
         validate_schema(service.query_schema, query, name="HTTP query")
         url = service.url + ("?" + urlencode(query) if query else "")
-        await self._validate_http_target(
-            record.manifest, url, require_enabled=not setup
+        await self.validate_http_target(
+            record.loaded_manifest, url, require_enabled=not setup
         )
         # require_outbound_scope also works for disabled installations.
         self.require_outbound_scope(plugin_id, url, require_enabled=not setup)
@@ -131,7 +131,7 @@ class PluginExtensions(PlatformCore):
                 raise ValueError("Invalid service credential")
             headers["Authorization"] = f"{service.auth_scheme} {secret}"
         try:
-            response = await self._http_request(
+            response = await self.http_request(
                 "GET", url, None, headers, timeout=service.timeout_seconds
             )
         except Exception:  # noqa: BLE001 - sanitize credential-bearing transport errors
@@ -156,7 +156,7 @@ class PluginExtensions(PlatformCore):
         *,
         enable: bool = False,
     ) -> dict[str, Any]:
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         setup = (
             record.manifest.sdk.setup
             if record.manifest and record.manifest.sdk
@@ -215,7 +215,7 @@ class PluginExtensions(PlatformCore):
         return self._plugin_view(record)
 
     def schedule_status(self, plugin_id: str) -> list[dict[str, Any]]:
-        manifest = self._require_known(plugin_id).manifest
+        manifest = self.require_known(plugin_id).manifest
         if not manifest or not manifest.sdk:
             return []
         result: list[dict[str, Any]] = []
@@ -262,8 +262,8 @@ class PluginExtensions(PlatformCore):
     def submit_schedule(
         self, plugin_id: str, schedule_id: str, *, force: bool = False
     ) -> dict[str, Any] | None:
-        record = self._require_enabled(plugin_id)
-        if not self._has_capability(record, PluginCapability.JOBS_SCHEDULE):
+        record = self.require_enabled(plugin_id)
+        if not self.has_plugin_capability(record, PluginCapability.JOBS_SCHEDULE):
             raise PermissionError("Scheduling permission is required")
         sdk = record.loaded_manifest.sdk
         if sdk is None:
@@ -278,7 +278,7 @@ class PluginExtensions(PlatformCore):
         )
         if schedule is None:
             raise ValueError("Unknown plugin schedule")
-        values = self.configuration(record.manifest)
+        values = self.configuration(record.loaded_manifest)
         validate_schema(sdk.configuration_schema, values, name="configuration")
         interval = values[schedule.interval_setting]
         now = self.repository.now()
@@ -352,10 +352,10 @@ class PluginExtensions(PlatformCore):
         return result
 
     async def schedule_loop(self) -> None:
-        while self._runtime_started:
+        while self.runtime_started:
             if self.repository.storage_kind == "postgresql":
                 for record in self.registry.list_enabled():
-                    if not record.loaded_manifest.sdk or not self._has_capability(
+                    if not record.loaded_manifest.sdk or not self.has_plugin_capability(
                         record, PluginCapability.JOBS_SCHEDULE
                     ):
                         continue

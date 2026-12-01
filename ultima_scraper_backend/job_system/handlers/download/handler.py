@@ -754,7 +754,7 @@ async def download_content_batch(
         )
 
     # Download, decrypting each DRM item as soon as its streams are staged
-    stats = await _run_download_pipeline(
+    stats = await run_download_pipeline(
         download_manager,
         valid_items,
         on_drm_progress=emit_drm_progress,
@@ -769,7 +769,7 @@ async def download_content_batch(
         for item in retry:
             item.failure_message = None
         logger.info(f"Retrying {len(retry)} refused files with fresh links")
-        await _run_download_pipeline(
+        await run_download_pipeline(
             download_manager,
             retry,
             on_drm_progress=emit_drm_progress,
@@ -1644,7 +1644,7 @@ def _count_drm_items(items: list[DownloadItem]) -> int:
     return sum(1 for item in items if item.media_metadata and item.media_metadata.drm)
 
 
-async def _run_download_pipeline(
+async def run_download_pipeline(
     download_manager: DownloadManager,
     valid_items: list[DownloadItem],
     on_drm_progress: DRMProgressCallback | None = None,

@@ -174,7 +174,7 @@ class IPGeolocationService:
                 if db_session is not None
                 else get_global_session()
             ) as session:
-                rows = session.execute(select(ProxyGeolocationModel)).scalars().all()
+                rows = session.scalars(select(ProxyGeolocationModel)).all()
                 return [
                     cast(GeolocationData, cast(Any, row).to_geolocation_dict())
                     for row in rows

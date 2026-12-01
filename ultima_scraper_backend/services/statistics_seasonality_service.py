@@ -136,8 +136,8 @@ class StatisticsSeasonalityService:
             .get_or_create_manager(site)
             .get_session() as session
         ):
-            session.execute(text("SET TRANSACTION READ ONLY"))
-            session.execute(text("SET LOCAL statement_timeout = '60s'"))
+            session.connection().execute(text("SET TRANSACTION READ ONLY"))
+            session.connection().execute(text("SET LOCAL statement_timeout = '60s'"))
             first = start
             if start is None:
                 first = None

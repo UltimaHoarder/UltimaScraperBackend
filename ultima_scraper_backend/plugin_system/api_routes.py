@@ -100,7 +100,7 @@ def get_runtime_identity(
     identity = platform.repository.authenticate_api_token(authorization[7:])
     if identity is None:
         raise HTTPException(status_code=401, detail="Plugin token is expired or revoked")
-    platform._require_enabled(identity)
+    platform.require_enabled(identity)
     return identity
 
 
@@ -197,7 +197,7 @@ async def runtime_sync_proxies(request: Request, plugin_id: Annotated[str, Depen
         except ValueError:
             raise ValueError("Invalid or empty provider proxy snapshot") from None
         config, result, accounts, _reused = await run_database_call(sync_plugin_proxies, platform, plugin_id, snapshot)
-        record = platform._require_known(plugin_id)
+        record = platform.require_known(plugin_id)
 
         def record_result(state: dict[str, Any]) -> dict[str, Any]:
             return {**state, "last_result": {**result, "completed_at": platform.repository.now().isoformat()}}
@@ -205,10 +205,12 @@ async def runtime_sync_proxies(request: Request, plugin_id: Annotated[str, Depen
         sdk = record.loaded_manifest.sdk
         for schedule in sdk.schedules if sdk is not None else ():
             await run_database_call(platform.repository.update_host_document, plugin_id, "schedule:" + schedule.schedule_id, record_result)
-        backend = platform._backend
+        backend = platform.backend
         # Re-publish on receipt replay too: the process may have died after the
         # canonical commit but before notifying workers.
-        await publish_settings_updated_event(backend, settings_id=config._settings_id, settings_scope=config.config_write_backend(), version=config._settings_version, updated_at=config._settings_updated_at, changed_fields=["network"], actor_backend_id=None, request_id=snapshot.idempotency_key)
+        if config.settings_id is None or config.settings_version is None:
+            raise RuntimeError("Proxy sync returned settings that were not persisted")
+        await publish_settings_updated_event(backend, settings_id=config.settings_id, settings_scope=config.config_write_backend(), version=config.settings_version, updated_at=config.settings_updated_at, changed_fields=["network"], actor_backend_id=None, request_id=snapshot.idempotency_key)
         if accounts:
             from ..api.dependencies import get_backend_manager
             manager = get_backend_manager()
@@ -584,7 +586,7 @@ async def submit_job(
 
 @router.post("/{plugin_id}/token")
 async def create_plugin_token(plugin_id: str, platform: Annotated[PluginPlatform, Depends(_get_platform)]):
-    platform._require_enabled(plugin_id)
+    platform.require_enabled(plugin_id)
     return {"token": platform.repository.issue_api_token(plugin_id), "expires_in": 300}
 
 
@@ -598,7 +600,7 @@ async def configure_plugin(plugin_id: str, configuration: dict[str, Any], platfo
 
 @router.get("/{plugin_id}/configuration")
 async def read_plugin_configuration(plugin_id: str, platform: Annotated[PluginPlatform, Depends(_get_platform)]) -> dict[str, Any]:
-    record = platform._require_known(plugin_id)
+    record = platform.require_known(plugin_id)
     return platform.configuration(record.manifest) if record.manifest else {}
 
 

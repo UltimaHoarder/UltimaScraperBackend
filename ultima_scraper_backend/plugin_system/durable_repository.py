@@ -6,7 +6,8 @@ import hashlib
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from types import TracebackType
+from typing import Any, Protocol, Self
 from uuid import uuid4
 
 DURABLE_SCHEMA = """
@@ -66,6 +67,22 @@ class RepositoryConnection(Protocol):
         self, sql: str, parameters: Iterable[tuple[Any, ...]], /
     ) -> Any: ...
 
+    def commit(self) -> None: ...
+
+    def rollback(self) -> None: ...
+
+    def close(self) -> None: ...
+
+    def __enter__(self) -> Self: ...
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        value: BaseException | None,
+        traceback: TracebackType | None,
+        /,
+    ) -> bool | None: ...
+
 
 class DurablePluginRepository:
     storage_kind = "sqlite"
@@ -83,7 +100,7 @@ class DurablePluginRepository:
         raise NotImplementedError
 
     @staticmethod
-    def _decode(raw: str) -> dict[str, Any]:
+    def decode_payload(raw: str) -> dict[str, Any]:
         raise NotImplementedError
 
     def now(self) -> datetime:
@@ -276,7 +293,7 @@ class DurablePluginRepository:
             row = connection.execute(
                 f"SELECT payload_json FROM {table} WHERE plugin_id=?", (plugin_id,)
             ).fetchone()
-        return self._decode(row["payload_json"]) if row else None
+        return self.decode_payload(row["payload_json"]) if row else None
 
     def set_document(self, table: str, plugin_id: str, payload: dict[str, Any]) -> None:
         if table not in {"plugin_scope_grants", "plugin_configuration"}:
@@ -311,7 +328,7 @@ class DurablePluginRepository:
                 "SELECT payload_json FROM plugin_packages WHERE plugin_id=? AND digest=?",
                 (plugin_id, digest),
             ).fetchone()
-        return self._decode(row["payload_json"]) if row else None
+        return self.decode_payload(row["payload_json"]) if row else None
 
     def active_package(self, plugin_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
@@ -367,7 +384,7 @@ class DurablePluginRepository:
             if not approve_permissions and (
                 set(capabilities) - granted
                 or pending_scopes(
-                    scopes, self._decode(approved["payload_json"]) if approved else {}
+                    scopes, self.decode_payload(approved["payload_json"]) if approved else {}
                 )
             ):
                 raise PermissionError("The staged package requires permission approval")

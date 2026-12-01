@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import re
+import socket
 import sys
 import threading
 from collections.abc import AsyncGenerator
@@ -821,7 +822,7 @@ def _https_listener(workers: int):
     return ("0.0.0.0" if allow_remote_bind(False) else "127.0.0.1"), tls_port(), files
 
 
-async def _serve_together(servers: list[uvicorn.Server], sockets: list | None = None) -> None:
+async def _serve_together(servers: list[uvicorn.Server], sockets: list[socket.socket] | None = None) -> None:
     """Run the listeners until one stops, then stop the others.
 
     With sockets (one per server, bound by the parent), each serves its own.
@@ -849,7 +850,7 @@ class _BothListeners:
         self.plain = plain
         self.https = https
 
-    def __call__(self, sockets: list | None = None) -> None:
+    def __call__(self, sockets: list[socket.socket] | None = None) -> None:
         # As uvicorn.Server.run does: the loop uvicorn is configured for (uvloop).
         asyncio.run(
             _serve_together([uvicorn.Server(self.plain), uvicorn.Server(self.https)], sockets),

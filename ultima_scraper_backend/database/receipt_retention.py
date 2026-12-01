@@ -13,6 +13,8 @@ from sqlalchemy import CursorResult, text
 from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
 
+from ..helpers.awaitables import resolved
+
 if TYPE_CHECKING:
     from ..redis.client import RedisManager
     from .write_queue import DatabaseWriteCommand, StreamEntry
@@ -160,7 +162,7 @@ def purge_receipts(
     """Purge one bounded batch, rechecking references after writer-lock admission."""
     from ultima_scraper_db_archive.global_db import global_session
 
-    from .write_receipts import DatabaseWriteReceiptBusy, _lock
+    from .write_receipts import DatabaseWriteReceiptBusy, lock_receipts
 
     # Each command needs a writer advisory lock. Large row-delete batches
     # exhaust PostgreSQL's shared lock table even when row locks would fit.
@@ -198,7 +200,7 @@ def purge_receipts(
             )
         ):
             return ReceiptPurgeResult(0, 0, True)
-        session.execute(text("SET LOCAL statement_timeout='30s'"))
+        session.connection().execute(text("SET LOCAL statement_timeout='30s'"))
         # A paused run executes nothing once its in-flight tasks have finished,
         # so it does not hold cleanup back while it waits to be resumed.
         if (
@@ -238,7 +240,7 @@ def purge_receipts(
                 )
             )
             high = f"({block + 128},0)"
-            rows = session.execute(
+            rows = session.connection().execute(
                 text(
                     "SELECT r.command_id,r.ctid::text AS location FROM management.database_write_receipts r WHERE "
                     + _ELIGIBLE
@@ -256,10 +258,10 @@ def purge_receipts(
                 len(ids), 0, next_cursor=next_cursor, finished=finished
             )
         try:
-            _lock(session, ids, defer_if_busy=True)
+            lock_receipts(session, ids, defer_if_busy=True)
         except DatabaseWriteReceiptBusy:
             return ReceiptPurgeResult(len(ids), 0, True)
-        result = session.execute(
+        result = session.connection().execute(
             text(
                 "DELETE FROM management.database_write_receipts r WHERE r.command_id=ANY(CAST(:ids AS text[])) AND "
                 + _ELIGIBLE
@@ -310,7 +312,7 @@ async def run_retention_cycle(redis_manager: RedisManager, *, max_batches: int =
             break
     if status == "running":
         status = "budget_exhausted"
-    await redis_manager.client.hset(
+    await resolved(redis_manager.client.hset(
         RETENTION_STATUS_KEY,
         mapping={
             "mode": mode,
@@ -321,6 +323,6 @@ async def run_retention_cycle(redis_manager: RedisManager, *, max_batches: int =
             "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
             "updated_at": datetime.now(UTC).isoformat(),
         },
-    )
+    ))
     await redis_manager.client.expire(RETENTION_STATUS_KEY, 86400)
     return total

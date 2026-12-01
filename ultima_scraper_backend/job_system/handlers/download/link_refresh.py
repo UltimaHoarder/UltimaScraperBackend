@@ -52,7 +52,7 @@ def _content_kind(content_type: Any) -> str | None:
 
 def _fresh_urls(content: Any) -> dict[int, str]:
     urls: dict[int, str] = {}
-    for media in getattr(content, "media", None) or []:
+    for media in getattr(content, "media", None) or ():
         files = getattr(media, "files", None)
         full = getattr(files, "full", None) if files is not None else None
         url = getattr(full, "url", None)

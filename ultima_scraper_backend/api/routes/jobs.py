@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import CursorResult, insert, or_
+from sqlalchemy import insert, or_
 from sqlalchemy.exc import SQLAlchemyError
 from ultima_scraper_api import ContentType
 
@@ -40,7 +40,6 @@ from ...database.threads import run_database_call
 from ...database.write_queue import DatabaseWriteOperation, stable_command_id
 from ...helpers import resolve_user_identifier
 from ...helpers.background_tasks import spawn_background_task
-from ...helpers.errors import UnsupportedObjectError
 from ...job_system import (
     Job,
     JobManager,
@@ -113,10 +112,10 @@ from .job_schemas import (
 from .job_template_requests import (
     ALL_SCRAPABLE_TYPES,
     CONTENT_TYPE_MAP,
-    _normalize_content_type,
     build_schedule_from_request,
     coerce_json_mapping,
     normalize_bool,
+    normalize_job_content_type,
     normalize_max_items,
     normalize_nonnegative_int,
     normalize_paid_feed_content_types,
@@ -129,12 +128,12 @@ from .job_views import (
     ACTIVE_LIVE_JOB_STATUSES,
     ACTIVE_MATERIALIZATION_STATUSES,
     GHOST_JOB_ERROR,
-    _ui_task_type,
     build_error_stats_from_task_details,
     build_task_page_response,
     build_task_stats_model,
     central_task_row_to_detail,
     coerce_iso_datetime,
+    display_task_type,
     durable_task_stats,
     empty_task_page,
     enum_value,
@@ -341,7 +340,7 @@ def _persist_central_job_submission_sync(
             for rows in central_task_row_batches(
                 job_id=job_id, tasks=tasks, batch_size=effective_batch_size, max_bytes=effective_max_bytes
             ):
-                session.execute(insert(CentralTaskModel), rows)
+                session.exec(insert(CentralTaskModel), params=rows)
             # Recovery measures inactivity from publication, even when building
             # the bounded batches took longer than its normal grace period.
             existing.last_event_at = datetime.now(UTC)
@@ -512,7 +511,7 @@ def task_to_detail(task: Task) -> TaskDetail:
             task_payload["content_types"] = paid_content_types
 
     # Map stored TaskType back to UI task type
-    ui_task_type = _ui_task_type(
+    ui_task_type = display_task_type(
         task.task_type.value,
         content_type=content_type,
         is_paid_content_feed=is_paid_content_feed,
@@ -1030,7 +1029,6 @@ async def _resolve_auth_from_message_history(
                             UserAuthModel.active.is_(True),
                         )
                     ).all()
-                    if auth_user_id is not None
                 ]
                 if not active_auth_ids:
                     return []
@@ -1157,33 +1155,31 @@ async def _normalize_auth_id_for_site(
         site_db = backend_manager.multi_site_db_manager.get_or_create_manager(
             site_name.lower()
         )
-        if site_db is not None:
+        def _resolve_account_exact_first() -> Any | None:
+            session = site_db.get_session()
+            try:
+                exact_matches = session.exec(
+                    sql_select(UserAuthModel).where(
+                        UserAuthModel.site == site_name.lower(),
+                        UserAuthModel.id == parsed_auth_id,
+                    )
+                ).all()
+                if exact_matches:
+                    return exact_matches[0]
 
-            def _resolve_account_exact_first() -> Any | None:
-                session = site_db.get_session()
-                try:
-                    exact_matches = session.exec(
-                        sql_select(UserAuthModel).where(
-                            UserAuthModel.site == site_name.lower(),
-                            UserAuthModel.id == parsed_auth_id,
-                        )
-                    ).all()
-                    if exact_matches:
-                        return exact_matches[0]
+                user_matches = session.exec(
+                    sql_select(UserAuthModel).where(
+                        UserAuthModel.site == site_name.lower(),
+                        UserAuthModel.user_id == parsed_auth_id,
+                    )
+                ).all()
+                if user_matches:
+                    return user_matches[0]
+                return None
+            finally:
+                session.close()
 
-                    user_matches = session.exec(
-                        sql_select(UserAuthModel).where(
-                            UserAuthModel.site == site_name.lower(),
-                            UserAuthModel.user_id == parsed_auth_id,
-                        )
-                    ).all()
-                    if user_matches:
-                        return user_matches[0]
-                    return None
-                finally:
-                    session.close()
-
-            account = await asyncio.to_thread(_resolve_account_exact_first)
+        account = await asyncio.to_thread(_resolve_account_exact_first)
 
         if account is None:
             manager = backend_manager.get_site_db_manager(site_name)
@@ -1285,9 +1281,9 @@ async def _build_task_from_payload(
         if is_json_array(raw_content_types):
             raw_content_types_list = cast(list[object], raw_content_types)
             for content_type in raw_content_types_list:
-                content_types.append(_normalize_content_type(content_type))
+                content_types.append(normalize_job_content_type(content_type))
         else:
-            content_types = [_normalize_content_type(raw_content_types)]
+            content_types = [normalize_job_content_type(raw_content_types)]
 
         # Expand 'all' into all scrapable content types
         if "all" in content_types:
@@ -1390,9 +1386,9 @@ async def _build_task_from_payload(
         if is_json_array(raw_content_types):
             raw_content_types_list = cast(list[object], raw_content_types)
             for content_type in raw_content_types_list:
-                content_types.append(_normalize_content_type(content_type))
+                content_types.append(normalize_job_content_type(content_type))
         else:
-            content_types = [_normalize_content_type(raw_content_types)]
+            content_types = [normalize_job_content_type(raw_content_types)]
         download_media = params.get("download_media", True)
         max_items = normalize_max_items(params.get("max_items"))
         use_guest_auth = normalize_bool(params.get("use_guest_auth"), default=False)
@@ -1592,9 +1588,9 @@ async def _build_task_from_payload(
         if is_json_array(raw_content_types):
             raw_content_types_list = cast(list[object], raw_content_types)
             for content_type in raw_content_types_list:
-                content_types.append(_normalize_content_type(content_type))
+                content_types.append(normalize_job_content_type(content_type))
         else:
-            content_types = [_normalize_content_type(raw_content_types)]
+            content_types = [normalize_job_content_type(raw_content_types)]
 
         if "all" in content_types:
             content_types = ALL_SCRAPABLE_TYPES
@@ -2352,7 +2348,7 @@ def _fetch_job_list_page(
             # scanning retained task history. Bound both statements
             # on this transaction so searches cannot consume database
             # I/O for hours alongside active scraping.
-            session.execute(
+            session.connection().execute(
                 sa_text("SELECT set_config('statement_timeout', '15000', true)")
             )
 
@@ -2433,15 +2429,20 @@ async def _read_redis_job_snapshots(
 
 
 def _needs_durable_header(job: CentralJobModel, snapshots: _RedisJobSnapshots) -> bool:
-    config_json: str | None = getattr(job, "job_config_json", None)
-    return bool(
+    config = snapshots.configs.get(job.job_id)
+    if (
         job.job_id not in snapshots.states
-        or job.job_id not in snapshots.configs
+        or config is None
         or job.job_type == "mass_profile_scrape"
         or (job.args_json and '"mps_manifest"' in job.args_json)
         or (job.args_json and '"execution_engine"' in job.args_json)
-        or bool(config_json and '"execution_engine"' in config_json)
-    )
+        or bool(config.metadata.get("execution_engine"))
+    ):
+        return True
+    # CentralJobModel.job_config_json is deferred; inspect only an already-loaded
+    # value so detached ORM instances do not trigger a lazy load.
+    config_json = vars(job).get("job_config_json")
+    return isinstance(config_json, str) and '"execution_engine"' in config_json
 
 
 def _parse_job_args(args_json: str | None) -> dict[str, Any] | None:
@@ -4066,8 +4067,6 @@ async def retry_job(
                     if not unchecked_ids:
                         continue
                     site_db = site_db_manager.get_or_create_manager(auth_site)
-                    if site_db is None:
-                        continue
                     site_session = site_db.get_session()
                     try:
                         active_ids = set(site_session.exec(
@@ -4129,7 +4128,7 @@ async def retry_job(
                         tasks=retry_job.tasks,
                         batch_size=insert_batch_size,
                     ):
-                        session.execute(insert(CentralTaskModel), rows)
+                        session.exec(insert(CentralTaskModel), params=rows)
                     db_job.last_event_at = datetime.now(UTC)
                     session.commit()
                 except Exception:
@@ -4504,7 +4503,6 @@ async def _delete_job_impl(
     from contextlib import AsyncExitStack
 
     from sqlalchemy import delete as sql_delete
-    from sqlalchemy import select as sql_select
     from sqlalchemy.exc import SQLAlchemyError
     from sqlmodel import select as sm_select
     from ultima_scraper_db_archive.global_db import (
@@ -4529,18 +4527,16 @@ async def _delete_job_impl(
         return {"job_id": job_id, "status": "deleting"}
     def read_definition() -> tuple[str | None, str | None]:
         with global_session() as session:
-            plan = session.execute(
-                sql_select(MPSPlanModel.selection_json, MPSPlanModel.status)
+            plan = session.exec(
+                sm_select(MPSPlanModel.selection_json, MPSPlanModel.status)
                 .where(MPSPlanModel.job_id == job_id)
             ).first()
             if plan is None:
                 return None, None
             selection, status = plan
             return (
-                (json.loads(selection).get("task_manifest_id") or "")
-                if selection is not None
-                else None,
-                str(status) if status is not None else None,
+                json.loads(selection).get("task_manifest_id") or "",
+                str(status),
             )
 
     try:
@@ -4599,7 +4595,7 @@ async def _delete_job_impl(
             if has_tasks:
                 from sqlalchemy import text
                 try:
-                    batch_result = session.execute(
+                    batch_result = session.connection().execute(
                         text("""
                             WITH batch AS (
                                 SELECT tableoid,ctid FROM management.job_tasks
@@ -4611,8 +4607,6 @@ async def _delete_job_impl(
                         """),
                         {"job_id": job_id},
                     )
-                    if not isinstance(batch_result, CursorResult):
-                        raise UnsupportedObjectError("A DELETE did not return a CursorResult")
                     deleted_initial = batch_result.rowcount
                 except Exception:
                     logger.debug("Ignoring a failure in _delete_job_impl.delete_from_db", exc_info=True)

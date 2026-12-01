@@ -82,7 +82,7 @@ class DestinationResponse(BaseModel):
     kept_root: str | None = None
     kept_relative_path: str | None = None
     # Every other folder of the performer's (kept_* is the first), each {root, relative_path}.
-    kept_folders: list[dict[str, str]] = Field(default_factory=list)
+    kept_folders: list[dict[str, str]] = Field(default_factory=list[dict[str, str]])
 
 
 @router.post("/destination", response_model=DestinationResponse)

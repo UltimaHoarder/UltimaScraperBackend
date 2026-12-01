@@ -45,9 +45,9 @@ class PlatformCore:
     secrets: SecretManager
     state: PluginStateStore
     capability_grants: PluginCapabilityGrantStore
-    _plugins_dir: Path
-    _http_request: HttpRequest
-    _runtime_started: bool
+    plugins_dir: Path
+    http_request: HttpRequest
+    runtime_started: bool
     _usr_version: str
 
     def postgres_repository(self) -> PostgresPluginRepository:
@@ -59,7 +59,7 @@ class PlatformCore:
         return self.repository
 
     # -- provided by PluginPlatform -------------------------------------------
-    async def _validate_http_target(
+    async def validate_http_target(
         self, manifest: PluginManifest, url: str, *, require_enabled: bool = True
     ) -> None:
         raise NotImplementedError
@@ -96,7 +96,7 @@ class PlatformCore:
     def _plugin_view(self, record: PluginRecord) -> dict[str, Any]:
         raise NotImplementedError
 
-    def _has_capability(self, record: PluginRecord, capability: PluginCapability) -> bool:
+    def has_plugin_capability(self, record: PluginRecord, capability: PluginCapability) -> bool:
         raise NotImplementedError
 
     def get_state(self, plugin_id: str, key: str) -> Any | None:
@@ -113,10 +113,10 @@ class PlatformCore:
     ) -> None:
         raise NotImplementedError
 
-    def _require_enabled(self, plugin_id: str) -> PluginRecord:
+    def require_enabled(self, plugin_id: str) -> PluginRecord:
         raise NotImplementedError
 
-    def _require_known(self, plugin_id: str) -> PluginRecord:
+    def require_known(self, plugin_id: str) -> PluginRecord:
         raise NotImplementedError
 
     def _write_manifest_atomically(

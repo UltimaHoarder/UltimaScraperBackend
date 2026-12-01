@@ -8,7 +8,7 @@ from sqlalchemy import CursorResult, Result, text
 from sqlalchemy.orm import Session
 
 from .receipt_retention import RECEIPT_BATCH_SIZE, ReceiptQueueSnapshot
-from .write_receipts import _lock
+from .write_receipts import lock_receipts
 
 
 class JobReceiptCleanupDeferred(Exception):
@@ -130,7 +130,7 @@ def purge_job_receipts(
         {**params, "after": after}))
     deleted = 0
     if ids:
-        _lock(session, ids, defer_if_busy=True)
+        lock_receipts(session, ids, defer_if_busy=True)
         deleted = _deleted(session.execute(text("""DELETE FROM management.database_write_receipts r
             WHERE r.command_id=ANY(CAST(:ids AS text[])) AND """ + eligible),
             {**params, "ids": ids}))
@@ -182,7 +182,7 @@ def _delete_located(
     if not rows:
         return 0
     ids = [command_id for command_id, _ in rows]
-    _lock(session, ids, defer_if_busy=True)
+    lock_receipts(session, ids, defer_if_busy=True)
     # Row locks pin these locations to exactly the writer-locked commands until
     # commit. Delete by location alone: an indexable command-ID list lets the
     # planner pick a random index leaf per hashed command ID over the heap

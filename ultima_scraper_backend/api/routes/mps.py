@@ -2666,7 +2666,7 @@ async def _compute_analysis_summary(
         candidate_count = candidate_summary.get("count", authoritative_candidate)
         missing_range_count_exact = False
     else:
-        missing_range_count_exact = missing_range_count is not None
+        missing_range_count_exact = True
 
     batch_plan = build_batch_plan(
         candidate_count=candidate_count,
@@ -2699,7 +2699,7 @@ async def _compute_analysis_summary(
         candidate_count=candidate_count,
         missing_range_count=missing_range_count,
         missing_range_count_exact=missing_range_count_exact,
-        missing_ranges_truncated=missing_range_count is None or missing_range_count > request.range_preview_limit,
+        missing_ranges_truncated=missing_range_count > request.range_preview_limit,
         missing_ranges=ranges_preview,
         missing_ids_preview=missing_ids_preview,
         frontier_range=frontier_range_obj,
@@ -2777,8 +2777,6 @@ def _active_assigned_proxy_keys(backend_manager: BackendManager) -> set[str]:
             db_manager = backend_manager.get_site_db_manager(site_name)
         except Exception:
             logger.debug("Ignoring a failure in _active_assigned_proxy_keys", exc_info=True)
-            continue
-        if db_manager is None:
             continue
         with db_manager.get_session() as session:
             rows = session.exec(

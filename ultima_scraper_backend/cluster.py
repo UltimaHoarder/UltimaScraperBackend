@@ -21,7 +21,7 @@ from typing import Any
 from sqlalchemy import text
 from ultima_scraper_core import archive_database_url, runtime_env_value
 
-from ultima_scraper_backend.helpers.json_values import is_json_object
+from ultima_scraper_backend.helpers.json_values import is_dict, is_json_object
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ async def _observed_address(redis: Any) -> str | None:
     except Exception:
         logger.debug("Redis did not say where this backend connects from", exc_info=True)
         return None
-    raw = str((info or {}).get("addr") or "")
+    raw = str(info.get("addr") or "") if is_dict(info) else ""
     host = raw.rsplit(":", 1)[0].strip("[]") if ":" in raw else raw
     try:
         return None if ipaddress.ip_address(host).is_loopback else host

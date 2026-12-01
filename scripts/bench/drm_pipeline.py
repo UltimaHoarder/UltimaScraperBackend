@@ -44,7 +44,7 @@ from ultima_scraper_backend.job_system.download_manager import (
     DownloadManager,
 )
 from ultima_scraper_backend.job_system.handlers.download.handler import (
-    _run_download_pipeline,
+    run_download_pipeline,
 )
 from ultima_scraper_backend.job_system.metadata_models import MediaMetadata
 
@@ -198,7 +198,7 @@ def instrument(meter: Meter) -> None:
 
     DownloadManager.download_part = timed_download_part  # type: ignore[method-assign]
 
-    merge_parts = download_manager_module._merge_parts_sync
+    merge_parts = download_manager_module.merge_parts_sync
 
     def timed_merge_parts(dest_path: Path, part_paths: list[Path], buffer_size: int) -> None:
         started = time.perf_counter()
@@ -208,7 +208,7 @@ def instrument(meter: Meter) -> None:
         finally:
             meter.record("2 concatenate parts", started, size)
 
-    download_manager_module._merge_parts_sync = timed_merge_parts
+    download_manager_module.merge_parts_sync = timed_merge_parts
 
     run_process = MediaFormatter.run_process
     names = {
@@ -277,13 +277,6 @@ class BenchDRM(OnlyDRM):
             f"{self.base_url}/{drm_media.name}/audio.mp4",
             f"{KID}:{KEY}",
         )
-
-
-class _NoDatabase:
-    """Accepts the stream URLs a real run records."""
-
-    async def submit(self, *args: Any, **kwargs: Any) -> dict[str, bool]:
-        return {"updated": True}
 
 
 @dataclass
@@ -367,13 +360,13 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         )
         manager = DownloadManager(
             config=config,
-            database_writes=_NoDatabase(),
+            database_writes=None,  # the archive is not part of the bench
             database_write_site="onlyfans",
             database_write_scope="bench",
         )
         items = build_items(base_url, library, drm, args.drm, args.regular)
         started = time.perf_counter()
-        stats = await _run_download_pipeline(manager, items)
+        stats = await run_download_pipeline(manager, items)
         wall = time.perf_counter() - started
         finals = [item.get_filepath() for item in items]
         missing = [str(path) for path in finals if not path.exists()]

@@ -1004,7 +1004,7 @@ class Worker:
 
                         # Downloads through a proxy share its tunnel fairly
                         # across every task, worker and backend.
-                        tunnel_permits.configure(self.redis.client if self.redis is not None else None)
+                        tunnel_permits.configure(self.redis.client)
                         from ..job_system.guest_route_rate_pool import (
                             configure_route_rate_pool,
                         )
@@ -2669,8 +2669,9 @@ class WorkerPool:
                         if not message:
                             continue
 
-                        event = _decode_pubsub_payload(message.get("data"))
-                        if event is None:
+                        data = message.get("data")
+                        event = _decode_pubsub_payload(data)
+                        if event is None or data is None:
                             continue
 
                         channel = message.get("channel")
@@ -2690,7 +2691,7 @@ class WorkerPool:
                                 # Preserve the original payload, including
                                 # legacy/escaped JSON fields. Each pool has
                                 # one relay and its own private destination.
-                                client.publish(self._auth_reload_channel, message["data"])
+                                client.publish(self._auth_reload_channel, data)
                             continue
                         if channel != CONFIG_EVENTS_CHANNEL:
                             continue

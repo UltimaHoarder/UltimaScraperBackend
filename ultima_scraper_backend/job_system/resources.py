@@ -75,17 +75,23 @@ class WindowPolicy:
 
 def window_policy(
     metadata: Mapping[str, Any],
-    storage: JobStorage,
+    storage: JobStorage | None = None,
     *,
     db_session: Session | None = None,
 ) -> WindowPolicy:
+    """Window limits for a job; without ``storage``, its writer's default limits."""
+    from .storage import JobStorage, default_task_input_limits
+
+    batch_default = JobStorage.DEFAULT_WRITE_BATCH_SIZE
     scope = metadata.get("job_resource_scope") or (
         "ordinary" if metadata.get("durable_job_kind") == "ordinary" else "mps"
     )
     if scope == "ordinary":
-        input_rows, input_bytes = storage.task_input_limits()
+        input_rows, input_bytes = (
+            storage.task_input_limits() if storage is not None else default_task_input_limits()
+        )
         replacement_rows = positive_int_env(
-            "ULTIMA_JOB_TASK_INSERT_BATCH_SIZE", storage.DEFAULT_WRITE_BATCH_SIZE
+            "ULTIMA_JOB_TASK_INSERT_BATCH_SIZE", batch_default
         )
         replacement_bytes = task_insert_max_bytes()
         input_snapshot = True
@@ -102,14 +108,14 @@ def window_policy(
     env_tasks = runtime_env_value("ULTIMA_JOB_WINDOW_MAX_TASKS")
     if env_tasks is not None and str(env_tasks).strip():
         tasks = positive_int_env(
-            "ULTIMA_JOB_WINDOW_MAX_TASKS", storage.DEFAULT_WRITE_BATCH_SIZE
+            "ULTIMA_JOB_WINDOW_MAX_TASKS", batch_default
         )
     else:
         configured_tasks = persisted_job_execution_setting(
             "window_max_tasks", db_session=db_session
         )
         tasks = configured_tasks or positive_int_env(
-            "ULTIMA_JOB_WINDOW_MAX_TASKS", storage.DEFAULT_WRITE_BATCH_SIZE
+            "ULTIMA_JOB_WINDOW_MAX_TASKS", batch_default
         )
     if scope == "mps":
         raw_cap = metadata.get("proxy_capacity")

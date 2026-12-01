@@ -34,5 +34,4 @@ async def refresh_cached_profiles(keys: list[tuple[str, int]]) -> None:
     managers = MultiSiteDatabaseManager()
     for site, user_id in keys:
         site_db = managers.get_or_create_manager(site)
-        if site_db is not None:
-            ensure_profile_refresh_started(site, user_id, site_db)
+        ensure_profile_refresh_started(site, user_id, site_db)

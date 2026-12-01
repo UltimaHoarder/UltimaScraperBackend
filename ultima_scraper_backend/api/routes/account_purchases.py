@@ -28,9 +28,9 @@ from ...usapi_initializer import (
 )
 from ..dependencies import get_backend_manager
 from .orders import (
-    _extract_balance,
     execute_ppv,
     execute_subscription,
+    extract_balance,
     refresh_spender_balance_after_purchase,
 )
 
@@ -191,7 +191,7 @@ async def _live_balance(authed: auth_types) -> Decimal | None:
     if not callable(getter):
         return None
     user = await cast(Callable[[], Awaitable[object]], getter)()
-    value = _extract_balance(user)
+    value = extract_balance(user)
     return _price(value)
 
 

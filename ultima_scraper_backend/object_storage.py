@@ -28,6 +28,8 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
+from .helpers.json_values import is_dict
+
 logger = logging.getLogger(__name__)
 
 SETTINGS_SCOPE = "object-storage"
@@ -138,12 +140,18 @@ def _number(value: object) -> float | None:
     return number if math.isfinite(number) and number > 0 else None
 
 
+def _format_duration(data: dict[str, Any]) -> float | None:
+    """The container duration ffprobe reports under ``format``."""
+    container = data.get("format")
+    return _number(container.get("duration")) if is_dict(container) else None
+
+
 def parse_probe(data: dict[str, Any]) -> MediaInfo:
     """Size and length from ``ffprobe -of json``; a quarter-turned video swaps its size."""
     raw_streams: list[dict[str, Any]] = data.get("streams") or []
     streams = [s for s in raw_streams if s.get("codec_type") == "video"]
     if not streams:
-        return MediaInfo(duration_seconds=_number((data.get("format") or {}).get("duration")))
+        return MediaInfo(duration_seconds=_format_duration(data))
     stream = streams[0]
     width, height = _number(stream.get("width")), _number(stream.get("height"))
     rotation = 0.0
@@ -154,7 +162,7 @@ def parse_probe(data: dict[str, Any]) -> MediaInfo:
     rotation = _number(stream.get("tags", {}).get("rotate")) or rotation
     if width and height and round(abs(rotation)) % 180 == 90:
         width, height = height, width
-    duration = _number(stream.get("duration")) or _number((data.get("format") or {}).get("duration"))
+    duration = _number(stream.get("duration")) or _format_duration(data)
     return MediaInfo(
         width=int(width) if width else None,
         height=int(height) if height else None,

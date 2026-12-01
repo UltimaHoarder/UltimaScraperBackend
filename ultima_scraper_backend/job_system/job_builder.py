@@ -36,7 +36,7 @@ Usage:
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -435,7 +435,7 @@ class JobBuildResult:
 
 def iter_expanded_tasks(
     tasks: Iterable[Task], *, include_inactive_subscriptions: bool = False,
-) -> Iterator[Task]:
+) -> Generator[Task]:
     """Expand one source task at a time; release every owned site manager."""
     managers: dict[str, Any] = {}
     with ExitStack() as cleanup:
@@ -550,6 +550,8 @@ def build_job(
                 download_tasks.append(task)
             case TaskType.API_COMMAND:
                 api_command_tasks.append(task)
+            case TaskType.PLUGIN:
+                pass  # Plugin tasks have no category list in JobBuildResult.
 
     # Build job
     job = Job(

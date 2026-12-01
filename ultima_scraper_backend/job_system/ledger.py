@@ -24,8 +24,10 @@ from sqlalchemy import (
     Connection,
     CursorResult,
     Engine,
+    Integer,
     Label,
     Select,
+    String,
     case,
     delete,
     false,
@@ -100,7 +102,9 @@ TERMINAL = {"completed", "failed", "cancelled"}
 ACTIVE_WORK = {"running", "persisting"}
 # Fixed states must remain SQL literals so generic prepared plans can prove
 # the terminal partial-index predicate as well as custom plans can.
-_TERMINAL_WORK = Work.state.in_((literal_column("'completed'"), literal_column("'failed'")))
+_TERMINAL_WORK = Work.state.in_(
+    (literal_column("'completed'", String), literal_column("'failed'", String))
+)
 # Resident work never exceeds a plan's unarchived remainder. Count it only
 # when that remainder is small; a large one always has unadmitted tasks.
 _ADMISSION_PROBE_LIMIT = 4096
@@ -454,8 +458,8 @@ _ARCHIVE_SQL_ROWS_DISABLED = {"0", "false", "off", "no"}
 # Locks one archive batch and builds its large text column in SQL. ``json``
 # (not ``jsonb``) keeps each value's original text, so ``definition`` is the
 # stored payload with only its top-level ``result`` replaced by null: the same
-# bytes as ``_dump(task.to_dict(include_result=False))`` for a payload written
-# by ``_dump(task.to_dict())``. ``light`` drops the task's own ``payload``,
+# bytes as ``compact_json(task.to_dict(include_result=False))`` for a payload written
+# by ``compact_json(task.to_dict())``. ``light`` drops the task's own ``payload``,
 # which no history column reads. Subtasks would also need their results
 # removed, so such rows (and any without a ``result`` key) return the full
 # payload for the Python path instead.
@@ -525,12 +529,12 @@ def archive_parallel_passes() -> int:
 
 
 def _python_history_row(payload_json: str, run_id: str) -> dict[str, Any]:
-    from .storage import _task_to_central_row
+    from .storage import task_to_central_row
 
     task = Task.from_dict(json.loads(payload_json))
     return {
-        **_task_to_central_row(task, run_id),
-        "definition_json": _dump(task.to_dict(include_result=False)),
+        **task_to_central_row(task, run_id),
+        "definition_json": compact_json(task.to_dict(include_result=False)),
     }
 
 
@@ -625,7 +629,7 @@ def _require[M](session: Session, model: type[M], key: object) -> M:
     return row
 
 
-def _dump(value: Any) -> str:
+def compact_json(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
 
 
@@ -636,7 +640,7 @@ def attempt_timings(timings: dict[str, Any] | None) -> str:
     Redis runtime telemetry; repeating them on every attempt row made them
     about half of the attempt history's size.
     """
-    return _dump(
+    return compact_json(
         {key: value for key, value in (timings or {}).items() if not key.endswith("_json")}
     )
 
@@ -645,11 +649,11 @@ def _now(session: Session) -> datetime:
     return session.execute(select(func.clock_timestamp())).scalar_one()
 
 
-def _event(session: Session, run_id: str, event: str, **data: Any) -> None:
+def record_outbox_event(session: Session, run_id: str, event: str, **data: Any) -> None:
     session.add(
         Outbox(
             run_id=run_id,
-            payload_json=_dump(
+            payload_json=compact_json(
                 {
                     "type": "job_event",
                     "event": event,
@@ -722,11 +726,11 @@ def revise(session: Session, run: Run, plan: dict[str, Any]) -> dict[str, Any]:
         Definition(
             definition_id=run.definition_id,
             revision=revision,
-            config_json=_dump({"job": config, "selection": plan["selection"]}),
+            config_json=compact_json({"job": config, "selection": plan["selection"]}),
         )
     )
     session.flush()
-    run.revision, run.config_json = revision, _dump(config)
+    run.revision, run.config_json = revision, compact_json(config)
     run.backend_id = config["metadata"].get("dispatch_backend_id")
     run.next_at = _scheduled(config, session)
     _require(session, MPSPlanModel, run.run_id).job_config_json = run.config_json
@@ -796,7 +800,7 @@ def admit(
         Definition(
             definition_id=definition_id,
             revision=revision,
-            config_json=_dump({"job": config, "selection": plan["selection"]}),
+            config_json=compact_json({"job": config, "selection": plan["selection"]}),
         )
     )
     session.flush()
@@ -805,7 +809,7 @@ def admit(
             run_id=plan["job_id"],
             definition_id=definition_id,
             revision=revision,
-            config_json=_dump(config),
+            config_json=compact_json(config),
             next_at=next_at,
             backend_id=metadata.get("dispatch_backend_id"),
             priority=int(
@@ -815,11 +819,11 @@ def admit(
     )
     session.flush()
     source = _require(session, MPSPlanModel, plan["job_id"])
-    source.job_config_json = _dump(config)
+    source.job_config_json = compact_json(config)
     central = session.get(CentralJobModel, plan["job_id"])
     if central is not None:
-        central.job_config_json = _dump(config)
-    _event(
+        central.job_config_json = compact_json(config)
+    record_outbox_event(
         session,
         plan["job_id"],
         "job_created",
@@ -1081,7 +1085,7 @@ class ExecutionLedger:
             task = json.loads(payloads[task_id])
             task.update(state="running", attempts=attempt, worker_id=owner)
             tasks.append(task)
-            stored.append(_dump({
+            stored.append(compact_json({
                 **task, "attempts": attempt + 1, "started_at": stamp, "updated_at": stamp,
             }))
         task_ids = [task_id for task_id, _, _ in claimed]
@@ -1250,7 +1254,7 @@ class ExecutionLedger:
                         task.update(
                             state="running", attempts=work.attempt - 1, worker_id=owner
                         )
-                        work.payload_json = _dump(
+                        work.payload_json = compact_json(
                             {
                                 **task,
                                 "attempts": work.attempt,
@@ -1338,7 +1342,7 @@ class ExecutionLedger:
         persisting: bool = False,
         renew: bool = False,
     ):
-        encoded = _dump(payload)
+        encoded = compact_json(payload)
         if len(encoded) > self.limits.result_bytes:
             raise ValueError("Task progress exceeds the ledger payload budget")
         self._checkpoint(claim, payload=encoded, persisting=persisting, renew=renew)
@@ -1352,7 +1356,7 @@ class ExecutionLedger:
         timings: dict[str, Any] | None = None,
     ):
         if task.result and any(
-            len(_dump(child.to_dict()))
+            len(compact_json(child.to_dict()))
             > min(self.limits.bytes, self.limits.global_bytes)
             for child in task.result.new_tasks
         ):
@@ -1364,7 +1368,7 @@ class ExecutionLedger:
             task.completed_at = task.result.completed_at
             retry = False
         payload = task.to_dict()
-        encoded = _dump(payload)
+        encoded = compact_json(payload)
         if len(encoded) > self.limits.result_bytes:
             task.state = TaskState.FAILED
             task.result = TaskResult(
@@ -1374,7 +1378,7 @@ class ExecutionLedger:
             task.completed_at = task.result.completed_at
             task.subtasks = []
             payload, retry = task.to_dict(), False
-            encoded = _dump(payload)
+            encoded = compact_json(payload)
             if len(encoded) > self.limits.result_bytes:
                 raise ValueError("Task input exceeds the result page byte budget")
         with self.session_factory() as session:
@@ -1404,7 +1408,7 @@ class ExecutionLedger:
             final_state = "completed" if success else "failed"
             if payload.get("state") != final_state:
                 payload["state"] = final_state
-                encoded = _dump(payload)
+                encoded = compact_json(payload)
             retry_payload = None
             if retry and not success:
                 pending_payload = {**payload}
@@ -1413,7 +1417,7 @@ class ExecutionLedger:
                 )
                 if PROFILE_COMPLETION_KEY in claim.task:
                     pending_payload[PROFILE_COMPLETION_KEY] = claim.task[PROFILE_COMPLETION_KEY]
-                retry_payload = _dump(pending_payload)
+                retry_payload = compact_json(pending_payload)
                 if len(retry_payload) > self.limits.result_bytes:
                     raise ValueError("Retry checkpoint exceeds its payload byte budget")
             run_turnstile.lock_shared(session, [claim.run_id])
@@ -1531,16 +1535,16 @@ class ExecutionLedger:
                         max_attempts=task.max_attempts,
                         database_outage_retries=task.database_outage_retries,
                     )
-                    work.payload_json = _dump(payload)
+                    work.payload_json = compact_json(payload)
                 if completed is not None:
                     task.result, task.state = completed, TaskState.COMPLETED
                     task.completed_at = task.updated_at = completed.completed_at
                     task.attempts = work.attempt
-                    work.state, work.payload_json = "completed", _dump(task.to_dict())
+                    work.state, work.payload_json = "completed", compact_json(task.to_dict())
                     attempt.state, attempt.error = "completed", None
                     timings = json.loads(attempt.timings_json)
                     timings["recovered_committed_profile"] = True
-                    attempt.timings_json = _dump(timings)
+                    attempt.timings_json = compact_json(timings)
                     task_event(session, work.run_id, "task_completed",
                            task_id=work.task_id, status="completed", attempt=work.attempt,
                            message=completed.message, recovered_committed_profile=True)
@@ -1552,7 +1556,7 @@ class ExecutionLedger:
                         output={"error_code": WORKER_LEASE_ERROR_CODE},
                     )
                     task.completed_at = task.result.completed_at
-                    work.state, work.payload_json = "failed", _dump(task.to_dict())
+                    work.state, work.payload_json = "failed", compact_json(task.to_dict())
                 else:
                     work.state = "queued"
                     work.available_at = now
@@ -1806,9 +1810,8 @@ class ExecutionLedger:
         if not self._configured_windows:
             return self.limits
         from .resources import window_policy
-        from .storage import JobStorage
 
-        policy = window_policy(metadata, JobStorage(None), db_session=session)
+        policy = window_policy(metadata, db_session=session)
         windows = {
             name: _number(f"ULTIMA_LEDGER_{name.upper()}", getattr(policy, name))
             for name in ("tasks", "bytes", "global_tasks", "global_bytes")
@@ -2017,11 +2020,11 @@ class ExecutionLedger:
         run.completed_at = now
         config = plan["job_config"]
         config.update(state=run.state, completed_at=now.isoformat())
-        run.config_json = _dump(config)
-        source.job_config_json = _dump(config)
+        run.config_json = compact_json(config)
+        source.job_config_json = compact_json(config)
         central = _require(session, CentralJobModel, run.run_id)
         central.status, central.completed_at = run.state, now
-        _event(
+        record_outbox_event(
             session,
             run.run_id,
             "job_completed",
@@ -2135,7 +2138,7 @@ class ExecutionLedger:
                     db_session=session,
                 )
                 if plan["status"] != "preparing":
-                    run.config_json = _dump(plan["job_config"])
+                    run.config_json = compact_json(plan["job_config"])
                 source.updated_at = now
                 session.commit()
                 if outcome is not None:
@@ -2160,11 +2163,11 @@ class ExecutionLedger:
                 run.completed_at = now
                 config = plan["job_config"]
                 config.update(state=run.state, completed_at=now.isoformat())
-                run.config_json = _dump(config)
-                source.job_config_json = _dump(config)
+                run.config_json = compact_json(config)
+                source.job_config_json = compact_json(config)
                 central = _require(session, CentralJobModel, run.run_id)
                 central.status, central.completed_at = run.state, now
-                _event(
+                record_outbox_event(
                     session,
                     run.run_id,
                     "job_completed",
@@ -2294,7 +2297,7 @@ class ExecutionLedger:
                 lap("source_page")
                 rows: list[tuple[Task, str, int]] = []
                 for task in tasks:
-                    encoded = _dump(task.to_dict())
+                    encoded = compact_json(task.to_dict())
                     size = len(encoded)
                     if size > min(limits.bytes, limits.global_bytes):
                         raise ValueError(
@@ -2362,7 +2365,7 @@ class ExecutionLedger:
             return run_id if archived or admitted else None
 
     def _cancel_locked(self, session: Session, run: Run, now: datetime) -> None:
-        from .storage import _task_to_central_row
+        from .storage import task_to_central_row
 
         source = _require(session, MPSPlanModel, run.run_id)
         plan = self.manifests.plan_snapshot(source)
@@ -2387,8 +2390,8 @@ class ExecutionLedger:
                 insert(CentralTaskModel)
                 .values(
                     **{
-                        **_task_to_central_row(task, run.run_id),
-                        "definition_json": _dump(task.to_dict(include_result=False)),
+                        **task_to_central_row(task, run.run_id),
+                        "definition_json": compact_json(task.to_dict(include_result=False)),
                     }
                 )
                 .on_conflict_do_nothing()
@@ -2457,16 +2460,16 @@ class ExecutionLedger:
             config.update(state=run.state, updated_at=now.isoformat())
             if run.completed_at:
                 config["completed_at"] = run.completed_at.isoformat()
-            run.config_json = source.job_config_json = _dump(config)
+            run.config_json = source.job_config_json = compact_json(config)
             central = _require(session, CentralJobModel, run_id)
-            central.status, central.job_config_json = run.state, _dump(config)
+            central.status, central.job_config_json = run.state, compact_json(config)
             central.completed_at = run.completed_at
             central.priority = run.priority
             central.last_event_at = now
             args = json.loads(central.args_json or "{}")
             args.update(job_name=config["name"], schedule=config.get("schedule"))
-            central.args_json = _dump(args)
-            _event(
+            central.args_json = compact_json(args)
+            record_outbox_event(
                 session,
                 run_id,
                 {
@@ -2814,8 +2817,8 @@ class ExecutionLedger:
                     state=run.state,
                     completed_at=(run.completed_at or now).isoformat(),
                 )
-                source.job_config_json = run.config_json = _dump(config)
-                _event(
+                source.job_config_json = run.config_json = compact_json(config)
+                record_outbox_event(
                     session,
                     run_id,
                     "job_cancelled",
@@ -2852,7 +2855,7 @@ class ExecutionLedger:
             metadata.setdefault("deletion_requested_at", _now(session).isoformat())
             config["state"] = run.state
             config["completed_at"] = run.completed_at.isoformat() if run.completed_at else None
-            run.config_json = _dump(config)
+            run.config_json = compact_json(config)
             source = session.get(MPSPlanModel, run_id)
             if source is not None:
                 source.job_config_json = run.config_json
@@ -2965,7 +2968,9 @@ class ExecutionLedger:
                 literal_column(f"{model.__tablename__}.ctid").label("row_location")
             ]
             if model.__tablename__ in {"execution_mutations", "execution_attempts", "execution_outbox", "job_tasks"}:
-                locations.insert(0, literal_column(f"{model.__tablename__}.tableoid").label("relation_id"))
+                locations.insert(
+                    0, literal_column(f"{model.__tablename__}.tableoid", Integer).label("relation_id")
+                )
             predicate = (owner_column.in_(select(TaskMediaPlanModel.selection_id).where(
                 TaskMediaPlanModel.job_id == run_id
             )) if model in {TaskMediaSelectionModel, TaskMediaEvidenceModel}
@@ -3126,7 +3131,7 @@ class ExecutionLedger:
                 return
             config = json.loads(run.config_json)
             config.setdefault("metadata", {})["deletion_progress"] = value
-            run.config_json = _dump(config)
+            run.config_json = compact_json(config)
             source = session.get(MPSPlanModel, run_id)
             if source is not None:
                 source.job_config_json = run.config_json
@@ -3201,7 +3206,7 @@ class ExecutionLedger:
             task = hydrated[task_id]
             if task is None:
                 continue
-            size = len(_dump(task))
+            size = len(compact_json(task))
             if payloads and occupied + size > budget:
                 break
             if size > budget:
@@ -3250,7 +3255,7 @@ class ExecutionLedger:
                 scanned += 1
                 if not matches(task):
                     continue
-                size = len(_dump(task))
+                size = len(compact_json(task))
                 if len(kept) >= limit or (kept and occupied + size > budget):
                     # Task ids are ordered, so the next page resumes at this match.
                     return {
@@ -3378,7 +3383,7 @@ class ExecutionLedger:
         # than issuing one session and primary-key read per listed task.
         for run_id, payload_json, work_state, owner, attempt, config, state, total in rows:
             payload = _work_payload(payload_json, work_state, owner, attempt)
-            size = len(_dump(payload))
+            size = len(compact_json(payload))
             if result and occupied + size > self.limits.result_bytes:
                 break
             occupied += size
@@ -3513,7 +3518,7 @@ class ExecutionLedger:
                 current[run_id] = counts
                 if previous.get(run_id) == counts:
                     continue
-                _event(
+                record_outbox_event(
                     session, run_id, "job_progress",
                     completed_tasks=stats["completed"], failed_tasks=stats["failed"],
                     total_tasks=stats["total"], inflight_tasks=stats["inflight"],

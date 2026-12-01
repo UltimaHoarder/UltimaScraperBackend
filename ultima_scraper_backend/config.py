@@ -407,7 +407,7 @@ class DownloadPathSetup(GlobalXPathSetup):
         if not value:
             return []
 
-        normalized: list[str] = []
+        normalized: list[str | Path] = []
         seen: set[str] = set()
         for raw_format in value:
             candidate = str(raw_format).strip()
@@ -786,6 +786,42 @@ class UltimaScraperCollectionConfig(BaseModel):
     _settings_id: int | None = PrivateAttr(default=None)
     _settings_version: int | None = PrivateAttr(default=None)
     _settings_updated_at: str | None = PrivateAttr(default=None)
+
+    @property
+    def settings_backend(self) -> str | None:
+        """The settings scope (backend ID) the loaded row belongs to."""
+        return self._settings_backend
+
+    @settings_backend.setter
+    def settings_backend(self, value: str | None) -> None:
+        self._settings_backend = value
+
+    @property
+    def settings_id(self) -> int | None:
+        """The loaded settings row, or None for defaults."""
+        return self._settings_id
+
+    @settings_id.setter
+    def settings_id(self, value: int | None) -> None:
+        self._settings_id = value
+
+    @property
+    def settings_version(self) -> int | None:
+        """The loaded row's optimistic-lock version."""
+        return self._settings_version
+
+    @settings_version.setter
+    def settings_version(self, value: int | None) -> None:
+        self._settings_version = value
+
+    @property
+    def settings_updated_at(self) -> str | None:
+        """When the loaded row was last saved, as ISO 8601."""
+        return self._settings_updated_at
+
+    @settings_updated_at.setter
+    def settings_updated_at(self, value: str | None) -> None:
+        self._settings_updated_at = value
 
     def to_usapi_config(self) -> UltimaScraperAPIConfig:
         return UltimaScraperAPIConfig(

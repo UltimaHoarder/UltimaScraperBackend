@@ -91,10 +91,10 @@ def load_config_snapshot[C: UltimaScraperCollectionConfig](config_type: type[C])
             )
         decrypt_config_secrets(payload)
         config = config_type(**payload)
-        config._settings_backend = scope
-        config._settings_id = row.id
-        config._settings_version = row.version
-        config._settings_updated_at = (
+        config.settings_backend = scope
+        config.settings_id = row.id
+        config.settings_version = row.version
+        config.settings_updated_at = (
             row.updated_at.isoformat() if row.updated_at else None
         )
         config.is_configured = True
@@ -241,17 +241,17 @@ def persist_config_snapshot(
 
         session.expunge(row)
 
-    config._settings_backend = row.backend
-    config._settings_id = row.id
-    config._settings_version = row.version
-    config._settings_updated_at = row.updated_at.isoformat() if row.updated_at else None
+    config.settings_backend = row.backend
+    config.settings_id = row.id
+    config.settings_version = row.version
+    config.settings_updated_at = row.updated_at.isoformat() if row.updated_at else None
     config.is_configured = True
     SettingsService().invalidate()
     return PersistedConfigSnapshot(
         settings_id=row.id,
         settings_scope=row.backend,
         version=row.version,
-        updated_at=row.updated_at.isoformat() if row.updated_at is not None else None,
+        updated_at=row.updated_at.isoformat(),
         previous_value=previous_value,
     )
 

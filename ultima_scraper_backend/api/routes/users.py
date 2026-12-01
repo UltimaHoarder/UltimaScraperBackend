@@ -18,10 +18,13 @@ from typing import Annotated, Any, Literal, cast
 import ultima_scraper_api
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, exists, func, or_
+from sqlalchemy import Select, and_, case, exists, func, or_
 from sqlalchemy import select as sa_select
 from sqlalchemy.sql import visitors
+from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.selectable import FromClause
 from sqlmodel import select
+from sqlmodel.sql.expression import Select as SQLModelSelect
 from ultima_scraper_api import get_enabled_sites, user_types
 from ultima_scraper_api.apis.fansly.fansly import FanslyAPI
 from ultima_scraper_api.apis.onlyfans.onlyfans import OnlyFansAPI
@@ -43,6 +46,7 @@ from ...database.helpers.user_sync import (
     schedule_user_sync,
 )
 from ...database.threads import run_database_call
+from ...helpers.errors import UnsupportedObjectError
 from ...helpers.user_refresh import needs_user_refresh, normalize_utc
 from ...manager import BackendManager
 from ...models.backend import BackendInstance
@@ -84,9 +88,12 @@ def _apply_identifier_filter(q: Any, search: str) -> Any:
     return q.where(UserModel.id.in_(matches[0].union(*matches[1:])))
 
 
+UserWithInfoRow = tuple[UserModel, UserInfoModel | None]
+
+
 def _paginate_user_query(
-    q: Any, sort_expression: Any, offset: int, limit: int, *, profile_probe: bool = False
-) -> Any:
+    q: Select[Any], sort_expression: Any, offset: int, limit: int, *, profile_probe: bool = False
+) -> SQLModelSelect[UserWithInfoRow]:
     """Select the page using narrow rows before loading full user profiles."""
     narrow_query = q.with_only_columns(UserModel.id)
     if profile_probe:
@@ -104,21 +111,30 @@ def _paginate_user_query(
         def replace(element: Any, **_kw: Any) -> Any:
             return replacements.get(element)
 
-        def adapt(expression: Any) -> Any:
+        def adapt_column[C: ColumnElement[Any]](expression: C) -> C:
             return visitors.replacement_traverse(expression, {}, replace)
 
-        narrow_query = (sa_select(UserModel.id)
-                        .select_from(*(adapt(source) for source in q.get_final_froms()))
-                        .where(adapt(q.whereclause)).order_by(sort_expression))
+        def adapt_from(source: FromClause) -> FromClause:
+            adapted = visitors.replacement_traverse(source, {}, replace)
+            if not isinstance(adapted, FromClause):
+                raise UnsupportedObjectError("A FROM clause was replaced by a non-FROM element")
+            return adapted
+
+        narrow_query = sa_select(UserModel.id).select_from(
+            *(adapt_from(source) for source in q.get_final_froms())
+        )
+        if q.whereclause is not None:
+            narrow_query = narrow_query.where(adapt_column(q.whereclause))
+        narrow_query = narrow_query.order_by(sort_expression)
     page = narrow_query.offset(offset).limit(limit).subquery()
+    # Outer join: a user may have no info row yet.
     return (
-        select(UserModel, UserInfoModel)
+        SQLModelSelect[UserWithInfoRow](UserModel, UserInfoModel)
         .join(page, UserModel.id == page.c.id)
         .outerjoin(UserInfoModel, UserModel.id == UserInfoModel.user_id)
         .order_by(sort_expression)
     )
 
-UserWithInfoRow = tuple[UserModel, UserInfoModel | None]
 SubscriptionWithAuthRow = tuple[SubscriptionModel, UserAuthModel]
 UserStatsRow = tuple[int | None, int | None, int | None, float | None, int | None]
 
@@ -892,9 +908,6 @@ async def _reconcile_profile_claimant(
     site_lower = site.strip().lower()
     db_manager = MultiSiteDatabaseManager()
     site_db = db_manager.get_or_create_manager(site_lower)
-    if site_db is None:
-        return
-
     lookup = await lookup_site_user(site_lower, user_id, use_worker_pool=use_worker_pool)
     api_user = lookup.user
 
@@ -970,8 +983,6 @@ async def _sync_site_resolved_profile_user(
         def read_claimants() -> list[int]:
             db_manager = MultiSiteDatabaseManager()
             site_db = db_manager.get_or_create_manager(site_lower)
-            if site_db is None:
-                return []
             return _conflicting_profile_claimant_ids(
                 site_db,
                 current_username,
@@ -1399,15 +1410,6 @@ async def resolve_profile_identifier(
 
     db_manager = MultiSiteDatabaseManager()
     site_db = db_manager.get_or_create_manager(site_lower)
-    if site_db is None:
-        return UserIdentifierResolutionResponse(
-            success=False,
-            status="unavailable",
-            page=page,
-            page_size=page_size,
-            error=f"Site '{site}' not found",
-        )
-
     local_candidates = _local_profile_identifier_candidates(
         site_db,
         normalized_identifier,
@@ -2063,8 +2065,9 @@ async def list_users(
 
                     if include_stats:
                         # Get all aggregate counts in a single query using conditional aggregation
-                        stats_query: Any = (
-                            sa_select(
+                        # Five aggregates: select() is typed for at most four.
+                        stats_query: SQLModelSelect[UserStatsRow] = (
+                            SQLModelSelect[UserStatsRow](
                                 func.count(UserModel.id),
                                 func.sum(case((UserModel.active.is_(True), 1), else_=0)),
                                 func.sum(case((UserModel.active.is_(False), 1), else_=0)),
@@ -2135,7 +2138,7 @@ async def list_users(
                             raw_inactive,
                             raw_price_sum,
                             raw_free,
-                        ) = cast(UserStatsRow, stats_row)
+                        ) = stats_row
 
                         site_total = int(raw_total or 0)
                         site_active = int(raw_active or 0)
@@ -2165,7 +2168,7 @@ async def list_users(
                                        and not downloaded_only and not exclude_downloaded),
                     )
 
-                    results = cast(list[UserWithInfoRow], session.exec(query).all())
+                    results = session.exec(query).all()
                     has_more = has_more or len(results) > limit
                     results = results[:limit]
 

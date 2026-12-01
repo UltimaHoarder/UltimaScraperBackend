@@ -280,7 +280,7 @@ def central_task_row_to_detail(
     if items_total and items_total > 0:
         progress = min(items_processed / items_total, 1.0)
 
-    ui_task_type = _ui_task_type(row.task_type, content_type=row.content_type)
+    ui_task_type = display_task_type(row.task_type, content_type=row.content_type)
 
     row_dict = getattr(row, "__dict__", None)
 
@@ -511,7 +511,7 @@ def normalize_task_type_filter(task_type: str | None) -> str | None:
     return alias_map.get(normalized, normalized)
 
 
-def _ui_task_type(
+def display_task_type(
     task_type: str,
     *,
     content_type: str | None = None,
@@ -625,7 +625,7 @@ def event_task_state_to_detail(
 
     return TaskDetail(
         task_id=task_id,
-        task_type=_ui_task_type(raw_task_type, content_type=content_type),
+        task_type=display_task_type(raw_task_type, content_type=content_type),
         status=status,
         site=(str(task_state["site"]) if task_state.get("site") else None),
         username=(str(task_state["username"]) if task_state.get("username") else None),

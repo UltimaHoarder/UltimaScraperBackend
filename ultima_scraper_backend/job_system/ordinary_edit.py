@@ -339,8 +339,9 @@ def _commit_sync(
     input_max_bytes: int,
     staged: Any,
 ) -> None:
-    from sqlalchemy import Text, cast, delete, func, insert, literal, select, update
+    from sqlalchemy import Text, cast, delete, func, insert, literal, update
     from sqlalchemy.dialects.postgresql import JSONB
+    from sqlmodel.sql.expression import Select as SQLModelSelect
     from ultima_scraper_db_archive.global_db import (
         CentralJobModel,
         CentralTaskModel,
@@ -351,11 +352,11 @@ def _commit_sync(
 
     with global_session() as session:
         try:
-            row = session.execute(
-                select(CentralJobModel.job_config_json)
+            row = session.exec(
+                SQLModelSelect[tuple[str | None]](CentralJobModel.job_config_json)
                 .where(CentralJobModel.job_id == job.job_id)
                 .with_for_update()
-            ).one_or_none()
+            ).first()
             check_owner()
             if row is None:
                 raise EditPersistenceError(
@@ -368,7 +369,7 @@ def _commit_sync(
             values = {}
             if descriptor["tasks_changed"]:
                 args["task_count"] = staged.count
-                session.execute(
+                session.exec(
                     delete(CentralTaskModel).where(
                         CentralTaskModel.job_id == job.job_id
                     )
@@ -383,7 +384,7 @@ def _commit_sync(
                                 input_max_bytes,
                                 phase="SQL input read",
                             )
-                    session.execute(insert(CentralTaskModel), batch)
+                    session.exec(insert(CentralTaskModel), params=batch)
                 values["status"] = "pending"
                 for field in (
                     "started_at",
@@ -407,7 +408,7 @@ def _commit_sync(
             values["job_config_json"] = json.dumps(
                 job.to_config(include_task_ids=False).to_dict()
             )
-            session.execute(
+            session.exec(
                 update(CentralJobModel)
                 .where(CentralJobModel.job_id == job.job_id)
                 .values(**values)
@@ -419,15 +420,15 @@ def _commit_sync(
 
 
 def _read_committed_sync(job_id: str, check_owner: Any) -> dict[str, Any] | None:
-    from sqlalchemy import select
+    from sqlmodel.sql.expression import Select as SQLModelSelect
     from ultima_scraper_db_archive.global_db import CentralJobModel, global_session
 
     with global_session() as session:
-        row = session.execute(
-            select(CentralJobModel.job_config_json)
+        row = session.exec(
+            SQLModelSelect[tuple[str | None]](CentralJobModel.job_config_json)
             .where(CentralJobModel.job_id == job_id)
             .with_for_update()
-        ).one_or_none()
+        ).first()
         check_owner()
         if row is None:
             raise EditPersistenceError(f"Durable job header for {job_id} is missing")
@@ -571,7 +572,7 @@ redis.call('HSET',KEYS[2],'edit_pending',ARGV[1]); return 1
     committed = (
         config is not None and revision(job_id, config) == descriptor["revision"]
     )
-    if committed:
+    if committed and config is not None:
         if descriptor["phase"] == "published":
             job = await storage.fetch_job(job_id, include_tasks=False)
             if job is None:

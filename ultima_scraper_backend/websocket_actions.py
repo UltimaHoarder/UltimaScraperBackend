@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from sqlmodel import Session, select
 from ultima_scraper_api import get_site_title
+from ultima_scraper_api.apis.onlyfans.classes.auth_model import OnlyFansAuthModel
 from ultima_scraper_api.apis.onlyfans.classes.websocket.messages.toast import (
     ToastCollectionModel,
     ToastTypeEnum,
@@ -38,12 +39,12 @@ from ultima_scraper_core.typings.guards import (
     has_auths,
     has_engine,
     has_find_auth,
-    has_redis_manager,
     has_subscriptions,
     has_ultima_scraper_api,
 )
 from ultima_scraper_db_archive.site import SubscriptionModel, UserModel
 
+from ultima_scraper_backend.helpers.attributes import bound_method
 from ultima_scraper_backend.helpers.background_tasks import spawn_background_task
 from ultima_scraper_backend.redis.keys import WATCHES_PAUSED_KEY
 from ultima_scraper_backend.redis_channels import HOOKS_CHANNEL, KEY_PREFIX
@@ -195,11 +196,13 @@ class WebSocketActionHandler:
 
         # Get Redis instance for distributed locking
         self.redis: Any | None = None
-        if has_redis_manager(backend_or_worker):
-            self.redis = backend_or_worker.get_redis()
+        get_redis = bound_method(backend_or_worker, "get_redis")
+        if get_redis is not None:
+            self.redis = get_redis()
         elif hasattr(backend_or_worker, "redis"):
-            redis_attr = backend_or_worker.redis
-            self.redis = redis_attr() if callable(redis_attr) else redis_attr
+            redis_method = bound_method(backend_or_worker, "redis")
+            redis_attr: object = backend_or_worker.redis
+            self.redis = redis_method() if redis_method is not None else redis_attr
 
         self._database_writes: Any | None = None
 
@@ -632,7 +635,8 @@ class WebSocketActionHandler:
                 return
 
             authed = await self._get_authed_for_account(source_id, site_name)
-            if not authed or not has_auth_id(authed):
+            # OnlyFans only (checked above), so its auth and user models apply.
+            if not isinstance(authed, OnlyFansAuthModel):
                 return
             auth_user_id = int(authed.id)
 
@@ -690,7 +694,8 @@ class WebSocketActionHandler:
             if site_name != "onlyfans" or not post_id or not user_id:
                 return
             authed = await self._get_authed_for_account(source_id, site_name)
-            if not authed or not has_auth_id(authed):
+            # OnlyFans only (checked above), so its auth and user models apply.
+            if not isinstance(authed, OnlyFansAuthModel):
                 return
 
             author = authed.find_user(int(user_id)) or await authed.get_user(

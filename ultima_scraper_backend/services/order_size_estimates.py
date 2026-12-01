@@ -1,9 +1,10 @@
 """Download size estimates for order items, from what the archive already knows.
 
-Nothing here asks a site. A subscription item is the performer's media: the
-sizes the archive holds, plus the site's average size for each media item it
-counts but has no size for. A PPV item is the media of its post or message,
-estimated the same way.
+Nothing here asks a site. A subscription item is the performer's media still
+to download: the sizes the archive holds for media not downloaded yet, plus the
+site's average size for each media item it counts but has no size for. Media
+already downloaded adds nothing. A PPV item is the media of its post or
+message, estimated the same way.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from sqlalchemy import case, func
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy import select as sa_select
 from sqlmodel.sql.expression import Select as SQLModelSelect
 from ultima_scraper_db_archive import ContentMediaAssoModel, MediaModel, UserInfoModel
@@ -79,7 +80,9 @@ def combine(estimates: Iterable[SizeEstimate]) -> SizeEstimate:
 @dataclass(slots=True)
 class _CategoryCounts:
     counts: dict[str, int]
-    sized: dict[str, int]
+    # Media whose download is known: downloaded already, or with a size.
+    known: dict[str, int]
+    # Bytes of the known media not downloaded yet.
     bytes: int = 0
 
     @classmethod
@@ -91,7 +94,7 @@ def _averages(snapshot: DailyStatisticsSnapshot | None) -> dict[str, int]:
     if snapshot is None:
         return {}
     overall = snapshot.avg_media_size_bytes
-    pick = StatisticsService._pick_average
+    pick = StatisticsService.pick_average
     return {
         "image": pick(snapshot.avg_image_size_bytes, overall),
         "video": pick(snapshot.avg_video_size_bytes, overall),
@@ -113,23 +116,23 @@ def _performer_estimate(
     media: _CategoryCounts,
     averages: dict[str, int],
 ) -> SizeEstimate:
-    known_count = sum(media.sized.values())
+    known_count = sum(media.known.values())
     media_count = int(info.media_count or 0) if info is not None else 0
     if info is None or media_count <= 0:
         # No count to check the archive against: what it holds is a lower bound.
-        return SizeEstimate(media.bytes, "partial") if media.bytes > 0 else UNKNOWN
+        return SizeEstimate(media.bytes, "partial") if known_count > 0 else UNKNOWN
     missing = max(0, media_count - known_count)
     if missing == 0:
         return SizeEstimate(media.bytes, "known")
     remaining = {
-        "image": max(0, int(info.image_count or 0) - media.sized["image"]),
+        "image": max(0, int(info.image_count or 0) - media.known["image"]),
         "video": max(
             0,
             int(info.video_count or 0)
             + int(info.stream_count or 0)
-            - media.sized["video"],
+            - media.known["video"],
         ),
-        "audio": max(0, int(info.audio_count or 0) - media.sized["audio"]),
+        "audio": max(0, int(info.audio_count or 0) - media.known["audio"]),
     }
     remaining["other"] = max(0, missing - sum(remaining.values()))
     guessed = sum(remaining[key] * averages.get(key, 0) for key in remaining)
@@ -142,14 +145,31 @@ def _content_estimate(media: _CategoryCounts | None, averages: dict[str, int]) -
     guessed = 0
     missing = 0
     for category, count in media.counts.items():
-        unsized = count - media.sized[category]
+        unsized = count - media.known[category]
         missing += unsized
         guessed += unsized * averages.get(category, 0)
     return _result(media.bytes, guessed, missing)
 
 
 def _category(value: Any) -> str:
-    return StatisticsService._classify_category(value)
+    return StatisticsService.classify_category(value)
+
+
+def _is_known() -> Any:
+    return or_(MediaModel.downloaded.is_(True), MediaModel.size > 0)
+
+
+def _pending_bytes() -> Any:
+    """Bytes of the media not downloaded yet."""
+    return func.coalesce(
+        func.sum(
+            case(
+                (and_(MediaModel.downloaded.is_not(True), MediaModel.size > 0), MediaModel.size),
+                else_=0,
+            )
+        ),
+        0,
+    )
 
 
 def _performer_media(session: Any, user_ids: list[int]) -> dict[int, _CategoryCounts]:
@@ -158,15 +178,15 @@ def _performer_media(session: Any, user_ids: list[int]) -> dict[int, _CategoryCo
             MediaModel.user_id,
             MediaModel.category,
             func.count(MediaModel.id),
-            func.coalesce(func.sum(MediaModel.size), 0),
+            _pending_bytes(),
         )
-        .where(MediaModel.user_id.in_(user_ids), MediaModel.size > 0)
+        .where(MediaModel.user_id.in_(user_ids), _is_known())
         .group_by(MediaModel.user_id, MediaModel.category)
     ).all()
     media: dict[int, _CategoryCounts] = defaultdict(_CategoryCounts.empty)
     for user_id, category, count, size in rows:
         entry = media[int(user_id)]
-        entry.sized[_category(category)] += int(count)
+        entry.known[_category(category)] += int(count)
         entry.counts[_category(category)] += int(count)
         entry.bytes += int(size)
     return media
@@ -175,14 +195,13 @@ def _performer_media(session: Any, user_ids: list[int]) -> dict[int, _CategoryCo
 def _content_media(
     session: Any, column: Any, content_ids: list[int]
 ) -> dict[int, _CategoryCounts]:
-    sized = case((MediaModel.size > 0, 1), else_=0)
     rows = session.execute(
         sa_select(
             column,
             MediaModel.category,
             func.count(MediaModel.id),
-            func.sum(sized),
-            func.coalesce(func.sum(case((MediaModel.size > 0, MediaModel.size), else_=0)), 0),
+            func.sum(case((_is_known(), 1), else_=0)),
+            _pending_bytes(),
         )
         .join(MediaModel, MediaModel.id == ContentMediaAssoModel.media_id)
         .where(column.in_(content_ids))
@@ -192,7 +211,7 @@ def _content_media(
     for content_id, category, count, sized_count, size in rows:
         entry = media[int(content_id)]
         entry.counts[_category(category)] += int(count)
-        entry.sized[_category(category)] += int(sized_count or 0)
+        entry.known[_category(category)] += int(sized_count or 0)
         entry.bytes += int(size)
     return media
 

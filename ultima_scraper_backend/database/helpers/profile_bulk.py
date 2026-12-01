@@ -332,4 +332,4 @@ def apply_bulk_profiles(session: Session, plan: BulkProfileWrite) -> None:
         if rows:
             statements.append((_insert(table, _columns(rows)), rows))
     for statement, rows in statements:
-        session.execute(statement, _params(rows))
+        session.exec(statement, params=_params(rows))

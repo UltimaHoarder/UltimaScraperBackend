@@ -112,23 +112,23 @@ async def stage_task_inputs(
         yield None
         return
     from ..api.routes.job_central_store import (
-        _task_to_central_row,
         central_task_insert_batch_size,
+        encode_central_task_row,
     )
-    from ..api.routes.jobs import _central_task_insert_max_bytes
+    from .resources import task_insert_max_bytes
 
     # TemporaryFile honors TMPDIR; it does not keep an expanding in-memory spool.
     # Every owned write drains before cancellation closes this file.
     with tempfile.TemporaryFile(mode="w+b", prefix="usr-task-inputs-") as stream:
         staged = StagedTaskInputs(
-            stream, central_task_insert_batch_size(), _central_task_insert_max_bytes()
+            stream, central_task_insert_batch_size(), task_insert_max_bytes()
         )
         records: list[bytes] = []
         occupied = 0
         async with aclosing(iter_inputs(source)) as tasks:
             async for task in tasks:
                 task.job_id = job_id
-                row = _task_to_central_row(job_id, task)
+                row = encode_central_task_row(job_id, task)
                 site = str(task.site_name).lower()
                 if site not in staged.sites:
                     staged.sites.append(site)

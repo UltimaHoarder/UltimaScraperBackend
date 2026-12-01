@@ -98,7 +98,7 @@ def _get_site_webhooks(
 
 def _configuration_response(config: UltimaScraperCollectionConfig) -> WebhookConfigurationResponse:
     return WebhookConfigurationResponse(
-        version=config._settings_version,
+        version=config.settings_version,
         catalog=HOOK_CATALOG,
         sites={site: effective_site_routing(config, site) for site in ("onlyfans", "fansly")},
     )
@@ -129,9 +129,9 @@ async def update_webhook_configuration(site: SiteName, update: WebhookConfigurat
 
     def persist() -> WebhookConfigurationResponse:
         config = get_config()
-        if not config.is_configured or config._settings_version is None:
+        if not config.is_configured or config.settings_version is None:
             raise HTTPException(status_code=409, detail="Complete backend setup before saving webhook configuration.")
-        if config._settings_version != update.expected_version:
+        if config.settings_version != update.expected_version:
             raise HTTPException(status_code=409, detail="Configuration changed. Reload the configuration and apply your changes again.")
         setattr(config.settings.webhook_routing, site, update.routing.model_copy(deep=True))
         try:

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
-from contextlib import closing, nullcontext
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, closing, nullcontext
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -56,6 +56,7 @@ def prepare_task_plan(
                 ledger = ExecutionLedger()
                 run = ledger.locked_run(session, submission["job_id"])
                 plan_row = session.get(MPSPlanModel, submission["job_id"])
+                assert run is not None, "admission created this run"
                 assert plan_row is not None, "admission created this plan"
                 plan = ledger.manifests.plan_snapshot(plan_row)
                 config = revise(session, run, plan)
@@ -149,8 +150,14 @@ def create_task_plan(
 
     # The request retains its staged input file until this owned SQL call drains.
     # Explicitly close expansion on a later insert failure as well as success.
-    source = iter_expanded_tasks(tasks) if build_tasks else iter(tasks)
-    with closing(source) if hasattr(source, "close") else nullcontext(source):
+    source: Iterator[Task]
+    cleanup: AbstractContextManager[object]
+    if build_tasks:
+        expanded = iter_expanded_tasks(tasks)
+        source, cleanup = expanded, closing(expanded)
+    else:
+        source, cleanup = iter(tasks), nullcontext()
+    with cleanup:
         for task in source:
             if not site:
                 site = str(task.site_name).lower()

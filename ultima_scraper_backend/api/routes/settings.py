@@ -368,9 +368,9 @@ def config_to_response(config: UltimaScraperCollectionConfig) -> SettingsRespons
         config_path=config_path,
         is_configured=getattr(config, "is_configured", False),
         config_scope=config_scope,
-        config_version=config._settings_version,
-        config_updated_at=config._settings_updated_at,
-        configuration_source="database" if config._settings_id is not None else "defaults",
+        config_version=config.settings_version,
+        config_updated_at=config.settings_updated_at,
+        configuration_source="database" if config.settings_id is not None else "defaults",
     )
 
 
@@ -656,7 +656,7 @@ async def update_settings(
                     latest_payload = json.loads(latest_row.value)
                     decrypt_config_secrets(latest_payload)
                     latest_config = UltimaScraperCollectionConfig(**latest_payload)
-                    latest_config._settings_backend = latest_row.backend
+                    latest_config.settings_backend = latest_row.backend
                     current_state = config_to_response(latest_config).model_dump(
                         mode="json"
                     )
@@ -710,7 +710,7 @@ async def update_settings(
                     new_max_claimed_jobs=new_max_claimed,
                 )
             # Sync backend registry max_workers if registry is active
-            registry = getattr(backend, "_registry", None)
+            registry = getattr(backend, "registry", None)
             if registry is not None and hasattr(registry, "update_max_workers"):
                 await registry.update_max_workers(new_size)
 
@@ -1535,10 +1535,10 @@ def _load_backend_config(
             config = UltimaScraperCollectionConfig(**payload)
             config.settings.hostname = backend_id
             config.settings.backend.backend_id = backend_id
-            config._settings_backend = row.backend
-            config._settings_id = row.id
-            config._settings_version = row.version
-            config._settings_updated_at = (
+            config.settings_backend = row.backend
+            config.settings_id = row.id
+            config.settings_version = row.version
+            config.settings_updated_at = (
                 row.updated_at.isoformat() if row.updated_at else None
             )
             config.is_configured = True
@@ -1709,7 +1709,7 @@ async def update_remote_settings(
         persisted = None
         # If current_row belongs directly to this backend scope, update it
         if current_row is not None and current_row.backend == target_scope:
-            config._settings_backend = target_scope
+            config.settings_backend = target_scope
             exp_ver = (
                 update.expected_version
                 if update.expected_version is not None
@@ -1718,8 +1718,8 @@ async def update_remote_settings(
             persisted = persist_config_snapshot(config, expected_version=exp_ver)
         else:
             # Fork or create a dedicated scoped row for this backend
-            config._settings_backend = target_scope
-            config._settings_id = None
+            config.settings_backend = target_scope
+            config.settings_id = None
             persisted = persist_config_snapshot(config, expected_version=None)
 
             # Update or create BackendInventoryModel to link to this new dedicated row

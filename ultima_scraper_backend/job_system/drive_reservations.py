@@ -20,6 +20,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from ..helpers.json_values import is_dict
+
 EXPIRY_SECONDS = 3600.0
 
 
@@ -39,14 +41,15 @@ def _locked() -> Generator[dict[str, dict[str, Any]]]:
     with open(path.with_name(f".{path.name}.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            reservations = json.loads(path.read_text() or "{}")
+            stored: object = json.loads(path.read_text() or "{}")
         except (OSError, ValueError):
-            reservations = {}
+            stored = {}
         now = time.time()
-        reservations = {
-            key: entry
-            for key, entry in reservations.items()
-            if now - float(entry.get("touched", 0)) < EXPIRY_SECONDS
+        # An entry that is not an object cannot be a reservation.
+        reservations: dict[str, dict[str, Any]] = {
+            str(key): entry
+            for key, entry in (stored.items() if is_dict(stored) else ())
+            if is_dict(entry) and now - float(entry.get("touched", 0)) < EXPIRY_SECONDS
         }
         before = json.dumps(reservations, sort_keys=True)
         yield reservations

@@ -8,6 +8,7 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, cast
 
+from ..helpers.validation import is_nonnegative_int
 from ..job_system.manager import JobManager
 from ..job_system.models import JobState
 from ..job_system.storage import JobStorage
@@ -70,7 +71,7 @@ class TerminalJobReconciler:
             ("retention_age_seconds", retention_age_seconds, 0),
             ("retention_batch_size", retention_batch_size, 1),
         ):
-            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            if not (is_nonnegative_int(value) and value >= minimum):
                 raise ValueError(f"{name} must be an integer >= {minimum}")
         self.redis_manager = redis_manager
         self.manager = JobManager(redis_manager)
@@ -83,7 +84,7 @@ class TerminalJobReconciler:
         self._settings_loader = settings_loader
         self._scan_cursor = 0
         self._task: asyncio.Task[None] | None = None
-        self._deletion_task: asyncio.Task | None = None
+        self._deletion_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         if self._task is not None and not self._task.done():

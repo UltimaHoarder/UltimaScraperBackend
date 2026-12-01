@@ -227,7 +227,7 @@ def normalize_nonnegative_int(raw_value: object) -> int | None:
     return parsed if parsed >= 0 else None
 
 
-def _normalize_content_type(raw_value: object) -> str:
+def normalize_job_content_type(raw_value: object) -> str:
     """Normalize a content type string to canonical values."""
     if not isinstance(raw_value, str):
         return "Posts"
@@ -271,14 +271,14 @@ def normalize_paid_feed_content_types(raw_value: object) -> list[str]:
     """Normalize paid-feed content types to the supported subset."""
     if is_json_array(raw_value):
         normalized = [
-            _normalize_content_type(item)
+            normalize_job_content_type(item)
             for item in cast(list[object], raw_value)
-            if _normalize_content_type(item) in {"Posts", "Messages"}
+            if normalize_job_content_type(item) in {"Posts", "Messages"}
         ]
     elif raw_value is None:
         normalized = []
     else:
-        content_type = _normalize_content_type(raw_value)
+        content_type = normalize_job_content_type(raw_value)
         normalized = [content_type] if content_type in {"Posts", "Messages"} else []
 
     deduped: list[str] = []

@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 
 from ultima_scraper_backend.helpers.json_values import (
     is_dict,
+    is_item_collection,
     is_json_array,
     is_json_object,
     is_mapping,
@@ -89,7 +90,7 @@ def _serialize_api_value_inner(value: Any, seen: set[int]) -> Any:
         return float(value)
     if isinstance(value, bytes):
         return {"__worker_bytes__": base64.b64encode(value).decode("ascii")}
-    if isinstance(value, (list, tuple, set, frozenset)):
+    if is_item_collection(value):
         return [_serialize_api_value_inner(item, seen) for item in value]
     if is_mapping(value):
         value_id = id(value)
@@ -124,7 +125,7 @@ def _serialize_api_value_inner(value: Any, seen: set[int]) -> Any:
         except Exception:
             logger.debug("Ignoring a failure in _serialize_api_value_inner", exc_info=True)
 
-    if dataclasses.is_dataclass(value):
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
         try:
             return _serialize_api_value_inner(dataclasses.asdict(value), seen)
         except Exception:
@@ -301,7 +302,7 @@ def _validate_worker_request_url(url: Any) -> str:
 
 
 async def _refresh_profile(
-    authed: auth_types,
+    authed: auth_types | None,
     context: TaskRunContext,
     args: dict[str, Any],
 ) -> dict[str, Any]:
@@ -311,7 +312,7 @@ async def _refresh_profile(
         PROFILE_REFRESH_WORKER_TIMEOUT_SECONDS,
         lookup_site_user,
     )
-    from ...database.helpers.user_sync import _get_value, fetch_socials
+    from ...database.helpers.user_sync import fetch_socials, user_attribute_value
 
     async def fetch() -> dict[str, Any]:
         user_id = args.get("identifier")
@@ -345,7 +346,7 @@ async def _refresh_profile(
                     "join_date",
                     "credit_balance",
                 ):
-                    value = await _get_value(result.user, field)
+                    value = await user_attribute_value(result.user, field)
                     if value is not None:
                         data[field] = _serialize_api_value(value)
                 try:
@@ -421,7 +422,7 @@ async def _invoke_api_method(
             body = await body
         if not isinstance(body, bytes):
             content = getattr(result, "content", None)
-            body = getattr(content, "_body", b"")
+            body = getattr(content, "body", b"")
         max_bytes = max(
             1024,
             int(os.getenv("USR_WORKER_API_RESPONSE_MAX_BYTES", str(32 * 1024 * 1024))),
@@ -1178,7 +1179,11 @@ async def handle_api_command_task(
             authed = auths[0]
 
         # Execute command
-        result_payload = await handler(authed, context, args)
+        if authed is None:
+            # Only refresh_profile runs without an account: it owns its sessions.
+            result_payload = await _refresh_profile(None, context, args)
+        else:
+            result_payload = await handler(authed, context, args)
         success = True
         message = f"Command '{command}' completed successfully"
 

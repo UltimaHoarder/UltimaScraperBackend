@@ -1034,18 +1034,11 @@ async def _resolve_remote_request_context(
 ) -> _RemoteRequestContext:
     """Load stored CDN headers without creating a deprecated API session."""
 
-    account_context: AccountRequestContext | None = None
-    get_request_context = getattr(
-        backend_manager,
-        "get_account_request_context",
-        None,
+    account_context: AccountRequestContext | None = await asyncio.to_thread(
+        backend_manager.get_account_request_context,
+        site,
+        candidate.auth_id,
     )
-    if callable(get_request_context):
-        account_context = await asyncio.to_thread(
-            get_request_context,
-            site,
-            candidate.auth_id,
-        )
     return _RemoteRequestContext(
         cookie_header=_merge_cookie_headers(
             account_context.cookie if account_context is not None else "",
@@ -1378,9 +1371,7 @@ async def get_media_thumbnail(
     Thumbnails follow the XDG spec and are stored in the configured
     ``thumbnails_directory/large/`` folder as PNG files.
     """
-    local_only_mode = local_only if isinstance(local_only, bool) else False
-    remote_only_mode = remote_only if isinstance(remote_only, bool) else False
-    if local_only_mode and remote_only_mode:
+    if local_only and remote_only:
         raise HTTPException(
             status_code=400,
             detail="local_only and remote_only cannot both be enabled",
@@ -1403,7 +1394,7 @@ async def get_media_thumbnail(
             headers={"Cache-Control": "public, max-age=604800"},
         )
 
-    if remote_only_mode:
+    if remote_only:
         # Polls for deferred work never touch the database or wait behind
         # FFmpeg. This keeps same-origin browser connections free for paging.
         remote_thumb_path = get_remote_thumbnail_path(cache_key, thumbnails_dir)
@@ -1435,7 +1426,7 @@ async def get_media_thumbnail(
 
     is_video = (media.category or "").lower() in ("video", "videos")
 
-    if remote_only_mode:
+    if remote_only:
         if len(_remote_thumbnail_jobs) >= _REMOTE_THUMBNAIL_JOB_LIMIT:
             return _deferred_thumbnail_response()
         task = asyncio.create_task(
@@ -1470,7 +1461,7 @@ async def get_media_thumbnail(
                 thumbnails_dir,
                 is_video=is_video,
             )
-    elif local_only_mode:
+    elif local_only:
         # Library grids use this mode so a stale downloaded-file record cannot
         # silently become a long-running remote FFmpeg job.
         raise HTTPException(status_code=404, detail="Local thumbnail source not found")

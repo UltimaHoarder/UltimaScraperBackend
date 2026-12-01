@@ -38,7 +38,7 @@ def validate_task(
     if len(json.dumps(payload).encode()) > 1024 * 1024:
         raise ValueError("Plugin task input exceeds 1 MiB")
     platform.submit_job(plugin_id, task_type, payload)
-    record = platform._require_enabled(plugin_id)
+    record = platform.require_enabled(plugin_id)
     definition = next(
         item for item in record.loaded_manifest.task_types if item.task_type == task_type
     )
@@ -160,8 +160,8 @@ async def invoke_task(
     digest: str | None = None,
     idempotency_key: str | None = None,
 ) -> Any:
-    current = platform._require_enabled(plugin_id)
-    if not platform._has_capability(current, PluginCapability.JOBS_SUBMIT):
+    current = platform.require_enabled(plugin_id)
+    if not platform.has_plugin_capability(current, PluginCapability.JOBS_SUBMIT):
         raise PermissionError("Plugin task permission was revoked")
     if digest:
         snapshot = platform.repository.get_package(plugin_id, digest)
@@ -202,8 +202,8 @@ async def invoke_task(
         for name, value in configuration.items():
             if isinstance(value, str):
                 url = url.replace("${config." + name + "}", value)
-        await platform._validate_http_target(manifest, url)
-        await platform._validate_http_target(current.loaded_manifest, url)
+        await platform.validate_http_target(manifest, url)
+        await platform.validate_http_target(current.loaded_manifest, url)
         platform.require_outbound_scope(plugin_id, url)
         headers = {
             "Content-Type": "application/json",
@@ -216,7 +216,7 @@ async def invoke_task(
             if not secret:
                 raise ValueError(f"Missing task credential: {handler.auth_scope}")
             headers["Authorization"] = f"Bearer {secret}"
-        response = await platform._http_request(
+        response = await platform.http_request(
             "POST",
             url,
             json.dumps(payload).encode(),
@@ -231,7 +231,7 @@ async def invoke_task(
             raise ValueError("Plugin task response exceeds its response limit")
         output = json.loads(response.body)
     else:
-        if not platform._has_capability(current, PluginCapability.RUNTIME_PROCESS):
+        if not platform.has_plugin_capability(current, PluginCapability.RUNTIME_PROCESS):
             raise PermissionError("Trusted process execution permission is required")
         directory = platform.package_directory(
             plugin_id, digest or platform.package_digest(current)
@@ -343,7 +343,7 @@ class PluginTaskRunner:
         try:
             while not operation.done():
                 await asyncio.wait({operation}, timeout=1)
-                self.platform._require_enabled(data["plugin_id"])
+                self.platform.require_enabled(data["plugin_id"])
                 await run_database_call(
                     self.ledger.progress, claim, task.to_dict(), renew=True
                 )
@@ -366,14 +366,14 @@ class PluginTaskRunner:
 
         active: dict[asyncio.Task[None], str] = {}
         try:
-            while self.platform._runtime_started:
+            while self.platform.runtime_started:
                 active = {
                     item: plugin_id
                     for item, plugin_id in active.items()
                     if not item.done()
                 }
                 for record in self.platform.registry.list_enabled():
-                    if not self.platform._has_capability(
+                    if not self.platform.has_plugin_capability(
                         record, PluginCapability.JOBS_SUBMIT
                     ):
                         continue
@@ -388,7 +388,7 @@ class PluginTaskRunner:
                         self.ledger.claim_many,
                         owner=self.owner,
                         backend_id=getattr(
-                            self.platform._backend, "instance_id", "default"
+                            self.platform.backend, "instance_id", "default"
                         ),
                         capabilities=[
                             "plugin",

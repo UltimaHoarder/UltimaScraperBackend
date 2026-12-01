@@ -82,11 +82,11 @@ def _validate_name(name: str) -> str:
 
 def _parse_filters(raw: str) -> dict[str, Any]:
     try:
-        parsed = json.loads(raw or "{}")
+        parsed: object = json.loads(raw or "{}")
     except json.JSONDecodeError:
         parsed = {}
     if is_dict(parsed):
-        return cast(dict[str, Any], parsed)
+        return parsed
     return {}
 
 
@@ -229,11 +229,11 @@ def _migrate_legacy_if_needed(session: Any) -> None:
     ).first()
     if blob_row and blob_row.value:
         try:
-            doc = json.loads(blob_row.value)
+            doc: object = json.loads(blob_row.value)
         except json.JSONDecodeError:
             doc = {}
         if is_dict(doc):
-            doc_data = cast(dict[str, Any], doc)
+            doc_data: dict[str, Any] = doc
             types_blob = doc_data.get("types")
             if is_dict(types_blob):
                 types_blob_data = cast(dict[str, Any], types_blob)

@@ -493,7 +493,7 @@ def site_batch_fetcher(site_name: str) -> FetchBatch:
 
         site_db = MultiSiteDatabaseManager().get_or_create_manager(site_name.lower())
         with site_db.get_session() as session:
-            rows = session.execute(text(DUPLICATES_SQL), {"after": after, "limit": limit}).all()
+            rows = session.connection().execute(text(DUPLICATES_SQL), {"after": after, "limit": limit}).all()
         return [(int(row[0]), list(row[1])) for row in rows]
 
     return fetch
@@ -510,6 +510,6 @@ def site_chosen_groups(site_name: str, media_ids: list[int]) -> list[tuple[int, 
     for start in range(0, len(media_ids), BATCH_SIZE):
         chunk = media_ids[start : start + BATCH_SIZE]
         with site_db.get_session() as session:
-            rows = session.execute(text(CHOSEN_SQL), {"ids": chunk}).all()
+            rows = session.connection().execute(text(CHOSEN_SQL), {"ids": chunk}).all()
         groups.extend((int(row[0]), list(row[1])) for row in rows)
     return groups

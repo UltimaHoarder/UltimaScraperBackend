@@ -29,6 +29,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from ultima_scraper_core import runtime_env_value
 
+from ..helpers.awaitables import resolved
 from .history_compaction import retention_days
 from .job_partitions import (
     RETIRED_TABLES,
@@ -281,7 +282,7 @@ def retire_finished_history(
         ):
             return {"retired": 0, "busy": 0, "waiting": 0}
         floor = plugin_event_floor(session)
-        candidates = session.execute(
+        candidates = session.connection().execute(
             _CANDIDATES,
             {"grace": grace, "protected": sorted(protected_run_ids), "limit": limit},
         ).all()
@@ -309,7 +310,7 @@ def retire_finished_history(
                 # A poor plan must not turn an idle background check into an
                 # unbounded scan competing with active database work.
                 remaining_ms = max(1, int((deadline - time.monotonic()) * 1000))
-                session.execute(text("SELECT set_config('statement_timeout',:timeout,true)"),
+                session.connection().execute(text("SELECT set_config('statement_timeout',:timeout,true)"),
                                 {"timeout": str(remaining_ms)})
                 orphan_runs = session.scalars(_ORPHAN_CANDIDATES, {
                     "grace": grace, "protected": sorted(protected_run_ids), "limit": limit,
@@ -352,7 +353,7 @@ def retire_finished_api_commands(
         days = retention_days(session) if failed_days is None else failed_days
         failed_grace = days * 86400 if days > 0 else None
         floor = plugin_event_floor(session)
-        candidates = session.execute(
+        candidates = session.connection().execute(
             _API_COMMAND_CANDIDATES,
             {
                 "grace": grace_seconds,
@@ -388,7 +389,9 @@ async def run_history_retirement_cycle(redis_manager: RedisManager) -> int:
     # Late replays of a committed mutation resolve through its leaf. Keep runs
     # with queued writer commands until those commands have been consumed.
     protected = await pending_run_ids(redis_manager)
-    previous = await redis_manager.client.hgetall(CURSOR_KEY)
+    previous: dict[bytes | str, bytes | str] = await resolved(
+        redis_manager.client.hgetall(CURSOR_KEY)
+    )
     cursors: dict[str, IdentityKey] = {
         key.decode() if isinstance(key, bytes) else key: int(value)
         for key, value in previous.items()
@@ -403,12 +406,12 @@ async def run_history_retirement_cycle(redis_manager: RedisManager) -> int:
     counts = {key: counts[key] + api_commands[key] for key in counts}
     stale = previous_keys - set(cursors)
     if stale:
-        await redis_manager.client.hdel(CURSOR_KEY, *stale)
+        await resolved(redis_manager.client.hdel(CURSOR_KEY, *stale))
     if cursors:
-        await redis_manager.client.hset(CURSOR_KEY, mapping=cursors)
-    await redis_manager.client.hset(
+        await resolved(redis_manager.client.hset(CURSOR_KEY, mapping=cursors))
+    await resolved(redis_manager.client.hset(
         STATUS_KEY,
         mapping={**{key: str(value) for key, value in counts.items()},
                  "updated_at": str(time.time())},
-    )
+    ))
     return counts["retired"]

@@ -19,7 +19,6 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, literal, or_, union_all
 from sqlalchemy import func as sa_func
-from sqlalchemy import select as sa_select
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 from sqlmodel.sql.expression import Select as SQLModelSelect
@@ -743,8 +742,8 @@ def _archive_completeness(
 def _archive_purchase_fact(
     site_name: str,
     bought: BoughtContentModel,
-    post_prices: dict[int, float | None],
-    message_prices: dict[int, float | None],
+    post_prices: Mapping[int, float],
+    message_prices: Mapping[int, float],
 ) -> ArchivePurchaseFact:
     if bought.post_id is not None:
         content_type, content_id = "post", int(bought.post_id)
@@ -925,7 +924,10 @@ def archive_metrics(
         try:
             after_id = start_user_id if site_name == start_site else 0
             user_query = (
-                select(UserModel, UserInfoModel)
+                # Outer join: a user may have no info row yet.
+                SQLModelSelect[tuple[UserModel, UserInfoModel | None]](
+                    UserModel, UserInfoModel
+                )
                 .outerjoin(UserInfoModel, UserModel.id == UserInfoModel.user_id)
                 .where(
                     UserModel.id > after_id,
@@ -973,8 +975,11 @@ def archive_metrics(
                         card_media_by_user[normalized_user_id] = int(media_id)
             media_by_user: dict[int, _MediaTotals] = {}
             if user_ids:
-                media_rows = session.execute(
-                    sa_select(
+                # Six columns: select() is typed for at most four.
+                media_rows = session.exec(
+                    SQLModelSelect[
+                        tuple[int, str | None, int, int | None, int | None, datetime | None]
+                    ](
                         MediaModel.user_id,
                         MediaModel.category,
                         sa_func.count(MediaModel.id),
@@ -1099,7 +1104,7 @@ def archive_metrics(
                 int(row.message_id) for row in bought_rows if row.message_id is not None
             }
             post_prices = {
-                int(content_id): (float(price) if price is not None else None)
+                int(content_id): float(price)
                 for content_id, price in (
                     session.exec(
                         select(PostModel.id, PostModel.price).where(
@@ -1111,7 +1116,7 @@ def archive_metrics(
                 )
             }
             message_prices = {
-                int(content_id): (float(price) if price is not None else None)
+                int(content_id): float(price)
                 for content_id, price in (
                     session.exec(
                         select(MessageModel.id, MessageModel.price).where(
@@ -1141,9 +1146,7 @@ def archive_metrics(
             for user, info in page_rows:
                 media = media_by_user.get(user.id) or _MediaTotals()
                 source_count = (
-                    int(info.media_count)
-                    if info is not None and info.media_count is not None
-                    else None
+                    int(info.media_count) if info is not None else None
                 )
                 downloaded_count = media.downloaded_count
                 completeness = _archive_completeness(source_count, downloaded_count)
@@ -1169,9 +1172,7 @@ def archive_metrics(
                         ),
                         card_media_id=card_media_by_user.get(user.id),
                         current_subscription_price_usd=(
-                            float(info.price)
-                            if info is not None and info.price is not None
-                            else None
+                            float(info.price) if info is not None else None
                         ),
                         feed_post_count=max(
                             0,
@@ -1183,9 +1184,7 @@ def archive_metrics(
                         source_media_count=source_count,
                         downloaded_media_count=downloaded_count,
                         source_bytes=(
-                            int(info.size)
-                            if info is not None and info.size is not None
-                            else None
+                            int(info.size) if info is not None else None
                         ),
                         downloaded_bytes=media.downloaded_bytes,
                         media_types=media.types,
@@ -1251,7 +1250,7 @@ def archive_purchase_facts(
             int(row.message_id) for row in page_rows if row.message_id is not None
         }
         post_prices = {
-            int(content_id): (float(price) if price is not None else None)
+            int(content_id): float(price)
             for content_id, price in (
                 session.exec(
                     select(PostModel.id, PostModel.price).where(
@@ -1263,7 +1262,7 @@ def archive_purchase_facts(
             )
         }
         message_prices = {
-            int(content_id): (float(price) if price is not None else None)
+            int(content_id): float(price)
             for content_id, price in (
                 session.exec(
                     select(MessageModel.id, MessageModel.price).where(
@@ -1341,9 +1340,10 @@ def browse_users(
             session = site_db.get_session()
             try:
                 # Query users with info
-                query = select(UserModel, UserInfoModel).outerjoin(
-                    UserInfoModel, UserModel.id == UserInfoModel.user_id
-                )
+                # Outer join: a user may have no info row yet.
+                query = SQLModelSelect[tuple[UserModel, UserInfoModel | None]](
+                    UserModel, UserInfoModel
+                ).outerjoin(UserInfoModel, UserModel.id == UserInfoModel.user_id)
 
                 # Apply filters
                 if search_str:
@@ -1792,10 +1792,10 @@ def browse_all_content(
     ),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(30, ge=1, le=100, description="Items per page"),
-    include_total: bool = Query(
-        True,
-        description="Calculate the full filtered total; disable after the first page",
-    ),
+    include_total: Annotated[
+        bool,
+        Query(description="Calculate the full filtered total; disable after the first page"),
+    ] = True,
 ) -> ContentLibraryResponse:
     """Browse all content across types with sorting and filtering."""
     try:
@@ -1824,10 +1824,9 @@ def browse_all_content(
         offset = (page - 1) * page_size
         trimmed_search = search.strip() if search else ""
         search_pattern = f"%{trimmed_search}%" if trimmed_search else None
-        include_total_mode = include_total if isinstance(include_total, bool) else False
         # Count each content table independently below. This keeps exact totals
         # without rebuilding and counting the cross-type pagination UNION.
-        calculate_total = include_total_mode
+        calculate_total = include_total
         exclude_user_ids_value = (
             exclude_user_ids if isinstance(exclude_user_ids, str) else ""
         )

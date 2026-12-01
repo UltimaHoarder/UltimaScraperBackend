@@ -1444,8 +1444,8 @@ async def get_backend_status(
     pending_jobs = await backend.job_queue.size()
 
     max_workers: int | None = None
-    if getattr(backend, "_registry", None) is not None:
-        max_workers = backend._registry.max_workers
+    if backend.registry is not None:
+        max_workers = backend.registry.max_workers
     else:
         try:
             from ...config import UltimaScraperCollectionConfig
@@ -1793,13 +1793,13 @@ async def get_all_backends(
             elif b_info.hostname in inv_map:
                 b_info.hostname = inv_map[b_info.hostname]
 
-            if not b_info.workers and backend.redis is not None:
+            if not b_info.workers:
                 try:
                     workers_info = await WorkerRegistry.get_backend_workers_info(
                         cast(Any, backend.redis), b_info.backend_id
                     )
                     if workers_info:
-                        workers = []
+                        workers: list[RemoteBackendWorker] = []
                         active_count = 0
                         for wid, winfo in workers_info.items():
                             status = (
@@ -1827,14 +1827,14 @@ async def get_all_backends(
                 except Exception as exc:
                     logger.debug("Could not read workers for backend %s: %s", b_info.backend_id, exc, exc_info=True)
 
-            if not b_info.drives and backend.redis is not None:
+            if not b_info.drives:
                 try:
                     reported_stats = await SystemStatsReporter.fetch_stats(
                         cast(Any, backend.redis), b_info.backend_id
                     )
                     if reported_stats and reported_stats.disks:
                         seen_mounts: set[str] = set()
-                        drives = []
+                        drives: list[RemoteBackendDrive] = []
                         for d in reported_stats.disks:
                             if any(d.mount_point.startswith(p) for p in excluded_disk_prefixes):
                                 continue
@@ -1966,7 +1966,7 @@ def _runtime_supervisor_pid() -> int:
     try:
         ancestors = {parent.pid for parent in psutil.Process().parents()}
     except psutil.Error:
-        ancestors = set()
+        ancestors = set[int]()
     if pid <= 1 or pid not in ancestors:
         raise HTTPException(
             status_code=409,
@@ -2652,7 +2652,7 @@ def _execute_vacuum(
     available_sites = _get_available_database_sites(config, db_manager)
     target_sites = available_sites if request.site.lower() == "all" else [request.site.lower()]
 
-    opts = []
+    opts: list[str] = []
     if request.full:
         opts.append("FULL")
     if request.analyze:

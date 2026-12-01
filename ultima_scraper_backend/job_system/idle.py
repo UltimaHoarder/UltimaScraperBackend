@@ -16,6 +16,8 @@ from ultima_scraper_core import archive_database_url
 
 from ultima_scraper_backend.helpers.json_values import is_json_object
 
+from ..helpers.awaitables import resolved
+
 if TYPE_CHECKING:
     from ..redis.client import RedisManager
 
@@ -110,9 +112,9 @@ class SchedulingLease:
             async with asyncio.timeout(1):
                 if self.state == "leader":
                     acquired = bool(
-                        await client.eval(
+                        await resolved(client.eval(
                             self.RENEW, 1, self.key, self.token, str(self.TTL_MS)
-                        )
+                        ))
                     )
                 if not acquired:
                     acquired = bool(
@@ -149,7 +151,9 @@ class SchedulingLease:
         if self.redis is not None and self.state == "leader":
             try:
                 async with asyncio.timeout(1):
-                    await self.redis.client.eval(self.RELEASE, 1, self.key, self.token)
+                    await resolved(
+                        self.redis.client.eval(self.RELEASE, 1, self.key, self.token)
+                    )
             except Exception:
                 logger.debug(
                     "Scheduling lease release deferred to expiry", exc_info=True

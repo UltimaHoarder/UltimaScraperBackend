@@ -106,7 +106,7 @@ def _read_execution_receipts(
     return committed, existing
 
 
-def _lock(session: Any, command_ids: Sequence[str], *, defer_if_busy: bool = False) -> None:
+def lock_receipts(session: Any, command_ids: Sequence[str], *, defer_if_busy: bool = False) -> None:
     # Consistent order also protects against a replacement writer overlapping
     # a still-running SQL transaction after losing its Redis leader lease.
     if defer_if_busy:
@@ -243,7 +243,7 @@ def receipt_batch(
     identities = {command.command_id: mutation_identity(command) for command in commands}
     logical = ["execution-mutation:" + json.dumps(identity) for identity in identities.values() if identity]
     started = time.perf_counter() if timing is not None else 0.0
-    _lock(session, [command.command_id for command in commands] + logical, defer_if_busy=True)
+    lock_receipts(session, [command.command_id for command in commands] + logical, defer_if_busy=True)
     if timing is not None:
         timing['receipt_lock_ms'] = (time.perf_counter()-started)*1000.0
         started = time.perf_counter()
@@ -388,7 +388,7 @@ def record_failure(
     from .write_queue import DatabaseWriteResult
 
     with global_session() as session:
-        _lock(session, [command.command_id])
+        lock_receipts(session, [command.command_id])
         existing = _read(session, [command.command_id]).get(command.command_id)
         if existing is not None:
             return DatabaseWriteResult.from_json(existing.result_json)
@@ -398,7 +398,7 @@ def record_failure(
             # A deliberately deleted job has abandoned SQL recovery history.
             # The writer still publishes the rejection and acknowledges Redis.
             return result
-        session.execute(
+        session.exec(
             insert(DatabaseWriteReceiptModel).values(
                 command_id=command.command_id,
                 run_id=command.execution_attempt["run_id"] if command.execution_attempt else None,
@@ -439,7 +439,7 @@ def record_invalid(entry_id: str, fields: Mapping[str, str], error: str) -> None
 
     command_id = stable_command_id("invalid-writer-entry", entry_id)
     with global_session() as session:
-        _lock(session, [command_id])
+        lock_receipts(session, [command_id])
         if command_id in _read(session, [command_id]):
             return
         result = DatabaseWriteResult(
@@ -449,7 +449,7 @@ def record_invalid(entry_id: str, fields: Mapping[str, str], error: str) -> None
             error=error,
             completed_at=datetime.now(UTC).isoformat(),
         )
-        session.execute(
+        session.exec(
             insert(DatabaseWriteReceiptModel).values(
                 command_id=command_id,
                 operation="invalid_entry",

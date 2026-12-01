@@ -76,7 +76,7 @@ class ContentPersistenceMixin:
 
         # Provided by BackendManager (manager.py).
         @staticmethod
-        def _normalise_identifier(value: Any | None) -> int | None: ...
+        def normalise_identifier(value: Any | None) -> int | None: ...
 
         def _site_session(self, site: str) -> AbstractContextManager[Session]: ...
 
@@ -223,19 +223,19 @@ class ContentPersistenceMixin:
     @classmethod
     def extract_nested_user_id(cls, value: object) -> int | None:
         """Extract a user identifier from an object, dict, or raw scalar value."""
-        normalized = cls._normalise_identifier(value)
+        normalized = cls.normalise_identifier(value)
         if normalized is not None:
             return normalized
 
         if is_json_object(value):
             for key in ("id", "user_id", "userId"):
-                normalized = cls._normalise_identifier(value.get(key))
+                normalized = cls.normalise_identifier(value.get(key))
                 if normalized is not None:
                     return normalized
             return None
 
         for attr_name in ("id", "user_id", "userId"):
-            normalized = cls._normalise_identifier(getattr(value, attr_name, None))
+            normalized = cls.normalise_identifier(getattr(value, attr_name, None))
             if normalized is not None:
                 return normalized
         return None
@@ -260,12 +260,12 @@ class ContentPersistenceMixin:
             if author_id is not None:
                 return author_id
 
-        direct_user_id = cls._normalise_identifier(
+        direct_user_id = cls.normalise_identifier(
             cls._read_content_field(content, "user_id", "userId")
         )
         if direct_user_id is not None:
             return direct_user_id
-        return cls._normalise_identifier(fallback_user_id)
+        return cls.normalise_identifier(fallback_user_id)
 
     @classmethod
     def extract_message_receiver_id(
@@ -281,7 +281,7 @@ class ContentPersistenceMixin:
         if explicit_receiver is not None:
             return explicit_receiver
 
-        explicit_receiver = cls._normalise_identifier(
+        explicit_receiver = cls.normalise_identifier(
             cls._read_content_field(
                 content,
                 "receiver_id",
@@ -297,14 +297,14 @@ class ContentPersistenceMixin:
         if explicit_receiver is not None:
             return explicit_receiver
 
-        normalized_auth_id = cls._normalise_identifier(auth_user_id)
+        normalized_auth_id = cls.normalise_identifier(auth_user_id)
         if normalized_auth_id is None:
             return None
 
         author_id = cls.extract_content_author_id(
             content, fallback_user_id=owner_user_id
         )
-        owner_id = cls._normalise_identifier(owner_user_id)
+        owner_id = cls.normalise_identifier(owner_user_id)
         if author_id is None:
             return normalized_auth_id if owner_id != normalized_auth_id else None
         if author_id == normalized_auth_id:
@@ -314,7 +314,7 @@ class ContentPersistenceMixin:
     @classmethod
     def extract_message_queue_id(cls, content: object) -> int | None:
         """Extract queue linkage for queued/mass messages when present."""
-        return cls._normalise_identifier(
+        return cls.normalise_identifier(
             cls._read_content_field(content, "queueId", "queue_id", "queueID")
         )
 
@@ -717,7 +717,7 @@ class ContentPersistenceMixin:
             supplier_user_id = self.extract_content_author_id(
                 content, fallback_user_id=user_id
             )
-            buyer_user_id = self._normalise_identifier(auth_user_id)
+            buyer_user_id = self.normalise_identifier(auth_user_id)
             paid_status = self.extract_paid_status(
                 content, record_bought_content=record_bought_content
             )
@@ -792,7 +792,7 @@ class ContentPersistenceMixin:
                     return
 
                 for linked_content in linked_posts:
-                    linked_post_id = self._normalise_identifier(
+                    linked_post_id = self.normalise_identifier(
                         self._read_content_field(
                             linked_content, "id", "post_id", "postId"
                         )

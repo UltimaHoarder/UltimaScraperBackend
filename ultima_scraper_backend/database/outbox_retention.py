@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from ..helpers.awaitables import resolved
 from .receipt_retention import ReceiptPurgeResult, pending_command_ids, retention_mode
 
 if TYPE_CHECKING:
@@ -61,8 +62,8 @@ def purge_outbox(
             )
         ):
             return ReceiptPurgeResult(0, 0, busy=True)
-        session.execute(text("SET LOCAL statement_timeout='5s'"))
-        session.execute(text("SET LOCAL lock_timeout='250ms'"))
+        session.connection().execute(text("SET LOCAL statement_timeout='5s'"))
+        session.connection().execute(text("SET LOCAL lock_timeout='250ms'"))
         # Execution no longer pauses cleanup (a long job would keep every
         # event); it only shrinks each batch so purging stays in the background.
         executing = mode == "idle" and session.scalar(
@@ -117,7 +118,7 @@ def purge_outbox(
                 "SELECT pg_relation_size('management.execution_outbox')/current_setting('block_size')::bigint"
             )
         )
-        rows = session.execute(
+        rows = session.connection().execute(
             text("""SELECT o.event_id,o.ctid::text AS location
             FROM management.execution_outbox o
             WHERE o.ctid>CAST(:cursor AS tid) AND o.ctid<CAST(:high AS tid)
@@ -135,7 +136,7 @@ def purge_outbox(
         ).all()
         ids = [r.event_id for r in rows]
         if ids:
-            session.execute(
+            session.connection().execute(
                 text(
                     "DELETE FROM management.execution_outbox WHERE event_id=ANY(CAST(:ids AS bigint[])) AND delivered=true"
                 ),
@@ -247,7 +248,7 @@ def reclaim_empty_outbox_partitions(*, mode: str = "idle", session_factory: Call
     with factory() as session:
         if not session.scalar(text("SELECT relkind='p' FROM pg_class WHERE oid=to_regclass('management.execution_outbox')")):
             return 0
-        leaves = session.execute(
+        leaves = session.connection().execute(
             text("""SELECT c.relname FROM pg_inherits i
             JOIN pg_class c ON c.oid=i.inhrelid
             JOIN management.execution_runs r
@@ -269,17 +270,17 @@ def reclaim_empty_outbox_partitions(*, mode: str = "idle", session_factory: Call
                     "SELECT pg_try_advisory_xact_lock(hashtextextended('execution-outbox-retention',0))"
                 )):
                     return reclaimed
-                session.execute(text("SET LOCAL lock_timeout='250ms'"))
-                session.execute(text(f"LOCK TABLE management.{leaf} IN ACCESS EXCLUSIVE MODE"))
+                session.connection().execute(text("SET LOCAL lock_timeout='250ms'"))
+                session.connection().execute(text(f"LOCK TABLE management.{leaf} IN ACCESS EXCLUSIVE MODE"))
                 if session.scalar(text(f"SELECT NOT EXISTS(SELECT 1 FROM management.{leaf})")):
                     if partition_ddl_functions_available(session):
                         # TRUNCATE needs the table owner; the runtime role may not be.
-                        session.execute(
+                        session.connection().execute(
                             text("SELECT management.usr_truncate_outbox_partition(:leaf)"),
                             {"leaf": leaf},
                         )
                     else:
-                        session.execute(text(f"TRUNCATE management.{leaf}"))
+                        session.connection().execute(text(f"TRUNCATE management.{leaf}"))
                     reclaimed += 1
                 session.commit()
             except OperationalError:
@@ -321,7 +322,7 @@ async def run_outbox_retention_cycle(
         if result.finished or time.monotonic() - started >= 5:
             status = "completed" if result.finished else "budget_exhausted"
             break
-    await redis_manager.client.hset(
+    await resolved(redis_manager.client.hset(
         STATUS_KEY,
         mapping={
             "mode": mode,
@@ -332,6 +333,6 @@ async def run_outbox_retention_cycle(
             "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
             "updated_at": datetime.now(UTC).isoformat(),
         },
-    )
+    ))
     await redis_manager.client.expire(STATUS_KEY, 86400)
     return total

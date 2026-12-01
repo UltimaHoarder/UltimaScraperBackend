@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ...api_command_sites import enabled_sites
-from ...helpers.json_values import is_dict
+from ...helpers.json_values import is_dict, is_item_collection
 from ...manager import API_COMMANDS, APICommandArg, BackendManager
 from ..dependencies import get_backend_manager
 
@@ -142,9 +142,8 @@ def _serialise(obj: Any, _seen: set[int] | None = None) -> Any:
     _seen.add(obj_id)
 
     if is_dict(obj):
-        obj_dict = cast(dict[object, Any], obj)
-        return {str(key): _serialise(value, _seen) for key, value in obj_dict.items()}
-    if isinstance(obj, (list, tuple, set, frozenset)):
+        return {str(key): _serialise(value, _seen) for key, value in obj.items()}
+    if is_item_collection(obj):
         return [_serialise(item, _seen) for item in obj]
 
     # SiteContent models (PostModel, MessageModel, etc.) store the original

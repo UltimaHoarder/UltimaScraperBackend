@@ -40,6 +40,7 @@ from ultima_scraper_db_archive.global_db import get_global_engine
 from ultima_scraper_backend.config import UltimaScraperCollectionConfig
 from ultima_scraper_backend.database import MultiSiteDatabaseManager
 from ultima_scraper_backend.database.base_manager import BaseDatabaseManager
+from ultima_scraper_backend.helpers.attributes import bound_method
 from ultima_scraper_backend.helpers.json_values import (
     is_dict,
     is_item_collection,
@@ -853,15 +854,15 @@ class _WorkerPoolAPIObject:
 
 class _WorkerPoolAPIResponseContent:
     def __init__(self, body: bytes) -> None:
-        self._body = body
+        self.body = body
 
     async def iter_chunked(self, size: int):
         chunk_size = max(1, int(size))
-        for offset in range(0, len(self._body), chunk_size):
-            yield self._body[offset : offset + chunk_size]
+        for offset in range(0, len(self.body), chunk_size):
+            yield self.body[offset : offset + chunk_size]
 
     async def read(self) -> bytes:
-        return self._body
+        return self.body
 
 
 class _WorkerPoolAPIResponse:
@@ -875,14 +876,14 @@ class _WorkerPoolAPIResponse:
         )
 
     async def read(self) -> bytes:
-        return self.content._body
+        return self.content.body
 
     async def text(
         self,
         encoding: str | None = None,
         errors: str = "replace",
     ) -> str:
-        return self.content._body.decode(encoding or "utf-8", errors=errors)
+        return self.content.body.decode(encoding or "utf-8", errors=errors)
 
 
 def _camelize_worker_field(value: str) -> str:
@@ -1104,7 +1105,7 @@ class BackendManager(ContentPersistenceMixin):
         """Persist the loaded revision to PostgreSQL."""
         from .config_settings_sync import persist_config_snapshot
 
-        persist_config_snapshot(self.config, expected_version=self.config._settings_version)
+        persist_config_snapshot(self.config, expected_version=self.config.settings_version)
 
     # ------------------------------------------------------------------
     # Account management helpers
@@ -1168,7 +1169,7 @@ class BackendManager(ContentPersistenceMixin):
     ) -> Any | None:
         site_key = site.strip().lower()
         if site_key == "onlyfans":
-            account = self._find_account(site_key, account_id)
+            account = self.find_account(site_key, account_id)
             if account is None:
                 return None
             canonical_auth_id = account.user_id or account.id
@@ -1441,7 +1442,7 @@ class BackendManager(ContentPersistenceMixin):
         )
         return [AccountRecord.from_model(account) for account in all_accounts]
 
-    def _find_account(
+    def find_account(
         self, site: str, account_id: int | None = None
     ) -> UserAuthModel | None:
         with self._site_session(site) as session:
@@ -1475,7 +1476,7 @@ class BackendManager(ContentPersistenceMixin):
         """
 
         site_key = site.strip().lower()
-        account = self._find_account(site_key, account_id)
+        account = self.find_account(site_key, account_id)
         if account is None:
             return None
 
@@ -1511,7 +1512,7 @@ class BackendManager(ContentPersistenceMixin):
         return apply_assigned_proxy_to_auth_json(payload, account.proxy_id)
 
     @staticmethod
-    def _normalise_identifier(value: Any | None) -> int | None:
+    def normalise_identifier(value: Any | None) -> int | None:
         """Normalize user identifier to integer.
 
         Args:
@@ -1521,9 +1522,9 @@ class BackendManager(ContentPersistenceMixin):
             Integer ID if valid, None otherwise
 
         Example:
-            >>> BackendManager._normalise_identifier("12345")
+            >>> BackendManager.normalise_identifier("12345")
             12345
-            >>> BackendManager._normalise_identifier("username")
+            >>> BackendManager.normalise_identifier("username")
             None
         """
         if value is None:
@@ -1559,7 +1560,7 @@ class BackendManager(ContentPersistenceMixin):
 
         auth_export = auth_details.export()
         username = auth_export.get("username") or None
-        user_id = self._normalise_identifier(auth_export.get("id"))
+        user_id = self.normalise_identifier(auth_export.get("id"))
         auth_override = dict(auth_export)
         auth_override.setdefault("id", user_id or 0)
 
@@ -1584,7 +1585,7 @@ class BackendManager(ContentPersistenceMixin):
             username = username_from_auth
 
         if user_id is None:
-            user_id = self._normalise_identifier(getattr(authed_user, "id", None))
+            user_id = self.normalise_identifier(getattr(authed_user, "id", None))
 
         if user_id is None:
             return BackendResult(
@@ -1739,9 +1740,9 @@ class BackendManager(ContentPersistenceMixin):
                     with self._site_session(_site) as session:
                         accounts = list(session.exec(select(UserAuthModel)))
                         for account in accounts:
-                            target = self._normalise_identifier(account.user_id)
+                            target = self.normalise_identifier(account.user_id)
                             if target is None:
-                                target = self._normalise_identifier(account.id)
+                                target = self.normalise_identifier(account.id)
                             if target is None:
                                 missing += 1
                                 continue
@@ -1964,7 +1965,7 @@ class BackendManager(ContentPersistenceMixin):
                 "OnlyFans API authentication must run through a worker-pool job.",
             )
 
-        account = self._find_account(site_key, account_id)
+        account = self.find_account(site_key, account_id)
         if account is None:
             return BackendResult(False, f"No stored credentials for '{site_key}'.")
 
@@ -2159,22 +2160,23 @@ class BackendManager(ContentPersistenceMixin):
         async def runner(authed: auth_types) -> BackendResult:
             try:
                 # get_transactions is only available on OnlyFansAuthModel
-                if not hasattr(authed, "get_transactions"):
+                get_transactions = bound_method(authed, "get_transactions")
+                if get_transactions is None:
                     return BackendResult(
                         False,
                         f"Transactions not supported for {type(authed).__name__}",
                     )
 
-                results = await authed.get_transactions()  # type: ignore[attr-defined]
+                results: object = await get_transactions()
             except Exception as exc:  # pragma: no cover - defensive
                 logger.exception("get_transactions failed for site=%s", site_key)
                 return BackendResult(False, f"get_transactions failed: {exc}")
 
             payload: Any
             if is_json_array(results):
-                payload = cast(list[Any], results)[:limit_int]
+                payload = results[:limit_int]
             elif is_dict(results):
-                result_dict = cast(dict[str, Any], results)
+                result_dict = results
                 list_candidates: tuple[Any, ...] = (
                     result_dict.get("list"),
                     result_dict.get("transactions"),
@@ -2662,7 +2664,7 @@ class BackendManager(ContentPersistenceMixin):
 
         worker_auth_id: int | None = None
         if auth_override is None and not guest:
-            account = self._find_account(site_key, account_id)
+            account = self.find_account(site_key, account_id)
             if account is None:
                 return BackendResult(False, f"No stored credentials for '{site_key}'.")
             worker_auth_id = account.user_id or account.id

@@ -100,14 +100,14 @@ async def serialize_user_write_payload(
 ) -> dict[str, Any]:
     """Snapshot the API fields needed by ``sync_user_from_api``."""
 
-    from .helpers.user_sync import _get_value, fetch_socials
+    from .helpers.user_sync import fetch_socials, user_attribute_value
 
     user_id = getattr(user, "id", None)
     if user_id is None:
         raise ValueError("Cannot queue a user without an id")
 
     async def value(*names: str) -> Any:
-        return _json_value(await _get_value(user, *names))
+        return _json_value(await user_attribute_value(user, *names))
 
     if socials is not None:
         resolved_socials = _json_value(socials)
@@ -216,7 +216,7 @@ def _serialize_media(item: object, media: object) -> dict[str, Any]:
     )
     from ..manager import BackendManager
 
-    media_id = BackendManager._normalise_identifier(_read_field(media, "id"))
+    media_id = BackendManager.normalise_identifier(_read_field(media, "id"))
     if media_id is None:
         raise ValueError("Cannot queue media without an id")
 
@@ -254,7 +254,7 @@ def serialize_content_write_item(
     from ..manager import BackendManager
 
     kind = _content_kind(content_type, item)
-    content_id = BackendManager._normalise_identifier(_read_field(item, "id"))
+    content_id = BackendManager.normalise_identifier(_read_field(item, "id"))
     if content_id is None:
         raise ValueError("Cannot queue content without an id")
     author_id = BackendManager.extract_content_author_id(
@@ -710,7 +710,7 @@ class PostgreSQLWriteExecutor:
                     from ..job_system.ledger import (
                         TERMINAL,
                         ExecutionLedger,
-                        _event,
+                        record_outbox_event,
                         revise,
                     )
                     ledger_run = ExecutionLedger().locked_run(session, payload["job_id"])
@@ -754,7 +754,7 @@ class PostgreSQLWriteExecutor:
                             ledger_run.state = "pending"
                             ledger_run.completed_at = None
                             result["job_config"] = revise(session, ledger_run, result)
-                            _event(session, payload["job_id"], "job_updated", status="pending")
+                            record_outbox_event(session, payload["job_id"], "job_updated", status="pending")
                     results[command.command_id] = result
             session.commit()
         return results
@@ -766,7 +766,7 @@ class PostgreSQLWriteExecutor:
         from ultima_scraper_db_archive.global_db import global_session
 
         from ..job_system.models import Task
-        from ..job_system.storage import _task_to_central_row
+        from ..job_system.storage import task_to_central_row
         from .mps_manifest import MPSManifestStore
         from .write_receipts import receipt_batch
 
@@ -776,7 +776,7 @@ class PostgreSQLWriteExecutor:
             with receipt_batch(session, commands, results) as pending:
                 for command in pending:
                     job_id = command.payload["job_id"]
-                    rows = [_task_to_central_row(Task.from_dict(value), job_id)
+                    rows = [task_to_central_row(Task.from_dict(value), job_id)
                             for value in command.payload["tasks"]]
                     results[command.command_id] = store.archive_window(
                         job_id, start=command.payload["start"],

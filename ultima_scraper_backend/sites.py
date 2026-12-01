@@ -8,7 +8,14 @@ instead of spelling site names out, so a new site appears everywhere at once.
 
 from __future__ import annotations
 
-from ultima_scraper_api import SUPPORTED_SITES, get_enabled_sites, get_site_title
+from typing import TypeIs
+
+from ultima_scraper_api import (
+    SUPPORTED_SITES,
+    SUPPORTED_SITES_LITERALS,
+    get_enabled_sites,
+    get_site_title,
+)
 
 ENABLED_SITE_KEYS: tuple[str, ...] = tuple(site.lower() for site in get_enabled_sites())
 SUPPORTED_SITE_KEYS: tuple[str, ...] = tuple(site.lower() for site in SUPPORTED_SITES)
@@ -21,3 +28,16 @@ def site_title(site: str) -> str:
         return get_site_title(site)
     except ValueError:
         return site
+
+
+def is_supported_site(site: str) -> TypeIs[SUPPORTED_SITES_LITERALS]:
+    """True for a supported site's display name ("OnlyFans")."""
+    return site in SUPPORTED_SITES
+
+
+def supported_site_title(site: str) -> SUPPORTED_SITES_LITERALS:
+    """The display name of a supported site, for any spelling of its key."""
+    title = site_title(site)
+    if not is_supported_site(title):
+        raise ValueError(f"Unsupported site: {site}")
+    return title

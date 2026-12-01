@@ -24,8 +24,8 @@ async def _prepare_retry_job(plan: dict[str, Any], *, request: Any, backend: Any
     original = await storage.fetch_job(plan["job_id"], include_tasks=False)
     if original is None:
         original = Job.from_dict(plan["job_config"])
-    live_failed = []
-    live_tasks = []
+    live_failed: list[int] = []
+    live_tasks: list[dict[str, Any]] = []
     async for task in storage.fetch_tasks_stream(plan["job_id"]):
         if task.state == TaskState.FAILED:
             live_tasks.append({"task_id": task.task_id, "user_id": task.user_id})

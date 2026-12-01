@@ -1275,9 +1275,7 @@ async def test_database_connection(
             # Create/migrate tables
             from sqlalchemy import text
             from sqlalchemy.ext.asyncio import create_async_engine
-            from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgres_site import (
-                SUPPORTED_SITES,
-            )
+            from ultima_scraper_api import SUPPORTED_SITES
 
             async_dsn = _build_database_url(
                 request,
@@ -1364,9 +1362,7 @@ async def test_database_connection(
                 # Create/migrate tables
                 from sqlalchemy import text
                 from sqlalchemy.ext.asyncio import create_async_engine
-                from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgres_site import (
-                    SUPPORTED_SITES,
-                )
+                from ultima_scraper_api import SUPPORTED_SITES
 
                 async_dsn = _build_database_url(
                     request,

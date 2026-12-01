@@ -157,8 +157,8 @@ class PluginPlatform(PluginServices):
                 else None
             ),
         )
-        self._plugins_dir = plugins_dir
-        self._http_request = http_request or (
+        self.plugins_dir = plugins_dir
+        self.http_request = http_request or (
             self._wrap_http_post(http_post)
             if http_post is not None
             else default_http_request
@@ -170,8 +170,8 @@ class PluginPlatform(PluginServices):
                 "USR_PLUGIN_PUBLIC_BASE_URL", "http://127.0.0.1:8000/api/v1"
             )
         ).rstrip("/")
-        self._backend: Any = None
-        self._runtime_started = False
+        self.backend: Any = None
+        self.runtime_started = False
         self._supervisor_tasks: dict[str, list[asyncio.Task[None]]] = {}
         self._job_event_task: asyncio.Task[None] | None = None
         self._reconcile_task: asyncio.Task[None] | None = None
@@ -198,7 +198,7 @@ class PluginPlatform(PluginServices):
             logger.debug("Failed to resolve USR package version", exc_info=True)
             self._usr_version = "0.1.0"
         # In-memory submission tracking (correlation state)
-        self._submissions: dict[str, RemoteSubmissionRecord] = {}
+        self.submissions: dict[str, RemoteSubmissionRecord] = {}
         # Index: external_job_id → correlation_id  (for callback correlation)
         self._external_id_index: dict[str, str] = {}
         self._restore_runtime_state()
@@ -235,7 +235,7 @@ class PluginPlatform(PluginServices):
 
         return _wrapped_request
 
-    async def _validate_http_target(
+    async def validate_http_target(
         self,
         manifest: PluginManifest,
         url: str,
@@ -273,7 +273,7 @@ class PluginPlatform(PluginServices):
             if submission.local_job_id:
                 local_index[submission.local_job_id] = submission.correlation_id
         if preserve_unpersisted:
-            for correlation_id, submission in self._submissions.items():
+            for correlation_id, submission in self.submissions.items():
                 if correlation_id in loaded:
                     continue
                 loaded[correlation_id] = submission
@@ -281,7 +281,7 @@ class PluginPlatform(PluginServices):
                     external_index[submission.external_job_id] = correlation_id
                 if submission.local_job_id:
                     local_index[submission.local_job_id] = correlation_id
-        self._submissions = loaded
+        self.submissions = loaded
         self._external_id_index = external_index
         self.local_job_index = local_index
 
@@ -351,13 +351,13 @@ class PluginPlatform(PluginServices):
 
     def attach_backend(self, backend: Any) -> None:
         """Attach the active control-plane backend for native execution/runtime."""
-        self._backend = backend
+        self.backend = backend
 
     async def start_runtime(self) -> None:
         """Start plugin runtime supervisors for all enabled plugins."""
-        if self._runtime_started:
+        if self.runtime_started:
             return
-        self._runtime_started = True
+        self.runtime_started = True
         self._sync_persisted_configuration()
         await self._reconcile_runtime()
         self._job_event_task = asyncio.create_task(
@@ -384,7 +384,7 @@ class PluginPlatform(PluginServices):
 
     async def stop_runtime(self) -> None:
         """Stop all runtime supervisors and websocket/event listeners."""
-        self._runtime_started = False
+        self.runtime_started = False
         plugin_ids = set(self._supervisor_tasks) | set(self._ws_live_sessions)
         tasks = self.runtime_tasks()
         tasks.extend(
@@ -486,7 +486,7 @@ class PluginPlatform(PluginServices):
         self._catalog_revision = self.repository.bump_catalog_revision()
 
     async def _configuration_sync_loop(self) -> None:
-        while self._runtime_started:
+        while self.runtime_started:
             await asyncio.sleep(1.0)
             self._sync_persisted_configuration()
             await self._reconcile_runtime()
@@ -495,7 +495,7 @@ class PluginPlatform(PluginServices):
         if self._durable_delivery:
             await self._durable_delivery.delivery_loop()
             return
-        while self._runtime_started:
+        while self.runtime_started:
             event = await self._delivery_queue.get()
             try:
                 await self.dispatch_event(**event)
@@ -512,13 +512,13 @@ class PluginPlatform(PluginServices):
 
     async def _emit_event(self, **event: Any) -> list[DeliveryAttempt]:
         """Queue runtime events without blocking the job-event control path."""
-        if self._durable_delivery or not self._runtime_started or not self._delivery_workers:
+        if self._durable_delivery or not self.runtime_started or not self._delivery_workers:
             return await self.dispatch_event(**event)
         await self._delivery_queue.put(event)
         return []
 
     def _schedule_runtime_reconcile(self) -> None:
-        if not self._runtime_started:
+        if not self.runtime_started:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -594,7 +594,7 @@ class PluginPlatform(PluginServices):
 
     def _plugin_runtime_enabled(self, plugin_id: str) -> bool:
         record = self.registry.get(plugin_id)
-        return bool(self._runtime_started and record is not None and record.is_active)
+        return bool(self.runtime_started and record is not None and record.is_active)
 
     async def _run_plugin_reconcile_loop(self, plugin_id: str) -> None:
         backoff = 5
@@ -767,7 +767,7 @@ class PluginPlatform(PluginServices):
                         await websocket_client.close()
 
     async def _job_event_loop(self) -> None:
-        backend = self._backend
+        backend = self.backend
         redis = getattr(backend, "redis", None)
         if redis is None or not getattr(redis, "is_connected", False):
             logger.info("Plugin runtime job-event loop not started (Redis unavailable)")
@@ -827,8 +827,8 @@ class PluginPlatform(PluginServices):
             raise ValueError(f"Plugin {plugin_id!r} already exists")
 
         # Path safety: ensure the plugin dir resolves inside _plugins_dir
-        plugin_dir = (self._plugins_dir / plugin_id).resolve()
-        if not plugin_dir.is_relative_to(self._plugins_dir.resolve()):
+        plugin_dir = (self.plugins_dir / plugin_id).resolve()
+        if not plugin_dir.is_relative_to(self.plugins_dir.resolve()):
             raise ValueError("Invalid plugin_id — path escapes plugins directory")
 
         # Create directory
@@ -881,7 +881,7 @@ class PluginPlatform(PluginServices):
         return result
 
     def get_plugin_manifest_yaml(self, plugin_id: str) -> dict[str, Any]:
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         manifest_path = record.manifest_path
         if record.manifest and record.manifest.manifest_schema_version == 2:
             manifest_yaml = yaml.safe_dump(record.manifest.model_dump(mode="json"), sort_keys=False)
@@ -901,7 +901,7 @@ class PluginPlatform(PluginServices):
         plugin_id: str,
         manifest_yaml: str,
     ) -> dict[str, Any]:
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         manifest_path = record.manifest_path
         if not manifest_path.parent.exists():
             raise FileNotFoundError(f"Plugin directory missing for {plugin_id!r}")
@@ -965,7 +965,7 @@ class PluginPlatform(PluginServices):
         installation = self.repository.get_host_document(plugin_id, 'installation')
         if installation.get('source') and not installation.get('setup_completed'):
             raise ValueError('Complete plugin setup before enabling')
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         self._init_secrets_for_plugin(record)
         if record.manifest is None:
             raise ValueError(f"Plugin {plugin_id!r} has no valid manifest")
@@ -989,7 +989,7 @@ class PluginPlatform(PluginServices):
         return self._plugin_view(record)
 
     def disable_plugin(self, plugin_id: str) -> dict[str, Any]:
-        current = self._require_known(plugin_id)
+        current = self.require_known(plugin_id)
         self.repository.set_plugin_enabled(plugin_id, False)
         self.repository.revoke_api_tokens(plugin_id)
         if current.status in {PluginStatus.INVALID, PluginStatus.MISSING}:
@@ -1004,7 +1004,7 @@ class PluginPlatform(PluginServices):
         confirmation: str,
     ) -> dict[str, Any]:
         """Irreversibly purge retained data for an already-disabled plugin."""
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         expected_confirmation = f"PURGE {plugin_id}"
         if confirmation != expected_confirmation:
             raise ValueError(
@@ -1024,7 +1024,7 @@ class PluginPlatform(PluginServices):
         }
 
     def reload_plugin(self, plugin_id: str) -> dict[str, Any]:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         if plugin_id not in self._present_manifest_ids():
             record = self.registry.mark_missing(plugin_id)
             self.repository.set_plugin_missing(plugin_id, True)
@@ -1051,7 +1051,7 @@ class PluginPlatform(PluginServices):
 
     def approve_capabilities(self, plugin_id: str) -> dict[str, Any]:
         """Approve the manifest's exact requested capability set."""
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         if record.manifest is None:
             raise ValueError(f"Plugin {plugin_id!r} has no valid manifest")
         self.approve_scopes(record)
@@ -1128,9 +1128,9 @@ class PluginPlatform(PluginServices):
                 continue
             if record.manifest.webui is None and not (record.manifest.sdk and record.manifest.sdk.ui):
                 continue
-            if not self._has_capability(record, PluginCapability.WEBUI_EXTEND):
+            if not self.has_plugin_capability(record, PluginCapability.WEBUI_EXTEND):
                 continue
-            if record.manifest.manifest_schema_version == 2 and record.manifest.webui and record.manifest.webui.mode == "native" and not self._has_capability(record, PluginCapability.WEBUI_NATIVE):
+            if record.manifest.manifest_schema_version == 2 and record.manifest.webui and record.manifest.webui.mode == "native" and not self.has_plugin_capability(record, PluginCapability.WEBUI_NATIVE):
                 continue
             digest = self.package_digest(record)
             webui = record.manifest.webui
@@ -1160,9 +1160,9 @@ class PluginPlatform(PluginServices):
         record = self.registry.get(plugin_id)
         if record is None:
             raise KeyError(f"Plugin {plugin_id!r} not found")
-        if not record.is_active or not self._has_capability(record, PluginCapability.WEBUI_EXTEND):
+        if not record.is_active or not self.has_plugin_capability(record, PluginCapability.WEBUI_EXTEND):
             raise PermissionError("Plugin WebUI access is disabled or revoked")
-        if record.loaded_manifest.manifest_schema_version == 2 and record.loaded_manifest.webui and record.loaded_manifest.webui.mode == "native" and not self._has_capability(record, PluginCapability.WEBUI_NATIVE):
+        if record.loaded_manifest.manifest_schema_version == 2 and record.loaded_manifest.webui and record.loaded_manifest.webui.mode == "native" and not self.has_plugin_capability(record, PluginCapability.WEBUI_NATIVE):
             raise PermissionError("Trusted native UI permission was revoked")
         digest = self.package_digest(record)
         if package is not None and package != digest:
@@ -1189,7 +1189,7 @@ class PluginPlatform(PluginServices):
 
     def preflight_plugin(self, plugin_id: str) -> dict[str, Any]:
         """Validate whether a plugin can be safely activated."""
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         manifest = record.manifest
         if record.status == PluginStatus.MISSING:
             return {
@@ -1311,7 +1311,7 @@ class PluginPlatform(PluginServices):
         return self.repository.get_runtime_owner()
 
     def _runtime_available(self) -> bool:
-        if self._runtime_started:
+        if self.runtime_started:
             return True
         owner = self._runtime_owner_status()
         return bool(owner and owner["active"])
@@ -1362,7 +1362,7 @@ class PluginPlatform(PluginServices):
             manifest = record.manifest
             needs_supervisor = bool(manifest and manifest.remote_delegation is not None)
             supervisor_count = len(self._supervisor_tasks.get(record.plugin_id, []))
-            if self._runtime_started and needs_supervisor and supervisor_count == 0:
+            if self.runtime_started and needs_supervisor and supervisor_count == 0:
                 health_status = "starting"
                 health_message = "Runtime supervisor is starting"
             else:
@@ -1397,7 +1397,7 @@ class PluginPlatform(PluginServices):
         )
         return result
 
-    def _has_capability(
+    def has_plugin_capability(
         self,
         record: PluginRecord,
         capability: PluginCapability,
@@ -1422,9 +1422,9 @@ class PluginPlatform(PluginServices):
         JobManager — this method only validates the plugin has permission
         and the payload matches the declared schema.
         """
-        record = self._require_enabled(plugin_id)
+        record = self.require_enabled(plugin_id)
         manifest = record.loaded_manifest
-        if not self._has_capability(record, PluginCapability.JOBS_SUBMIT):
+        if not self.has_plugin_capability(record, PluginCapability.JOBS_SUBMIT):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have {PluginCapability.JOBS_SUBMIT.value}"
             )
@@ -1459,8 +1459,8 @@ class PluginPlatform(PluginServices):
         Actual worker data comes from the WorkerRegistry; this method
         only validates the capability gate.
         """
-        record = self._require_enabled(plugin_id)
-        if not self._has_capability(record, PluginCapability.WORKERS_STATUS_READ):
+        record = self.require_enabled(plugin_id)
+        if not self.has_plugin_capability(record, PluginCapability.WORKERS_STATUS_READ):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
                 f"{PluginCapability.WORKERS_STATUS_READ.value}"
@@ -1480,9 +1480,9 @@ class PluginPlatform(PluginServices):
         descriptor.  To actually send the HTTP request, call
         ``execute_remote_submission()`` with the returned descriptor.
         """
-        record = self._require_enabled(plugin_id)
+        record = self.require_enabled(plugin_id)
         manifest = record.loaded_manifest
-        if not self._has_capability(record, PluginCapability.REMOTE_JOBS_SUBMIT):
+        if not self.has_plugin_capability(record, PluginCapability.REMOTE_JOBS_SUBMIT):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
                 f"{PluginCapability.REMOTE_JOBS_SUBMIT.value}"
@@ -1626,8 +1626,8 @@ class PluginPlatform(PluginServices):
             record.retry_count = attempt
             record.touch()
             try:
-                await self._validate_http_target(manifest, target_url)
-                response = await self._http_request(
+                await self.validate_http_target(manifest, target_url)
+                response = await self.http_request(
                     operation.method,
                     target_url,
                     payload_bytes,
@@ -1666,7 +1666,7 @@ class PluginPlatform(PluginServices):
         if last_error:
             record.status = "failed"
 
-        self._submissions[correlation_id] = record
+        self.submissions[correlation_id] = record
         self._persist_submission_record(record)
 
         logger.info(
@@ -1698,7 +1698,7 @@ class PluginPlatform(PluginServices):
     ) -> None:
         """Associate a remote-side job ID with a submission correlation."""
         self._refresh_runtime_state()
-        rec = self._submissions.get(correlation_id)
+        rec = self.submissions.get(correlation_id)
         if rec is None:
             raise KeyError(f"Unknown correlation_id {correlation_id!r}")
         rec.external_job_id = external_job_id
@@ -1720,9 +1720,9 @@ class PluginPlatform(PluginServices):
         Actions: 'claim', 'heartbeat', 'progress', 'complete', 'fail', 'cancel'.
         The executor plugin must have ``remote.jobs.execute`` capability.
         """
-        record = self._require_enabled(plugin_id)
+        record = self.require_enabled(plugin_id)
         manifest = record.loaded_manifest
-        if not self._has_capability(record, PluginCapability.REMOTE_JOBS_EXECUTE):
+        if not self.has_plugin_capability(record, PluginCapability.REMOTE_JOBS_EXECUTE):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
                 f"{PluginCapability.REMOTE_JOBS_EXECUTE.value}"
@@ -1752,7 +1752,7 @@ class PluginPlatform(PluginServices):
                     f"Plugin {plugin_id!r} does not declare operations.{action}"
                 )
             correlation_id = self._correlation_for_external_job(remote_job_id)
-            existing = self._submissions.get(correlation_id) if correlation_id else None
+            existing = self.submissions.get(correlation_id) if correlation_id else None
             worker_id, worker_name = self._plugin_worker_identity(plugin_id)
             url, headers, payload_bytes, outbound_payload = (
                 self._build_http_operation_request(
@@ -1776,8 +1776,8 @@ class PluginPlatform(PluginServices):
                     },
                 )
             )
-            await self._validate_http_target(manifest, url)
-            response = await self._http_request(
+            await self.validate_http_target(manifest, url)
+            response = await self.http_request(
                 operation.method,
                 url,
                 payload_bytes,
@@ -1842,15 +1842,15 @@ class PluginPlatform(PluginServices):
         queries the configured HTTP poll endpoint.
         """
         self._refresh_runtime_state()
-        record = self._require_enabled(plugin_id)
+        record = self.require_enabled(plugin_id)
         manifest = record.loaded_manifest
-        if not self._has_capability(record, PluginCapability.REMOTE_JOBS_SUBMIT):
+        if not self.has_plugin_capability(record, PluginCapability.REMOTE_JOBS_SUBMIT):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
                 f"{PluginCapability.REMOTE_JOBS_SUBMIT.value}"
             )
 
-        submission = self._submissions.get(correlation_id)
+        submission = self.submissions.get(correlation_id)
         if submission is None:
             raise KeyError(f"No submission found for correlation_id {correlation_id!r}")
 
@@ -1888,8 +1888,8 @@ class PluginPlatform(PluginServices):
         )
 
         try:
-            await self._validate_http_target(manifest, poll_url)
-            response = await self._http_request(
+            await self.validate_http_target(manifest, poll_url)
+            response = await self.http_request(
                 operation.method,
                 poll_url,
                 payload_bytes,
@@ -1956,9 +1956,9 @@ class PluginPlatform(PluginServices):
         correlation_id in the payload, and updates the submission record.
         """
         self._refresh_runtime_state()
-        record = self._require_enabled(plugin_id)
+        record = self.require_enabled(plugin_id)
         manifest = record.loaded_manifest
-        if not self._has_capability(record, PluginCapability.REMOTE_CALLBACKS_RECEIVE):
+        if not self.has_plugin_capability(record, PluginCapability.REMOTE_CALLBACKS_RECEIVE):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
                 f"{PluginCapability.REMOTE_CALLBACKS_RECEIVE.value}"
@@ -2072,13 +2072,13 @@ class PluginPlatform(PluginServices):
         correlation_id = extracted["correlation_id"]
         external_job_id = extracted["external_job_id"]
 
-        if correlation_id and correlation_id in self._submissions:
-            correlated_submission = self._submissions[str(correlation_id)]
+        if correlation_id and correlation_id in self.submissions:
+            correlated_submission = self.submissions[str(correlation_id)]
         elif external_job_id:
             ext_id = str(external_job_id)
             corr_id = self._external_id_index.get(ext_id)
             if corr_id:
-                correlated_submission = self._submissions.get(corr_id)
+                correlated_submission = self.submissions.get(corr_id)
 
         # Update submission status based on lifecycle event
         if correlated_submission and lifecycle_event:
@@ -2116,7 +2116,7 @@ class PluginPlatform(PluginServices):
 
     def get_remote_delegation_info(self, plugin_id: str) -> dict[str, Any] | None:
         """Return the remote delegation configuration for a plugin."""
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         manifest = record.manifest
         if manifest is None or manifest.remote_delegation is None:
             return None
@@ -2134,7 +2134,7 @@ class PluginPlatform(PluginServices):
     ) -> list[dict[str, Any]]:
         """Return recent remote submission records for operator visibility."""
         self._refresh_runtime_state()
-        items = list(self._submissions.values())
+        items = list(self.submissions.values())
         if plugin_id is not None:
             items = [s for s in items if s.plugin_id == plugin_id]
         items.sort(key=lambda s: s.created_at, reverse=True)
@@ -2143,7 +2143,7 @@ class PluginPlatform(PluginServices):
     def get_remote_submission(self, correlation_id: str) -> dict[str, Any] | None:
         """Get a single submission record by correlation ID."""
         self._refresh_runtime_state()
-        rec = self._submissions.get(correlation_id)
+        rec = self.submissions.get(correlation_id)
         return rec.to_dict() if rec else None
 
     # ── Event dispatch ────────────────────────────────────────────────────
@@ -2182,7 +2182,7 @@ class PluginPlatform(PluginServices):
         scope_kind: str,
         scope_name: str,
     ) -> str:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         return self.secrets.create_secret(plugin_id, scope_kind, scope_name)
 
     def rotate_secret(
@@ -2191,7 +2191,7 @@ class PluginPlatform(PluginServices):
         scope_kind: str,
         scope_name: str,
     ) -> str:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         return self.secrets.rotate_secret(plugin_id, scope_kind, scope_name)
 
     def set_secret(
@@ -2201,7 +2201,7 @@ class PluginPlatform(PluginServices):
         scope_name: str,
         raw_secret: str,
     ) -> None:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         self.secrets.set_secret(plugin_id, scope_kind, scope_name, raw_secret)
 
     def list_secrets(self, plugin_id: str) -> list[dict[str, Any]]:
@@ -2210,7 +2210,7 @@ class PluginPlatform(PluginServices):
     # ── State operations ──────────────────────────────────────────────────
 
     def get_state(self, plugin_id: str, key: str) -> Any | None:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         return self.state.get(plugin_id, key)
 
     def set_state(
@@ -2222,7 +2222,7 @@ class PluginPlatform(PluginServices):
         actor: str = "plugin",
         reason: str = "",
     ) -> None:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         self.state.set(plugin_id, key, value, actor=actor, reason=reason)
 
     def delete_state(
@@ -2233,7 +2233,7 @@ class PluginPlatform(PluginServices):
         actor: str = "plugin",
         reason: str = "",
     ) -> bool:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         return self.state.delete(plugin_id, key, actor=actor, reason=reason)
 
     def list_state(self, plugin_id: str) -> list[dict[str, Any]]:
@@ -2276,14 +2276,14 @@ class PluginPlatform(PluginServices):
         self,
         plugin_id: str,
     ) -> dict[str, Any]:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         session = self.runtime_store.get_session(plugin_id)
         registration = self.runtime_store.get_registration(plugin_id)
         owner = self._runtime_owner_status()
         return {
             "plugin_id": plugin_id,
             "runtime_started": self._runtime_available(),
-            "runtime_owned_here": self._runtime_started,
+            "runtime_owned_here": self.runtime_started,
             "runtime_owner": owner,
             "supervisor_count": len(self._supervisor_tasks.get(plugin_id, [])),
             "websocket_connected": bool(session.connected) if session else False,
@@ -2307,7 +2307,7 @@ class PluginPlatform(PluginServices):
         errored = 0
         per_plugin: dict[str, dict[str, int]] = {}
 
-        for rec in self._submissions.values():
+        for rec in self.submissions.values():
             total += 1
             pid = rec.plugin_id
             if pid not in per_plugin:
@@ -2327,7 +2327,7 @@ class PluginPlatform(PluginServices):
             if rec.last_error:
                 errored += 1
 
-        if self._runtime_started:
+        if self.runtime_started:
             supervised_plugins = list(self._supervisor_tasks.keys())
         elif self._runtime_available():
             supervised_plugins = [
@@ -2340,7 +2340,7 @@ class PluginPlatform(PluginServices):
 
         return {
             "runtime_started": self._runtime_available(),
-            "runtime_owned_here": self._runtime_started,
+            "runtime_owned_here": self.runtime_started,
             "runtime_owner": self._runtime_owner_status(),
             "supervised_plugins": supervised_plugins,
             "submissions": {
@@ -2353,17 +2353,17 @@ class PluginPlatform(PluginServices):
         }
 
     def get_websocket_session(self, plugin_id: str) -> dict[str, Any] | None:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         session = self.runtime_store.get_session(plugin_id)
         return session.to_dict() if session is not None else None
 
     def get_callback_registration_status(self, plugin_id: str) -> dict[str, Any] | None:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         registration = self.runtime_store.get_registration(plugin_id)
         return registration.to_dict() if registration is not None else None
 
     async def re_register_callbacks(self, plugin_id: str) -> dict[str, Any]:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         record = await self._ensure_callback_registration(plugin_id, force=True)
         return (
             record.to_dict()
@@ -2379,11 +2379,11 @@ class PluginPlatform(PluginServices):
         plugin_id: str,
         correlation_id: str,
     ) -> dict[str, Any]:
-        self._require_known(plugin_id)
+        self.require_known(plugin_id)
         return await self.poll_remote_job_status(plugin_id, correlation_id)
 
     async def replay_websocket_backlog(self, plugin_id: str) -> dict[str, Any]:
-        record = self._require_known(plugin_id)
+        record = self.require_known(plugin_id)
         manifest = record.manifest
         if manifest is None or manifest.remote_delegation is None:
             raise ValueError(
@@ -2408,7 +2408,7 @@ class PluginPlatform(PluginServices):
 
     def _persist_submission_record(self, rec: RemoteSubmissionRecord) -> None:
         rec.touch()
-        self._submissions[rec.correlation_id] = rec
+        self.submissions[rec.correlation_id] = rec
         if rec.external_job_id:
             self._external_id_index[rec.external_job_id] = rec.correlation_id
         if rec.local_job_id:
@@ -2433,7 +2433,7 @@ class PluginPlatform(PluginServices):
         return getattr(rd.operations, action, None)
 
     def _plugin_worker_identity(self, plugin_id: str) -> tuple[str, str]:
-        instance_id = str(getattr(self._backend, "instance_id", "plugin-runtime"))
+        instance_id = str(getattr(self.backend, "instance_id", "plugin-runtime"))
         worker_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{plugin_id}:{instance_id}"))
         worker_name = f"{plugin_id}@{instance_id}"[:120]
         return worker_id, worker_name
@@ -2454,8 +2454,8 @@ class PluginPlatform(PluginServices):
         rd = manifest.remote_delegation
         if rd is None or rd.auth_export is None:
             return {}
-        record = self._require_enabled(plugin_id)
-        if not self._has_capability(record, PluginCapability.AUTH_CREDENTIALS_EXPORT):
+        record = self.require_enabled(plugin_id)
+        if not self.has_plugin_capability(record, PluginCapability.AUTH_CREDENTIALS_EXPORT):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
                 f"{PluginCapability.AUTH_CREDENTIALS_EXPORT.value}"
@@ -2473,7 +2473,7 @@ class PluginPlatform(PluginServices):
         from ultima_scraper_backend.api.dependencies import get_backend_manager
 
         backend_manager = get_backend_manager()
-        account = backend_manager._find_account(site, auth_id)
+        account = backend_manager.find_account(site, auth_id)
         if account is None:
             raise ValueError(
                 f"Delegated auth export could not find auth_id={auth_id} for site {site!r}"
@@ -2489,8 +2489,8 @@ class PluginPlatform(PluginServices):
         rd = manifest.remote_delegation
         if rd is None or rd.auth_import is None:
             return {}
-        record = self._require_enabled(plugin_id)
-        if not self._has_capability(record, PluginCapability.AUTH_CREDENTIALS_IMPORT):
+        record = self.require_enabled(plugin_id)
+        if not self.has_plugin_capability(record, PluginCapability.AUTH_CREDENTIALS_IMPORT):
             raise PermissionError(
                 f"Plugin {plugin_id!r} does not have "
                 f"{PluginCapability.AUTH_CREDENTIALS_IMPORT.value}"
@@ -2711,7 +2711,7 @@ class PluginPlatform(PluginServices):
                     continue
                 headers[str(header_name)] = self._stringify_mapping_value(header_value)
         url = self._resolve_remote_endpoint(
-            self.configured_url((self.registry.get(plugin_id) or self._require_known(plugin_id)).loaded_manifest, rd.external_system_url, rd.external_system_url_setting).rstrip("/") if rd.external_system_url else "",
+            self.configured_url((self.registry.get(plugin_id) or self.require_known(plugin_id)).loaded_manifest, rd.external_system_url, rd.external_system_url_setting).rstrip("/") if rd.external_system_url else "",
             operation.endpoint,
             path_params,
         )
@@ -2882,7 +2882,7 @@ class PluginPlatform(PluginServices):
         correlation_id = self._correlation_for_external_job(external_job_id)
         if correlation_id is None:
             return
-        rec = self._submissions.get(correlation_id)
+        rec = self.submissions.get(correlation_id)
         if rec is None or rec.plugin_id != plugin_id:
             return
         rec.last_outbound_command = {
@@ -3011,8 +3011,8 @@ class PluginPlatform(PluginServices):
                 content_type=True,
                 auth_scope=cfg.auth_scope,
             )
-            await self._validate_http_target(manifest, endpoint)
-            response = await self._http_request(
+            await self.validate_http_target(manifest, endpoint)
+            response = await self.http_request(
                 cfg.method,
                 endpoint,
                 payload_bytes,
@@ -3046,7 +3046,7 @@ class PluginPlatform(PluginServices):
         if manifest is None or rd is None:
             return
 
-        if record is None or not self._has_capability(
+        if record is None or not self.has_plugin_capability(
             record, PluginCapability.REMOTE_JOBS_SUBMIT
         ):
             return
@@ -3089,7 +3089,7 @@ class PluginPlatform(PluginServices):
         now = datetime.now(UTC)
         stale_ids: list[str] = []
 
-        for rec in list(self._submissions.values()):
+        for rec in list(self.submissions.values()):
             if rec.plugin_id != plugin_id:
                 continue
             if rec.status in _TERMINAL_SUBMISSION_STATES:
@@ -3188,8 +3188,8 @@ class PluginPlatform(PluginServices):
                 },
             )
         )
-        await self._validate_http_target(manifest, url)
-        response = await self._http_request(
+        await self.validate_http_target(manifest, url)
+        response = await self.http_request(
             rd.operations.claim.method,
             url,
             payload_bytes,
@@ -3230,14 +3230,14 @@ class PluginPlatform(PluginServices):
         correlation_id: str | None = None,
         response_mapping: Any | None = None,
     ) -> dict[str, Any]:
-        record = self._require_enabled(plugin_id)
+        record = self.require_enabled(plugin_id)
         manifest = record.loaded_manifest
         rd = manifest.remote_delegation
         if rd is None or rd.executor_mapping is None:
             raise ValueError(
                 f"Plugin {plugin_id!r} has no executor_mapping for remote execution"
             )
-        if self._backend is None or getattr(self._backend, "redis", None) is None:
+        if self.backend is None or getattr(self.backend, "redis", None) is None:
             raise RuntimeError(
                 "Native execution bridge requires an attached backend with Redis"
             )
@@ -3277,11 +3277,11 @@ class PluginPlatform(PluginServices):
         if correlation_id is None:
             correlation_id = _next_correlation_id()
 
-        existing: RemoteSubmissionRecord | None = self._submissions.get(correlation_id)
+        existing: RemoteSubmissionRecord | None = self.submissions.get(correlation_id)
         if existing is None and external_job_id:
             existing_corr = self._correlation_for_external_job(external_job_id)
             if existing_corr:
-                existing = self._submissions.get(existing_corr)
+                existing = self.submissions.get(existing_corr)
 
         if existing is not None and existing.local_job_id:
             return existing.to_dict()
@@ -3320,12 +3320,12 @@ class PluginPlatform(PluginServices):
                 native_job.metadata.setdefault("external_job_id", external_job_id)
             native_job.metadata.setdefault("remote_integration_id", rd.integration_id)
 
-            job_manager = JobManager(self._backend.redis)
+            job_manager = JobManager(self.backend.redis)
             backend_id = (
                 None
-                if getattr(self._backend, "distributed_mode", False)
+                if getattr(self.backend, "distributed_mode", False)
                 else getattr(
-                    self._backend,
+                    self.backend,
                     "instance_id",
                     None,
                 )
@@ -3342,7 +3342,7 @@ class PluginPlatform(PluginServices):
             await job_manager.activate_job(
                 native_job,
                 distributed_mode=bool(
-                    getattr(self._backend, "distributed_mode", False)
+                    getattr(self.backend, "distributed_mode", False)
                 ),
                 backend_id=backend_id,
             )
@@ -3411,7 +3411,7 @@ class PluginPlatform(PluginServices):
         raw_body: bytes,
         headers: dict[str, str],
     ) -> None:
-        record = self._require_enabled(plugin_id)
+        record = self.require_enabled(plugin_id)
         manifest = record.loaded_manifest
         handler = next(
             (cb for cb in manifest.callbacks if cb.handler_id == handler_id), None
@@ -3507,7 +3507,7 @@ class PluginPlatform(PluginServices):
         correlation_id = self.local_job_index.get(job_id)
         if correlation_id is None:
             return
-        rec = self._submissions.get(correlation_id)
+        rec = self.submissions.get(correlation_id)
         if rec is None:
             return
         await self.apply_local_job_event(rec, normalized)
@@ -3544,7 +3544,7 @@ class PluginPlatform(PluginServices):
             or rd is None
             or rd.role not in ("executor", "bidirectional")
             or record is None
-            or not self._has_capability(record, PluginCapability.REMOTE_JOBS_EXECUTE)
+            or not self.has_plugin_capability(record, PluginCapability.REMOTE_JOBS_EXECUTE)
         ):
             return
 
@@ -3746,7 +3746,7 @@ class PluginPlatform(PluginServices):
             if mapping is not None:
                 self.receive_remote_callback(plugin_id, mapping.handler_id, payload)
 
-    def _require_enabled(self, plugin_id: str) -> PluginRecord:
+    def require_enabled(self, plugin_id: str) -> PluginRecord:
         if self.is_uninstalled(plugin_id):
             raise PermissionError('Plugin is uninstalled')
         self._sync_persisted_configuration()
@@ -3759,7 +3759,7 @@ class PluginPlatform(PluginServices):
             )
         return record
 
-    def _require_known(self, plugin_id: str) -> PluginRecord:
+    def require_known(self, plugin_id: str) -> PluginRecord:
         self._sync_catalog_from_repository()
         record = self.registry.get(plugin_id)
         if record is None:
@@ -3772,15 +3772,15 @@ class PluginPlatform(PluginServices):
 
     def _present_manifest_ids(self) -> set[str]:
         """Return plugin directories that currently contain a manifest file."""
-        if not self._plugins_dir.is_dir():
+        if not self.plugins_dir.is_dir():
             return set()
         present: set[str] = set()
         try:
-            children = list(self._plugins_dir.iterdir())
+            children = list(self.plugins_dir.iterdir())
         except OSError:
             logger.warning(
                 "Could not inspect plugin catalog directory %s",
-                self._plugins_dir,
+                self.plugins_dir,
                 exc_info=True,
             )
             return present

@@ -236,7 +236,7 @@ def select_download_destination(
 
 def select_user_destination(
     *,
-    user_id: int,
+    user_id: int | None,
     usernames: Iterable[str],
     site_name: str,
     user_manager: object | None,

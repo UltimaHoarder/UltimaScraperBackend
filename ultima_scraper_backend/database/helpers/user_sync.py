@@ -14,7 +14,6 @@ from typing import Any, Protocol, cast
 
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session as SASession
 from sqlmodel import Session, select
 from ultima_scraper_api import user_types
 from ultima_scraper_db_archive import (
@@ -243,8 +242,7 @@ def record_user_alias(
         ):
             return False
 
-    real_session = isinstance(session, SASession)
-    with session.no_autoflush if real_session else contextlib.nullcontext():
+    with session.no_autoflush:
         existing_alias = session.exec(
             select(UserAliasModel).where(
                 UserAliasModel.user_id == user_id,
@@ -254,7 +252,7 @@ def record_user_alias(
         if existing_alias is not None:
             return False
 
-        if real_session and session.get_bind().dialect.name == "postgresql":
+        if session.get_bind().dialect.name == "postgresql":
             # An immediate upsert handles concurrent refreshes as well as
             # repeated aliases in a deferred writer batch. A new user must
             # exist for the FK, but unrelated profile rows remain deferred.
@@ -262,7 +260,7 @@ def record_user_alias(
                 if isinstance(pending, UserModel) and pending.id == user_id:
                     session.flush([pending])
                     break
-            inserted = session.execute(
+            inserted = session.exec(
                 pg_insert(UserAliasModel)
                 .values(user_id=user_id, username=candidate)
                 .on_conflict_do_nothing(index_elements=["user_id", "username"])
@@ -329,32 +327,32 @@ async def read_profile_fields(user: ProfileSource) -> _ProfileFields:
     # the site's own id as ``uid``.
     external_id = _coerce_str(getattr(user, "uid", None))
 
-    username = _coerce_str(await _get_value(user, "username"))
-    name = _coerce_str(await _get_value(user, "name", "displayName"))
-    bio = _coerce_str(await _get_value(user, "about", "bio", "rawAbout"))
+    username = _coerce_str(await user_attribute_value(user, "username"))
+    name = _coerce_str(await user_attribute_value(user, "name", "displayName"))
+    bio = _coerce_str(await user_attribute_value(user, "about", "bio", "rawAbout"))
 
     price = _coerce_float(
-        await _get_value(user, "subscribePrice", "subscription_price")
+        await user_attribute_value(user, "subscribePrice", "subscription_price")
     )
-    post_count = _coerce_int(await _get_value(user, "postsCount", "posts_count"))
-    media_count = _coerce_int(await _get_value(user, "mediasCount", "medias_count"))
-    image_count = _coerce_int(await _get_value(user, "photosCount", "photos_count"))
-    video_count = _coerce_int(await _get_value(user, "videosCount", "videos_count"))
+    post_count = _coerce_int(await user_attribute_value(user, "postsCount", "posts_count"))
+    media_count = _coerce_int(await user_attribute_value(user, "mediasCount", "medias_count"))
+    image_count = _coerce_int(await user_attribute_value(user, "photosCount", "photos_count"))
+    video_count = _coerce_int(await user_attribute_value(user, "videosCount", "videos_count"))
 
     avatar_url = _coerce_str(
-        await _get_value(user, "avatar", "avatarUrl", "avatar_url")
+        await user_attribute_value(user, "avatar", "avatarUrl", "avatar_url")
     )
     header_url = _coerce_str(
-        await _get_value(user, "header", "headerUrl", "banner")
+        await user_attribute_value(user, "header", "headerUrl", "banner")
     )
-    location = _coerce_str(await _get_value(user, "location"))
-    website = _normalize_website_url(_coerce_str(await _get_value(user, "website")))
-    promotion = bool(await _get_value(user, "promotions"))
+    location = _coerce_str(await user_attribute_value(user, "location"))
+    website = _normalize_website_url(_coerce_str(await user_attribute_value(user, "website")))
+    promotion = bool(await user_attribute_value(user, "promotions"))
 
     balance = _coerce_float(
-        await _get_value(user, "credit_balance", "creditBalance", "balance")
+        await user_attribute_value(user, "credit_balance", "creditBalance", "balance")
     )
-    performer = _coerce_bool(await _get_value(user, "is_performer", "performer"))
+    performer = _coerce_bool(await user_attribute_value(user, "is_performer", "performer"))
     if performer is None and hasattr(user, "is_performer"):
         performer_value: object = getattr(user, "is_performer", None)
         if callable(performer_value):
@@ -362,12 +360,12 @@ async def read_profile_fields(user: ProfileSource) -> _ProfileFields:
             if isinstance(performer_result, bool):
                 performer = performer_result
 
-    is_active = _coerce_bool(await _get_value(user, "is_active", "active"))
+    is_active = _coerce_bool(await user_attribute_value(user, "is_active", "active"))
     if is_active is None:
         is_active = True
 
     join_date = _coerce_datetime(
-        await _get_value(user, "join_date", "joinDate", "joined_at", "joinedAt")
+        await user_attribute_value(user, "join_date", "joinDate", "joined_at", "joinedAt")
     )
     return _ProfileFields(
         user_id=user_id,
@@ -423,7 +421,7 @@ async def sync_user_from_api(
     active_session: Session | None = None
     owns_session = False
     observed_aliases = tuple(
-        alias.replace("\x00", "") if isinstance(alias, str) else alias
+        alias.replace("\x00", "")
         for alias in observed_aliases
     )
     payload_started = time.perf_counter()
@@ -705,7 +703,7 @@ async def sync_authed_user_from_api(
     return await sync_user_from_api(db_manager, cast(user_types, user_obj), site=site)
 
 
-async def _get_value(user: object, *attrs: str) -> object | None:
+async def user_attribute_value(user: object, *attrs: str) -> object | None:
     for attr in attrs:
         if not hasattr(user, attr):
             continue

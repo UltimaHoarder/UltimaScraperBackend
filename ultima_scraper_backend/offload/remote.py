@@ -40,7 +40,7 @@ class RemoteStore:
     kept_root: str | None = None
     kept_relative_path: str | None = None
     # All of the performer's other folders on the owner, (root, relative path).
-    kept_folders: list[tuple[str, str]] = field(default_factory=list)
+    kept_folders: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
 
     def holds(self, local_path: str | Path) -> bool:
         return Path(local_path).is_relative_to(self.local_root)
@@ -93,7 +93,7 @@ class Offload:
         self.clients = clients
 
     async def destination(self, **request: Any) -> RemoteStore:
-        errors = []
+        errors: list[str] = []
         for client in self.clients:
             try:
                 answer = await client.destination(**request)
@@ -119,7 +119,7 @@ class Offload:
                 kept_root=answer.get("kept_root"),
                 kept_relative_path=answer.get("kept_relative_path"),
                 kept_folders=[
-                    (folder["root"], folder["relative_path"]) for folder in answer.get("kept_folders") or []
+                    (folder["root"], folder["relative_path"]) for folder in answer.get("kept_folders") or ()
                 ],
             )
         raise OffloadError("No backend can keep these files: " + "; ".join(errors or ["none reachable"]))

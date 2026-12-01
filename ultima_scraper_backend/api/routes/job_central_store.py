@@ -6,15 +6,16 @@ import json
 import logging
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 from ...job_system import JobStatus, Task, TaskType
 from ...job_system.payloads import ScrapeTaskPayload
 from ...job_system.resources import (
     task_insert_max_bytes as _central_task_insert_max_bytes,
 )
+from ...sites import supported_site_title
 from .job_schemas import TaskDetail
-from .job_template_requests import SupportedSiteName, normalize_site_name
+from .job_template_requests import SupportedSiteName
 from .job_views import (
     ACTIVE_LIVE_JOB_STATUSES,
     ACTIVE_MATERIALIZATION_STATUSES,
@@ -108,13 +109,13 @@ def restore_central_ghost_jobs_sync(job_statuses: Mapping[str, str]) -> None:
 
 
 def normalize_supported_site_name(site: object) -> SupportedSiteName:
-    return cast(SupportedSiteName, normalize_site_name(str(site)))
+    return supported_site_title(str(site))
 
 
 CENTRAL_TASK_INSERT_BATCH_SIZE = 1000
 
 
-def _task_to_central_row(job_id: str, task: Task) -> dict[str, Any]:
+def encode_central_task_row(job_id: str, task: Task) -> dict[str, Any]:
     task_type_value = enum_value(task.task_type)
     if (
         task.task_type == TaskType.SCRAPE
@@ -154,7 +155,7 @@ def central_task_row_batches(
     rows: list[dict[str, Any]] = []
     used = 0
     for task in tasks:
-        row = _task_to_central_row(job_id, task)
+        row = encode_central_task_row(job_id, task)
         size = sum(len(str(value).encode("utf-8")) for value in row.values() if value is not None)
         if size > limit:
             raise TaskPayloadBudgetExceeded(task.task_id, size, limit, phase="SQL input insert")
@@ -256,12 +257,11 @@ def purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
     """Purge tasks in bounded batches with intermediate commits to avoid locking."""
     import time
 
-    from sqlalchemy import CursorResult, text
     from sqlalchemy import delete as sql_delete
+    from sqlalchemy import text
     from sqlmodel import select as sql_select
     from ultima_scraper_db_archive.global_db import CentralTaskModel, global_session
 
-    from ...helpers.errors import UnsupportedObjectError
 
     total_deleted = 0
     query = text("""
@@ -282,9 +282,7 @@ def purge_job_tasks_sync(job_id: str, batch_size: int = 25000) -> int:
             drop_history_partition(session, job_id, "job_tasks", allow_orphan=True)
             try:
                 with session.begin_nested():
-                    result = session.execute(query, {"job_id": job_id, "limit": batch_size})
-                    if not isinstance(result, CursorResult):
-                        raise UnsupportedObjectError("A DELETE did not return a CursorResult")
+                    result = session.connection().execute(query, {"job_id": job_id, "limit": batch_size})
                     count = result.rowcount
             except Exception:
                 logger.debug("Ignoring a failure in purge_job_tasks_sync", exc_info=True)

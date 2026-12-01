@@ -63,7 +63,7 @@ class DurableDeliveryRuntime:
     async def enqueue(self, event: dict[str, Any]) -> None:
         event = {**event, "event_id": str(event.get("event_id") or uuid4().hex)}
         for record in self.platform.registry.list_enabled():
-            if not self.platform._has_capability(record, PluginCapability.EVENTS_READ):
+            if not self.platform.has_plugin_capability(record, PluginCapability.EVENTS_READ):
                 continue
             await run_database_call(
                 self.repository.enqueue_deliveries,
@@ -80,7 +80,7 @@ class DurableDeliveryRuntime:
         behind = False
         for record in self.platform.registry.list_enabled():
             manifest = record.loaded_manifest
-            if not self.platform._has_capability(record, PluginCapability.EVENTS_READ):
+            if not self.platform.has_plugin_capability(record, PluginCapability.EVENTS_READ):
                 continue
             lease = await run_database_call(
                 self.repository.acquire_lease,
@@ -147,7 +147,7 @@ class DurableDeliveryRuntime:
                             self.platform.local_job_index.get(job_id) if job_id else None
                         )
                         correlation = (
-                            self.platform._submissions.get(correlation_id)
+                            self.platform.submissions.get(correlation_id)
                             if correlation_id is not None
                             else None
                         )
@@ -189,7 +189,7 @@ class DurableDeliveryRuntime:
 
     async def consume_loop(self) -> None:
         maintenance_at = 0.0
-        while self.platform._runtime_started:
+        while self.platform.runtime_started:
             behind = False
             try:
                 behind = await self.consume_once()
@@ -209,7 +209,7 @@ class DurableDeliveryRuntime:
             records = records[offset:] + records[:offset]
             self._delivery_offset += 1
         for record in records:
-            if not self.platform._has_capability(record, PluginCapability.EVENTS_READ):
+            if not self.platform.has_plugin_capability(record, PluginCapability.EVENTS_READ):
                 continue
             item = await run_database_call(
                 self.repository.claim_delivery,
@@ -219,7 +219,7 @@ class DurableDeliveryRuntime:
             if item is None:
                 continue
             manifest = load_manifest_from_dict(
-                self.repository._decode(item["manifest_json"])
+                self.repository.decode_payload(item["manifest_json"])
             )
             target = next(
                 (
@@ -239,9 +239,9 @@ class DurableDeliveryRuntime:
                 )
                 # Approval is checked against current policy as well as the
                 # pinned version; an upgrade cannot resurrect revoked access.
-                await self.platform._validate_http_target(record.loaded_manifest, url)
+                await self.platform.validate_http_target(record.loaded_manifest, url)
                 self.platform.require_outbound_scope(record.plugin_id, url)
-                payload = self.repository._decode(item["payload_json"])
+                payload = self.repository.decode_payload(item["payload_json"])
                 payload.pop("delivery_id", None)
                 envelope = EventEnvelope(delivery_id=item["delivery_id"], **payload)
                 attempt = await self.platform.delivery.deliver(
@@ -282,7 +282,7 @@ class DurableDeliveryRuntime:
         return False
 
     async def delivery_loop(self) -> None:
-        while self.platform._runtime_started:
+        while self.platform.runtime_started:
             try:
                 worked = await self.deliver_once()
             except Exception:

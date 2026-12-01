@@ -13,7 +13,7 @@ from anyio import CancelScope
 from ultima_scraper_core.processes import finish_owned
 
 from ..database.threads import run_database_call
-from .ledger import _dump
+from .ledger import compact_json
 
 if TYPE_CHECKING:
     from ..workers.worker_pool import Worker
@@ -58,7 +58,7 @@ class LifecycleBatcher:
         if kind not in {"checkpoint", "finish"}:
             raise ValueError("Unknown lifecycle operation")
         started = time.monotonic()
-        size = len(_dump({**request, "ordinal": 0})) + 32
+        size = len(compact_json({**request, "ordinal": 0})) + 32
         if size > self.capacity_bytes:
             raise ValueError("Lifecycle request exceeds its queue byte budget")
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()

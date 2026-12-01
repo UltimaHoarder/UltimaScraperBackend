@@ -27,17 +27,17 @@ def mps_proxy_connection_limit(configured: object) -> int:
     """MPS keeps an eight-slot budget when network connections are unlimited."""
     return configured if isinstance(configured, int) and configured > 0 else 8
 
-_CACHED_GEO_MAP: dict[str, str] = {}
-_CACHED_GEO_MAP_AT: float = 0.0
+_geo_map_cache: dict[str, str] = {}
+_geo_map_cached_at: float = 0.0
 _GEO_MAP_CACHE_TTL: float = 60.0
 
 
 def get_cached_proxy_geo_map(*, db_session: Session | None = None) -> dict[str, str]:
     """Return an in-memory cached mapping of proxy_url -> uppercase country_code."""
-    global _CACHED_GEO_MAP, _CACHED_GEO_MAP_AT
+    global _geo_map_cache, _geo_map_cached_at
     now = time.monotonic()
-    if _CACHED_GEO_MAP_AT and (now - _CACHED_GEO_MAP_AT) < _GEO_MAP_CACHE_TTL:
-        return _CACHED_GEO_MAP
+    if _geo_map_cached_at and (now - _geo_map_cached_at) < _GEO_MAP_CACHE_TTL:
+        return _geo_map_cache
     try:
         from ..helpers.ip_geolocation import get_geolocation_service
         from ..usapi_initializer import resolve_proxy_url
@@ -72,13 +72,13 @@ def get_cached_proxy_geo_map(*, db_session: Session | None = None) -> dict[str, 
             if resolved:
                 geo_map.setdefault(resolved, country)
                 geo_map.setdefault(resolved.rstrip("/"), country)
-        _CACHED_GEO_MAP = geo_map
-        _CACHED_GEO_MAP_AT = now
-        return _CACHED_GEO_MAP
+        _geo_map_cache = geo_map
+        _geo_map_cached_at = now
+        return _geo_map_cache
     except Exception:
         if db_session is not None:
             raise
-        return _CACHED_GEO_MAP
+        return _geo_map_cache
 
 
 def group_mps_proxy_countries(

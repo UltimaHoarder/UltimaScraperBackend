@@ -338,7 +338,7 @@ def build_temp_merge_path(dest_path: Path) -> Path:
     return dest_path.with_name(dest_path.name + ".tmp")
 
 
-def _merge_parts_sync(
+def merge_parts_sync(
     dest_path: Path, part_paths: list[Path], buffer_size: int
 ) -> None:
     temp_dest_path = build_temp_merge_path(dest_path)
@@ -1204,7 +1204,7 @@ class DownloadManager:
         try:
             buffer_size = self.resource_manager.get_current_buffer_size()
             await asyncio.to_thread(
-                _merge_parts_sync, dest_path, part_paths, buffer_size
+                merge_parts_sync, dest_path, part_paths, buffer_size
             )
             return True
 

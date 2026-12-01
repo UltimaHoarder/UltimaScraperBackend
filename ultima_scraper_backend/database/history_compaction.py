@@ -35,6 +35,7 @@ from sqlalchemy import CursorResult, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from ..helpers.awaitables import resolved
 from .job_partitions import partition_name
 
 if TYPE_CHECKING:
@@ -385,9 +386,9 @@ async def run_history_compaction_cycle(redis_manager: RedisManager) -> int:
     # Runs with queued writer commands may still resolve through their history.
     protected = await pending_run_ids(redis_manager)
     counts = await run_database_call(compact_finished_history, protected_run_ids=protected)
-    await redis_manager.client.hset(
+    await resolved(redis_manager.client.hset(
         STATUS_KEY,
         mapping={**{key: str(value) for key, value in counts.items()},
                  "updated_at": str(time.time())},
-    )
+    ))
     return counts["compacted"]

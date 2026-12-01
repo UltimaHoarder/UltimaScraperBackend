@@ -40,7 +40,7 @@ class Owner:
 
 async def find_owners(redis: Any, *, self_id: str, cluster_id: str | None) -> list[Owner]:
     """Other running backends in this cluster that can be reached and pinned."""
-    owners = []
+    owners: list[Owner] = []
     for entry in await read_presence(redis):
         backend_id = str(entry.get("backend_id"))
         api_url, fingerprint = entry.get("api_url"), entry.get("tls_fingerprint")

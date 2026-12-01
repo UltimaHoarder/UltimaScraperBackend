@@ -13,11 +13,12 @@ being planned when the job is created.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterable, AsyncIterator, Iterable
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, AsyncIterable, Iterable
 from typing import Any
 
-from ..helpers.json_values import is_mapping
+from ..helpers.attributes import bound_method
+from ..helpers.json_values import is_item_collection, is_mapping
+from ..sites import supported_site_title
 from .models import Task, TaskType
 from .payloads import ScrapeTaskPayload
 
@@ -63,7 +64,7 @@ def subscription_price(subscription: Any) -> float:
     if is_mapping(by_data):
         values: list[object] = [by_data.get("price"), by_data.get("regularPrice")]
         periods = by_data.get("subscribes")
-        if isinstance(periods, Iterable) and not isinstance(periods, (str, bytes)):
+        if is_item_collection(periods):
             for period in periods:
                 if is_mapping(period):
                     values += [period.get("price"), period.get("regularPrice")]
@@ -112,21 +113,27 @@ class PaidSubscriptionCollector:
         if self.performers.get(user_id) is None:
             self.performers[user_id] = username
 
-    def watch(self, subscriptions: Any) -> Any:
+    def watch(
+        self, subscriptions: AsyncIterable[Any] | Iterable[Any] | None
+    ) -> AsyncGenerator[Any] | list[Any]:
         """``subscriptions`` as given, observing each item on the way through."""
         if isinstance(subscriptions, AsyncIterable):
             return self._watch_stream(subscriptions)
-        items = list(subscriptions or [])
+        items = list(subscriptions or ())
         for subscription in items:
             self.observe(subscription)
         return items
 
-    async def _watch_stream(self, subscriptions: AsyncIterable[Any]) -> AsyncIterator[Any]:
-        source = subscriptions if hasattr(subscriptions, "aclose") else _iterate(subscriptions)
-        async with aclosing(source) as items:  # type: ignore[type-var]
-            async for subscription in items:
+    async def _watch_stream(self, subscriptions: AsyncIterable[Any]) -> AsyncGenerator[Any]:
+        try:
+            async for subscription in subscriptions:
                 self.observe(subscription)
                 yield subscription
+        finally:
+            # Close the source stream too when the consumer stops early.
+            close = bound_method(subscriptions, "aclose")
+            if close is not None:
+                await close()
 
     def message_tasks(self, planner: Task) -> list[Task]:
         """A messages scrape per paid performer, each followed by its download."""
@@ -142,7 +149,7 @@ class PaidSubscriptionCollector:
         for user_id, username in self.performers.items():
             scrape = build_task(
                 TaskType.SCRAPE,
-                site_name=planner.site_name,
+                site_name=supported_site_title(planner.site_name),
                 user_id=user_id,
                 user_username=username or f"u{user_id}",
                 content_type=ContentType.MESSAGES,
@@ -158,11 +165,6 @@ class PaidSubscriptionCollector:
                     download.payload.ignore_space_requirements = ignore_space
                 tasks.append(download)
         return tasks
-
-
-async def _iterate(values: AsyncIterable[Any]) -> AsyncIterator[Any]:
-    async for value in values:
-        yield value
 
 
 def build_paid_subscription_messages_task(

@@ -26,6 +26,7 @@ from ..database.write_queue import (
     stable_command_id,
 )
 from ..helpers.json_values import is_dict
+from ..helpers.validation import is_nonnegative_int, is_positive_int
 from ..redis.client import RedisManager
 from . import mps_attempt, ordinary_edit, recovery_scripts, retention
 from .models import (
@@ -231,7 +232,7 @@ def _task_progress_values(task: Task) -> tuple[int, int | None, str | None]:
     return items_processed, items_total, error_message
 
 
-def _task_to_central_row(task: Task, job_id: str) -> dict[str, Any]:
+def task_to_central_row(task: Task, job_id: str) -> dict[str, Any]:
     """Map a Redis-backed Task dataclass onto a CentralTaskModel row dict."""
 
     return {
@@ -348,6 +349,19 @@ class TaskPageResult:
     next_cursor: str | None
     has_more: bool
     scanned_count: int
+
+
+def default_task_input_limits() -> tuple[int, int]:
+    """``JobStorage.task_input_limits()`` for a writer at its configured command size."""
+    return (
+        positive_int_env("ULTIMA_JOB_TASK_INPUT_BATCH_SIZE", JobStorage.DEFAULT_WRITE_BATCH_SIZE),
+        positive_int_env(
+            "ULTIMA_JOB_TASK_INPUT_MAX_BYTES",
+            positive_int_env(
+                "ULTIMA_DATABASE_WRITE_MAX_COMMAND_BYTES", DatabaseWriteClient.MAX_COMMAND_BYTES
+            ),
+        ),
+    )
 
 
 class JobStorage(RuntimeTelemetryMixin):
@@ -878,6 +892,7 @@ return count
         job_id: str, *, after_task_id: str | None, batch_size: int, max_bytes: int,
     ) -> TaskPageResult:
         from sqlalchemy import case, func, select
+        from sqlmodel.sql.expression import Select as SQLModelSelect
         from ultima_scraper_db_archive.global_db import CentralTaskModel, global_session
 
         tasks = CentralTaskModel.__table__
@@ -897,15 +912,17 @@ return count
                 order_by=page.c.task_id, rows=(None, 0)
             ).label("read_bytes"),
         ).cte("metered_task_inputs")
+        # Five columns: select() is typed for at most four.
         statement = (
-            select(metered.c.task_id, metered.c.status, metered.c.size,
-                   metered.c.read_bytes,
-                   case((metered.c.read_bytes <= max_bytes, tasks.c.definition_json)))
+            SQLModelSelect[tuple[str, str, int | None, int, str | None]](
+                metered.c.task_id, metered.c.status, metered.c.size,
+                metered.c.read_bytes,
+                case((metered.c.read_bytes <= max_bytes, tasks.c.definition_json)))
             .join(tasks, tasks.c.task_id == metered.c.task_id)
             .order_by(metered.c.task_id)
         )
         with global_session() as session:
-            records = session.execute(statement).all()
+            records = session.exec(statement).all()
         output: list[Task] = []
         for task_id, status, size, read_bytes, raw in records:
             if size is None:
@@ -914,6 +931,8 @@ return count
                 if not output:
                     raise TaskPayloadBudgetExceeded(task_id, int(size), max_bytes, phase="SQL input read")
                 break
+            if raw is None:
+                raise ArchivedTaskInputsUnavailable(f"Archived inputs are unavailable for task {task_id}")
             try:
                 definition = json.loads(raw)
                 if not is_dict(definition) or definition.get("task_id") != task_id or definition.get("job_id") not in (None, job_id):
@@ -2315,18 +2334,14 @@ return count
         page exceed the configured count or authorize deleting a changed header.
         This helper does not itself enable an automatic retention policy.
         """
-        if isinstance(max_age_seconds, bool) or not isinstance(max_age_seconds, int) or max_age_seconds < 0:
+        if not is_nonnegative_int(max_age_seconds):
             raise ValueError("Retention max_age_seconds must be a non-negative integer")
-        if max_deleted is not None and (isinstance(max_deleted, bool) or not isinstance(max_deleted, int) or max_deleted < 1):
+        if max_deleted is not None and not is_positive_int(max_deleted):
             raise ValueError("Retention max_deleted must be a positive integer")
         cutoff = _utc_timestamp() - max_age_seconds
         if batch_size is None:
             batch_size = self._recovery_scan_count(self.DEFAULT_WRITE_BATCH_SIZE)
-        if (
-            isinstance(batch_size, bool)
-            or not isinstance(batch_size, int)
-            or batch_size <= 0
-        ):
+        if not is_positive_int(batch_size):
             raise ValueError("Retention batch_size must be a positive integer")
         client = self.redis_client()
         try:
@@ -2675,7 +2690,7 @@ return count
         async for task in self.fetch_tasks_stream(
             job_id, batch_size, max_bytes=max_bytes
         ):
-            row = _task_to_central_row(task, job_id)
+            row = task_to_central_row(task, job_id)
             # These rows contain scalar SQL parameters. Count their encoded
             # field values separately from the Redis JSON representation;
             # serialization can expand Unicode in result_json.

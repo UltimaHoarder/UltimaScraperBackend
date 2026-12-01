@@ -646,7 +646,7 @@ def _backfill_linked_users(
 ) -> None:
     last_id = 0
     while True:
-        rows = session.execute(
+        rows = session.connection().execute(
             text(
                 """
                 SELECT linked.id, linked.post_id, linked.linked_user_id,
@@ -764,8 +764,6 @@ def backfill_site(
     worker_count: int = 3,
 ) -> MentionBackfillStats:
     manager = MultiSiteDatabaseManager().get_or_create_manager(site)
-    if manager is None:
-        raise RuntimeError(f"Unsupported site: {site}")
     stats = MentionBackfillStats(site=site)
     with manager.get_session() as session:
         text_models = (

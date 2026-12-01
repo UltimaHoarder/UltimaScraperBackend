@@ -19,6 +19,7 @@ import redis as sync_redis
 import uvloop
 from redis import exceptions as redis_errors
 
+from ..helpers.awaitables import resolved
 from ..redis_channels import KEY_PREFIX
 from .write_queue import (
     DatabaseWriteClient,
@@ -71,6 +72,11 @@ end
 if ARGV[2] == '1' then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1], ARGV[2]) end
 return 1
 """
+
+
+def _integer_reply(reply: object) -> int | None:
+    """An integer Lua reply; redis-py types every EVAL reply as str."""
+    return reply if isinstance(reply, int) and not isinstance(reply, bool) else None
 
 
 def partition_lease_key(partition: int) -> str:
@@ -300,12 +306,14 @@ def database_writer_main() -> None:
                     try:
                         while not heartbeat_stop.wait(renew_seconds):
                             try:
-                                renewed = heartbeat_client.eval(
-                                    _RENEW_LEASES_SCRIPT,
-                                    len(lease_keys),
-                                    *lease_keys,
-                                    leader_token,
-                                    str(leader_ttl),
+                                renewed = _integer_reply(
+                                    heartbeat_client.eval(
+                                        _RENEW_LEASES_SCRIPT,
+                                        len(lease_keys),
+                                        *lease_keys,
+                                        leader_token,
+                                        str(leader_ttl),
+                                    )
                                 ) == len(lease_keys)
                             except Exception as exc:  # noqa: BLE001
                                 consecutive_errors += 1
@@ -381,12 +389,12 @@ def database_writer_main() -> None:
                     heartbeat.join(timeout=max(renew_seconds * 2, 2))
                     for lease_key in lease_keys:
                         try:
-                            await client.eval(
+                            await resolved(client.eval(
                                 _RELEASE_LEADER_SCRIPT,
                                 1,
                                 lease_key,
                                 leader_token,
-                            )
+                            ))
                         except Exception as exc:  # noqa: BLE001
                             logger.warning(
                                 "Could not release database writer lease cleanly: %s",

@@ -403,14 +403,14 @@ def database_path_updater(site_name: str) -> PathUpdater:
         site_db = MultiSiteDatabaseManager().get_or_create_manager(site_name.lower())
         with site_db.get_session() as session:
             # A media row may already point at the kept copy of a duplicate.
-            session.execute(
+            session.connection().execute(
                 text(
                     "DELETE FROM filepaths AS f WHERE f.filepath = :old AND EXISTS "
                     "(SELECT 1 FROM filepaths AS n WHERE n.media_id = f.media_id AND n.filepath = :new)"
                 ),
                 rows,
             )
-            session.execute(text("UPDATE filepaths SET filepath = :new WHERE filepath = :old"), rows)
+            session.connection().execute(text("UPDATE filepaths SET filepath = :new WHERE filepath = :old"), rows)
             session.commit()
 
     return update

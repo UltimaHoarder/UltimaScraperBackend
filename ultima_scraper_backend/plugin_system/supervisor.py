@@ -51,14 +51,14 @@ async def serve(stop: asyncio.Event):
         coordinator = PluginRuntimeCoordinator(platform, root)
         coordinator.start()
         while not stop.is_set():
-            if coordinator._task is not None and coordinator._task.done():
-                coordinator._task.result()
+            if coordinator.task is not None and coordinator.task.done():
+                coordinator.task.result()
             for task in platform.runtime_tasks():
                 if task.done():
                     task.result()
             if (
                 coordinator.is_owner
-                and platform._runtime_started
+                and platform.runtime_started
                 and (runner is None or runner.done())
             ):
                 if runner is not None:
