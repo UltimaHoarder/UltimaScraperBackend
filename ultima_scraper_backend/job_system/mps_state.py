@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -338,7 +339,7 @@ async def record_refill_event(
     job_id: str,
     stage: str,
     *,
-    details: dict[str, int | float | str] | None = None,
+    details: Mapping[str, object] | None = None,
 ) -> None:
     """Record one bounded, timestamped MPS refill-stage observation."""
     client = storage.redis_client()

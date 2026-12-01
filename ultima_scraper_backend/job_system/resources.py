@@ -6,14 +6,18 @@ here, rather than teaching dispatch, attempts and checkpoints producer names.
 """
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Session
 from ultima_scraper_core.environment import runtime_env_value
 
 from ..database.write_queue import DatabaseWriteClient, positive_int_env
 from . import mps_state
+
+if TYPE_CHECKING:
+    from .storage import JobStorage
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +73,12 @@ class WindowPolicy:
     input_snapshot: bool
 
 
-def window_policy(metadata, storage, *, db_session: Session | None = None) -> WindowPolicy:
+def window_policy(
+    metadata: Mapping[str, Any],
+    storage: JobStorage,
+    *,
+    db_session: Session | None = None,
+) -> WindowPolicy:
     scope = metadata.get("job_resource_scope") or (
         "ordinary" if metadata.get("durable_job_kind") == "ordinary" else "mps"
     )
@@ -142,7 +151,9 @@ def recovery_page_size(default: int) -> int:
     )
 
 
-def terminal_job_state(job_config, completed: int, failed: int) -> str:
+def terminal_job_state(
+    job_config: Mapping[str, Any] | None, completed: int, failed: int
+) -> str:
     """Final state of a run whose every task has finished.
 
     MPS sweeps run many independent profile tasks under a failure budget, so

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterable, Iterable
+from collections.abc import AsyncIterable, Iterable, Mapping
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -185,13 +185,13 @@ class JobManager:
         if backend_id is not None:
             config["metadata"]["dispatch_backend_id"] = backend_id
 
-        def choose_backend(saved):
+        def choose_backend(saved: Mapping[str, Any]) -> str:
             metadata = saved["metadata"]
             # The SQL worker owns the uncommitted definitions. Marshal only
             # compact routing inputs to Redis's owning event loop; failure
             # rolls back preparation before recovery can see runnable work.
             return from_thread.run(partial(
-                self.router._select_backend,
+                self.router.select_backend,
                 capabilities=metadata["required_capabilities"],
                 ip_lock_key=metadata.get("ip_lock_key"),
             ))
@@ -224,8 +224,13 @@ class JobManager:
         return None, []
 
 
-    async def activate_materialized_job(self, job: Job, **kwargs) -> str | None:
-        """Validate admission for callers with an already prepared job."""
+    async def activate_materialized_job(self, job: Job, **kwargs: object) -> str | None:
+        """Validate admission for callers with an already prepared job.
+
+        Dispatch options callers pass (distributed_mode, backend_id,
+        ready_task_ids) are accepted but unused: the prepared job already
+        carries its dispatch backend.
+        """
         await self.activate_job(job, distributed_mode=False)
         return job.metadata.get("dispatch_backend_id")
 
@@ -343,6 +348,7 @@ class JobManager:
 
         try:
             archived_tasks: int | None = None
+            terminal_job: Job | None = None
             try:
                 terminal_job = await self.storage.fetch_job(
                     job_id,
@@ -379,11 +385,9 @@ class JobManager:
                         "max_bytes": archive_max_bytes,
                         **(
                             {
-                                "mps_task_manifest": mps_attempt.current(
-                                    job_id
-                                ).manifest_id
+                                "mps_task_manifest": attempt.manifest_id
                             }
-                            if mps_attempt.current(job_id) is not None
+                            if (attempt := mps_attempt.current(job_id)) is not None
                             else {
                                 "task_definition_id": archive_definition,
                                 **({"archive_signature": archive_signature} if archive_signature is not None else {}),
@@ -425,7 +429,7 @@ class JobManager:
                         job_id,
                     )
                     await self.storage.clear_task_state(job_id, reset_stats=False)
-                    if terminal_job.metadata.get("mps_manifest"):
+                    if terminal_job is not None and terminal_job.metadata.get("mps_manifest"):
                         from . import mps_state
 
                         await mps_state.release_budget(self.storage.redis_client(), job_id, storage=self.storage)
@@ -512,8 +516,12 @@ class JobManager:
             from .ledger import ExecutionLedger
             ledger = ExecutionLedger()
             updated = await run_database_call(ledger.control, job_id, "update", priority=priority)
+            if updated is None:
+                raise ValueError(f"Job {job_id} has no execution run")
             stats = await run_database_call(ledger.stats, job_id)
-            return Job.from_dict(updated), stats["ready"]
+            if stats is None:
+                raise ValueError(f"Job {job_id} has no execution run")
+            return Job.from_dict(updated), int(stats["ready"])
 
         backend_id = await self.resolve_backend_assignment(job_id)
         if not backend_id:
@@ -685,6 +693,8 @@ class JobManager:
                 return await replace_tasks(self, job, tasks, name=name, schedule=schedule)
             config = await run_database_call(ExecutionLedger().control, job_id, "update",
                 name=name, schedule=schedule.to_dict() if schedule is not None else None)
+            if config is None:
+                raise ValueError(f"Job {job_id} has no execution run")
             return Job.from_dict(config)
 
         if job.metadata.get("mps_manifest"):
@@ -755,11 +765,12 @@ class JobManager:
             for b in raw_backends:
                 b_str = b.decode() if isinstance(b, bytes) else str(b)
                 if b_str:
-                    key_str = self.router._backend_jobs_key(b_str)
-                    if hasattr(self.redis_manager, "sismember"):
-                        is_member = await self.redis_manager.sismember(key_str, job_id)
-                    elif hasattr(client, "sismember"):
-                        is_member = await client.sismember(key_str, job_id)
+                    key_str = self.router.backend_jobs_key(b_str)
+                    sismember = getattr(self.redis_manager, "sismember", None) or getattr(
+                        client, "sismember", None
+                    )
+                    if sismember is not None:
+                        is_member = await sismember(key_str, job_id)
                     else:
                         members = await self.redis_manager.smembers(key_str)
                         is_member = job_id in members

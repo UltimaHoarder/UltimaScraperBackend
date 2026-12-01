@@ -2253,7 +2253,7 @@ return count
                             deferred_key,
                             self.TASK_EXEC_LOCK_KEY.format(task_id=task_id),
                             self.DEDUPE_KEY.format(dedup=dedup_key),
-                            router._queue_key(backend_id),
+                            router.queue_key(backend_id),
                             router.ready_sequence_key(backend_id),
                             owner,
                             raw_task,

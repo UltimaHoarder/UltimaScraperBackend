@@ -70,7 +70,7 @@ class BackendRouter:
 
         capabilities = envelope.capabilities
         backend_choice = backend_id or envelope.backend_id
-        backend_id = backend_choice or await self._select_backend(
+        backend_id = backend_choice or await self.select_backend(
             capabilities=capabilities,
             ip_lock_key=envelope.ip_lock_key,
         )
@@ -127,7 +127,7 @@ class BackendRouter:
         """Place a ready task onto the backend's priority queue."""
 
         member = self._encode_ready_member(job_id, task_id)
-        queue_key = self._queue_key(backend_id)
+        queue_key = self.queue_key(backend_id)
         sequence = await self._client().incr(self.ready_sequence_key(backend_id))
         score = priority * self.READY_SCORE_SCALE + sequence
         from .mps_attempt import control_mutation
@@ -163,9 +163,9 @@ class BackendRouter:
                 raise RuntimeError("An edit cannot route a different job")
             await ordinary_edit.control_mutation(JobStorage(self.redis), owner.job_id,
                 "for i=1,#ARGV,2 do redis.call('ZADD',KEYS[1],ARGV[i+1],ARGV[i]) end return 1",
-                [self._queue_key(backend_id)], [part for pair in queue_members.items() for part in pair])
+                [self.queue_key(backend_id)], [part for pair in queue_members.items() for part in pair])
         else:
-            await client.zadd(self._queue_key(backend_id), queue_members)
+            await client.zadd(self.queue_key(backend_id), queue_members)
 
     async def claim_ready_task(
         self,
@@ -207,7 +207,7 @@ class BackendRouter:
         if count <= 0:
             return []
 
-        queue_key = self._queue_key(backend_id)
+        queue_key = self.queue_key(backend_id)
         reservations_key, owners_key = self._ready_claim_keys(backend_id)
         scan_limit = 10_000
         results = await self._client().eval(
@@ -258,7 +258,7 @@ return claimed
     ) -> int:
         """Remove ready queue entries for a job using bounded prefix scans."""
 
-        queue_key = self._queue_key(backend_id)
+        queue_key = self.queue_key(backend_id)
         cursor = 0
         removed = 0
         pattern = f"{job_id}:*"
@@ -309,7 +309,7 @@ return claimed
     ) -> int:
         """Re-score a job's ready tasks so they are claimed earlier."""
 
-        queue_key = self._queue_key(backend_id)
+        queue_key = self.queue_key(backend_id)
         members = await self._client().zrange(queue_key, 0, -1)
         if not members:
             return 0
@@ -482,7 +482,7 @@ return tostring(score)
 
         await control_mutation(JobStorage(self.redis), job.job_id, "return redis.call('PUBLISH',KEYS[1],ARGV[1])", [JOB_EVENTS_CHANNEL], [json.dumps(event_payload)])
 
-    async def _select_backend(
+    async def select_backend(
         self,
         *,
         capabilities: Sequence[str],
@@ -541,7 +541,7 @@ return tostring(score)
         required = set(capabilities)
         return required.issubset(backend_caps)
 
-    def _queue_key(self, backend_id: str) -> str:
+    def queue_key(self, backend_id: str) -> str:
         return f"{self.QUEUE_PREFIX}{backend_id}"
 
     def ready_sequence_key(self, backend_id: str) -> str:

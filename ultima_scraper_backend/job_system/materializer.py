@@ -44,7 +44,7 @@ class _MPSMaterializationTerminated(RuntimeError):
     """The user or another runtime transition made the plan terminal."""
 
 
-def _decode_redis_value(value: Any) -> str:
+def decode_redis_value(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode()
     return str(value)
@@ -124,7 +124,7 @@ async def _ensure_mps_materialization_lock(
     current_owner = await client.get(lock_key)
     if current_owner is None:
         raise MPSMaterializationLockLost("MPS materialization lock expired")
-    if _decode_redis_value(current_owner) != owner:
+    if decode_redis_value(current_owner) != owner:
         raise _MPSMaterializationBusy("MPS materialization lock ownership was lost")
 
 
@@ -224,7 +224,7 @@ async def release_mps_materialization_lock(
         try:
             await pipe.watch(lock_key)
             current_owner = await pipe.get(lock_key)
-            if current_owner is None or _decode_redis_value(current_owner) != owner:
+            if current_owner is None or decode_redis_value(current_owner) != owner:
                 return
             pipe.multi()
             pipe.delete(lock_key)
@@ -262,7 +262,7 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
         )
     )
     try:
-        if (_decode_redis_value(await client.hget(plan_key, 'version')) == str(mps_state.PLAN_VERSION)
+        if (decode_redis_value(await client.hget(plan_key, 'version')) == str(mps_state.PLAN_VERSION)
                 or await client.hget(storage.JOB_STATE_KEY.format(job_id=job_id), 'mps_manifest') in (b'1', '1')):
             from .durable import advance
 
@@ -278,14 +278,14 @@ async def _materialize_mps_job(backend: BackendInstance, job_id: str) -> bool | 
         if not raw_plan:
             state = await client.hgetall(storage.JOB_STATE_KEY.format(job_id=job_id))
             decoded_state = {
-                _decode_redis_value(key): _decode_redis_value(value)
+                decode_redis_value(key): decode_redis_value(value)
                 for key, value in state.items()
             }
             if decoded_state.get("materialization_status") == "complete":
                 raise _MPSMaterializationTerminated("complete")
             raise RuntimeError(f"MPS materialization plan for {job_id} is missing")
         plan = {
-            _decode_redis_value(key): _decode_redis_value(value)
+            decode_redis_value(key): decode_redis_value(value)
             for key, value in raw_plan.items()
         }
         target_user_ids = [
@@ -550,7 +550,7 @@ async def _recover_stale_mps_materializations(
     raw_job_ids = await client.lrange(MPS_MATERIALIZATION_PROCESSING_KEY, after, after + limit - 1)
     removed_count = 0
     for raw_job_id in raw_job_ids:
-        job_id = _decode_redis_value(raw_job_id)
+        job_id = decode_redis_value(raw_job_id)
         if await client.exists(mps_materialization_lock_key(job_id)):
             continue
         # A reliable-processing entry already occupies notification capacity.

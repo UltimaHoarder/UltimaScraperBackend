@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 from collections import Counter
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -521,7 +522,7 @@ async def _check_owner(pipe: Any, lock_key: str | None, lock_owner: str | None) 
     from . import materializer as mps
 
     current = await pipe.get(lock_key)
-    if current is None or mps._decode_redis_value(current) != lock_owner:
+    if current is None or mps.decode_redis_value(current) != lock_owner:
         raise mps.MPSMaterializationLockLost("MPS materialization ownership changed")
 
 
@@ -576,7 +577,7 @@ async def _purge_archived_window(
             # merge its IDs with reservation fields before checking which tasks
             # SQL has already archived.
             raw_reservation_fields = await pipe.hkeys(reservation_key)
-            reserved_ids = []
+            reserved_ids: list[str] = []
             for raw_field in raw_reservation_fields:
                 field = (
                     raw_field.decode()
@@ -707,7 +708,7 @@ async def _yield_archived_header(storage: JobStorage, plan: dict[str, Any], *, l
         # Recheck it on each bounded batch: an expired owner must not touch a
         # replacement or its newly admitted window.
         if backend_id:
-            queue_key = manager.router._queue_key(backend_id)
+            queue_key = manager.router.queue_key(backend_id)
             cursor = 0
             while True:
                 cursor, items = await client.zscan(queue_key, cursor=cursor, match=f"{job_id}:*", count=storage.DEFAULT_WRITE_BATCH_SIZE)
@@ -737,7 +738,7 @@ async def _yield_archived_header(storage: JobStorage, plan: dict[str, Any], *, l
         pipe.lrem(mps_state.QUEUE_KEY, 0, job_id)
         pipe.lrem(manager.router.UNCLAIMED_JOBS_KEY, 0, job_id)
         if backend_id:
-            pipe.srem(manager.router._backend_jobs_key(backend_id), job_id)
+            pipe.srem(manager.router.backend_jobs_key(backend_id), job_id)
             pipe.lrem(manager.router.claimed_jobs_key(backend_id), 0, job_id)
         pipe.delete(config_key, state_key, plan_key, index_key,
                     storage.JOB_RUNTIME_TELEMETRY_KEY.format(job_id=job_id),
@@ -761,9 +762,15 @@ async def _yield_archived_header(storage: JobStorage, plan: dict[str, Any], *, l
 
 
 async def _dispatch_window(
-    backend: BackendInstance, storage, job_id: str, window, *, activate, ready_task_ids=None,
+    backend: BackendInstance,
+    storage: JobStorage,
+    job_id: str,
+    window: Mapping[str, str],
+    *,
+    activate: bool,
+    ready_task_ids: list[str] | None = None,
     archive_remaining: bool = False,
-):
+) -> bool:
     await storage.redis_client().hdel(mps_state.PLAN_KEY.format(job_id=job_id), "refill_pending")
     await mps_state.notify_complete(storage, job_id)
     if activate and window.get("activated") != "1":
@@ -771,6 +778,8 @@ async def _dispatch_window(
             return False
         job = await storage.fetch_job(job_id, include_tasks=False)
         if job is not None and job.state.value in {"pending", "running"}:
+            if backend.redis is None:
+                raise RuntimeError("Activating a materialized job needs Redis")
             await JobManager(backend.redis).activate_materialized_job(
                 job,
                 distributed_mode=False if job.metadata.get("dispatch_backend_id") else backend.distributed_mode,
@@ -870,7 +879,7 @@ async def advance(
         return False
     raw = await client.hgetall(mps_state.PLAN_KEY.format(job_id=job_id))
     window = {
-        mps._decode_redis_value(key): mps._decode_redis_value(value)
+        mps.decode_redis_value(key): mps.decode_redis_value(value)
         for key, value in raw.items()
     }
     start, end = int(window["cursor"]), int(window["window_end"])
@@ -884,7 +893,7 @@ async def advance(
         if not rolling:
             end = start
         raw = await client.hgetall(mps_state.PLAN_KEY.format(job_id=job_id))
-        window = {mps._decode_redis_value(key): mps._decode_redis_value(value)
+        window = {mps.decode_redis_value(key): mps.decode_redis_value(value)
                   for key, value in raw.items()}
         if await _yield_archived_header(storage, plan, lock_key=lock_key, lock_owner=lock_owner):
             return False
@@ -918,7 +927,7 @@ async def advance(
         },
     })
     raw_reservations = await client.hgetall(mps_state.RESERVATIONS_KEY.format(job_id=job_id))
-    reservations = {mps._decode_redis_value(key): json.loads(value)
+    reservations = {mps.decode_redis_value(key): json.loads(value)
                     for key, value in raw_reservations.items()}
     archive_remaining = False
     if end > start:
@@ -947,7 +956,7 @@ async def advance(
                     pipe.smembers(storage.TASKS_COMPLETED_KEY.format(job_id=job_id))
                     pipe.smembers(mps_state.FAILED_KEY.format(job_id=job_id))
                     completed_ids, failed_ids = await pipe.execute()
-                task_ids = sorted(mps._decode_redis_value(value)
+                task_ids = sorted(mps.decode_redis_value(value)
                                   for value in completed_ids | failed_ids)
                 missing = [task_id for task_id in task_ids
                            if "task:" + task_id not in reservations]
@@ -1090,12 +1099,12 @@ async def advance(
                         details={"reason": "competing_job_waiting" if refill_after_archive else "same_pass_disabled"})
                     return True
                 raw = await client.hgetall(mps_state.PLAN_KEY.format(job_id=job_id))
-                window = {mps._decode_redis_value(key): mps._decode_redis_value(value)
+                window = {mps.decode_redis_value(key): mps.decode_redis_value(value)
                           for key, value in raw.items()}
                 raw_reservations = await client.hgetall(
                     mps_state.RESERVATIONS_KEY.format(job_id=job_id)
                 )
-                reservations = {mps._decode_redis_value(key): json.loads(value)
+                reservations = {mps.decode_redis_value(key): json.loads(value)
                                 for key, value in raw_reservations.items()}
     if job.state.value in {"cancelled", "failed"} and plan["cursor"] < plan["total"]:
         await _terminate_runtime_mps_job(backend.redis, storage, job, manifest_id)
@@ -1110,8 +1119,8 @@ async def advance(
         ) == "completed"
         job.state = JobState.COMPLETED if is_success else JobState.FAILED
         job.name = plan["job_config"].get("name", job.name)
-        job.completed_at = plan["job_config"].get("completed_at") or datetime.now().astimezone().isoformat()
-        job.updated_at = job.completed_at
+        completed_at = plan["job_config"].get("completed_at") or datetime.now().astimezone().isoformat()
+        job.completed_at = job.updated_at = completed_at
         await storage.persist_job(job)
         manager = JobManager(storage.redis)
         backend_id = await manager.resolve_backend_assignment(job_id)
@@ -1128,7 +1137,7 @@ async def advance(
             await pipe.watch(state_key, *([lock_key] if lock_key else []))
             await _check_owner(pipe, lock_key, lock_owner)
             current_manifest = await pipe.hget(state_key, "mps_task_manifest")
-            if mps._decode_redis_value(current_manifest or "") != (manifest_id or ""):
+            if mps.decode_redis_value(current_manifest or "") != (manifest_id or ""):
                 return False
             pipe.multi()
             pipe.hset(state_key, mapping={"materialization_status": "complete",
@@ -1186,8 +1195,9 @@ async def advance(
         active_ids = [key[5:] for key in reservations if key.startswith("task:")]
         active_candidates = [value["candidate"] for key, value in reservations.items()
                              if key.startswith("task:") and value.get("candidate") is not None]
-        candidate_cursor = int(window.get("candidate_cursor", plan["selection"].get(
-            "candidate_checkpoint", {}).get("next", min(start, plan["selection"].get("candidate_total", plan["total"])))))
+        saved_cursor = window.get("candidate_cursor")
+        candidate_cursor = int(saved_cursor if saved_cursor is not None else plan["selection"].get(
+            "candidate_checkpoint", {}).get("next", min(start, plan["selection"].get("candidate_total", plan["total"]))))
         from ..database.mps_definitions import MPSDefinitionBudgetExceeded
 
         await mps_state.record_refill_event(storage, job_id, "manifest_read_started")
@@ -1258,7 +1268,7 @@ async def advance(
             raise RuntimeError("MPS manifest has no ready tasks before its durable total")
         dependency_outputs: dict[str, str] = {}
         existing_outputs = {key[7:]: value for key, value in reservations.items() if key.startswith("output:")}
-        references = Counter()
+        references: Counter[str] = Counter()
         output_sizes: dict[str, int] = {}
         if any(task.depends_on for task in tasks):
             references = Counter(
@@ -1333,7 +1343,7 @@ async def advance(
                 if published_end is None or int(published_end) != previous_end:
                     return False
                 status = await pipe.hget(state_key, "status")
-                if status and mps._decode_redis_value(status) in {
+                if status and mps.decode_redis_value(status) in {
                     "completed",
                     "failed",
                     "cancelled",
