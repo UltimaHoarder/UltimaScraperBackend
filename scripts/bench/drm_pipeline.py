@@ -22,11 +22,12 @@ import shutil
 import subprocess
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 from ultima_scraper_api.apis.onlyfans.classes.only_drm import MediaFormatter, OnlyDRM
@@ -46,6 +47,10 @@ from ultima_scraper_backend.job_system.handlers.download.handler import (
     _run_download_pipeline,
 )
 from ultima_scraper_backend.job_system.metadata_models import MediaMetadata
+
+if TYPE_CHECKING:
+    from _typeshed import StrPath
+    from ultima_scraper_api.helpers.processes import ProcessResult
 
 KID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 KEY = "0123456789abcdef0123456789abcdef"
@@ -167,7 +172,7 @@ class Meter:
         stage.cross_device += cross_device
 
 
-def _size(path: str | Path) -> int:
+def _size(path: str | os.PathLike[str]) -> int:
     try:
         return Path(path).stat().st_size
     except OSError:
@@ -178,7 +183,13 @@ def instrument(meter: Meter) -> None:
     """Time each stage where it happens, leaving its behaviour alone."""
     download_part = DownloadManager.download_part
 
-    async def timed_download_part(self, item, start_byte, end_byte, part_num):
+    async def timed_download_part(
+        self: DownloadManager,
+        item: DownloadItem,
+        start_byte: int,
+        end_byte: int,
+        part_num: int,
+    ) -> Path | int:
         started = time.perf_counter()
         try:
             return await download_part(self, item, start_byte, end_byte, part_num)
@@ -189,7 +200,7 @@ def instrument(meter: Meter) -> None:
 
     merge_parts = download_manager_module._merge_parts_sync
 
-    def timed_merge_parts(dest_path, part_paths, buffer_size):
+    def timed_merge_parts(dest_path: Path, part_paths: list[Path], buffer_size: int) -> None:
         started = time.perf_counter()
         size = sum(_size(part) for part in part_paths)
         try:
@@ -207,7 +218,12 @@ def instrument(meter: Meter) -> None:
         "ffmpeg": "5 ffmpeg mux",
     }
 
-    async def timed_run_process(self, args, *, stdout_consumer=None):
+    async def timed_run_process(
+        self: MediaFormatter,
+        args: list[str],
+        *,
+        stdout_consumer: Callable[[bytes], None] | None = None,
+    ) -> ProcessResult:
         started = time.perf_counter()
         tool = Path(args[0]).name
         if tool == "mp4decrypt":
@@ -225,7 +241,7 @@ def instrument(meter: Meter) -> None:
 
     move = shutil.move
 
-    def timed_move(src, dst, *args, **kwargs):
+    def timed_move(src: StrPath, dst: StrPath, *args: Any, **kwargs: Any) -> Any:
         started = time.perf_counter()
         size = _size(src)
         target = Path(dst)
@@ -285,7 +301,7 @@ def build_items(
     user = SimpleNamespace(
         id=1, get_authed=lambda: authed, get_usernames=lambda: ["bench"]
     )
-    items = []
+    items: list[DownloadItem] = []
     for media_id in range(1, drm_count + 1):
         manifest = f"{base_url}/drm-{media_id}/manifest.mpd"
         items.append(
