@@ -992,7 +992,7 @@ return count
         task_ids: Sequence[str],
         *,
         max_bytes: int,
-    ) -> tuple[list[Any], int]:
+    ) -> tuple[list[str | bytes | None], int]:
         """Read only a fitting prefix, checking byte lengths atomically with GET."""
         keys = [
             self.TASK_KEY.format(job_id=job_id, task_id=task_id) for task_id in task_ids

@@ -216,7 +216,7 @@ async def reconcile_definition(
         async with mps_durable.schedule_edit_lock(storage, job_id) as (key, owner):
             await reconcile_definition(storage, plan, lock_key=key, lock_owner=owner)
         return
-    await mps_durable._check_owner(client, lock_key, lock_owner)
+    await mps_durable.check_lock_owner(client, lock_key, lock_owner)
     manager = JobManager(storage.redis)
     await manager.router.clear_job_routing(
         job_id=job_id,
@@ -232,7 +232,7 @@ async def reconcile_definition(
         tasks = await storage.fetch_tasks_by_ids(job_id, ids)
         async with client.pipeline(transaction=True) as pipe:
             await pipe.watch(config_key, index_key, lock_key)
-            await mps_durable._check_owner(pipe, lock_key, lock_owner)
+            await mps_durable.check_lock_owner(pipe, lock_key, lock_owner)
             if await pipe.get(config_key) != raw:
                 return
             pipe.multi()
@@ -262,7 +262,7 @@ async def reconcile_definition(
             await pipe.execute()
     async with client.pipeline(transaction=True) as pipe:
         await pipe.watch(config_key, lock_key)
-        await mps_durable._check_owner(pipe, lock_key, lock_owner)
+        await mps_durable.check_lock_owner(pipe, lock_key, lock_owner)
         if await pipe.get(config_key) != raw:
             return
         pipe.multi()

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
@@ -14,8 +15,11 @@ from ...database.write_queue import positive_int_env
 from ...job_system import JobStorage, Task
 from ...job_system.storage import TaskLoadLimitExceeded
 
+if TYPE_CHECKING:
+    from .job_schemas import TaskDetail
 
-def record_detail(record):
+
+def record_detail(record: job_history.TaskRecord) -> TaskDetail | None:
     from .job_views import central_task_row_to_detail
     from .jobs import task_to_detail
 
@@ -57,7 +61,7 @@ def record_detail(record):
 
 
 
-async def _assert_definition(store, plan):
+async def _assert_definition(store: MPSManifestStore, plan: Mapping[str, Any]) -> None:
     current = await run_database_call(store.get, plan["job_id"])
     if current is None:
         raise HTTPException(404, f"Job {plan['job_id']} not found")
@@ -69,7 +73,9 @@ async def _assert_definition(store, plan):
         )
 
 
-async def task_detail(storage: JobStorage | None, plan, task_id: str):
+async def task_detail(
+    storage: JobStorage | None, plan: Mapping[str, Any], task_id: str
+) -> TaskDetail | None:
     from ...job_system.ledger import ExecutionLedger, owns
     from .jobs import task_to_detail
     if owns(plan["job_config"]):
@@ -185,7 +191,7 @@ async def task_page(
         "failed",
         "cancelled",
     }
-    task_ids = []
+    task_ids: list[str] = []
     if reverse:
         definition_rows = min(count, max(0, definition_count - offset))
         if definition_id and definition_rows:
@@ -255,7 +261,7 @@ async def task_page(
     except TaskLoadLimitExceeded as exc:
         raise HTTPException(413, str(exc)) from exc
     by_id = {record.task_id: record for record in records}
-    matched = []
+    matched: list[TaskDetail] = []
     consumed = occupied = 0
     for task_id, raw in zip(task_ids, raw_tasks, strict=True):
         if raw:

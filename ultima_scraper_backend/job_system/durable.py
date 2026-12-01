@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -119,7 +119,7 @@ class JobPublicationBusy(RuntimeError):
 
 
 @asynccontextmanager
-async def schedule_edit_lock(storage: JobStorage, job_id: str):
+async def schedule_edit_lock(storage: JobStorage, job_id: str) -> AsyncGenerator[tuple[str, str]]:
     """Serialize a schedule/routing transition with window publication."""
     from . import materializer as mps
 
@@ -177,7 +177,7 @@ async def update_job_config(
         return await persist() if name is not None else job
     async with schedule_edit_lock(manager.storage, job.job_id) as (key, owner):
         updated = await persist(key, owner)
-        await _check_owner(manager.storage.redis_client(), key, owner)
+        await check_lock_owner(manager.storage.redis_client(), key, owner)
         await manager.router.clear_job_routing(
             job_id=job.job_id,
             backend_id=await manager.resolve_backend_assignment(job.job_id),
@@ -233,7 +233,7 @@ async def cancel_waiting_job(manager: JobManager, job_id: str, *, reason: str) -
             raise mps_attempt.StaleTaskDefinition(f"Job {job_id} changed during cancellation")
         if not result.get("synced"):
             raise RuntimeError(f"Job {job_id} cancellation did not commit")
-        await _check_owner(manager.storage.redis_client(), key, owner)
+        await check_lock_owner(manager.storage.redis_client(), key, owner)
         job.state = JobState.CANCELLED
         job.completed_at = job.updated_at = completed_at
         job.metadata["cancel_reason"] = reason
@@ -338,7 +338,7 @@ async def ensure_job(
             if current is None:
                 raise mps_attempt.StaleTaskDefinition("MPS job was deleted before publication")
             return await ensure_job(storage, current, lock_key=key, lock_owner=owner)
-    await _check_owner(storage.redis_client(), lock_key, lock_owner)
+    await check_lock_owner(storage.redis_client(), lock_key, lock_owner)
     await reconcile_definition(storage, plan, lock_key=lock_key, lock_owner=lock_owner)
     job_id = plan["job_id"]
     existing = await _sync_job_config(storage, plan)
@@ -377,7 +377,7 @@ async def ensure_job(
         while True:
             try:
                 await pipe.watch(config_key, lock_key)
-                await _check_owner(pipe, lock_key, lock_owner)
+                await check_lock_owner(pipe, lock_key, lock_owner)
                 if await pipe.exists(config_key):
                     break
                 size = await runtime_admission.check(pipe, storage, job_id, payload)
@@ -469,7 +469,7 @@ async def ensure_plan(
         while True:
             try:
                 await pipe.watch(lock_key, key)
-                await _check_owner(pipe, lock_key, lock_owner)
+                await check_lock_owner(pipe, lock_key, lock_owner)
                 cursor, end, reserved, window_class = await pipe.hmget(
                     key, "cursor", "window_end", "reserved_tasks", "window_class"
                 )
@@ -516,7 +516,7 @@ async def ensure_plan(
     return True
 
 
-async def _check_owner(pipe: Any, lock_key: str | None, lock_owner: str | None) -> None:
+async def check_lock_owner(pipe: Any, lock_key: str | None, lock_owner: str | None) -> None:
     if lock_key is None:
         return
     from . import materializer as mps
@@ -552,7 +552,7 @@ async def _purge_archived_window(
             reservation_key,
             *([lock_key] if lock_key else []),
         )
-        await _check_owner(pipe, lock_key, lock_owner)
+        await check_lock_owner(pipe, lock_key, lock_owner)
         current = await pipe.hget(plan_key, "cursor")
         generation = await pipe.hget(plan_key, "task_manifest_id")
         generation = generation.decode() if isinstance(generation, bytes) else generation
@@ -699,7 +699,7 @@ async def _yield_archived_header(storage: JobStorage, plan: dict[str, Any], *, l
     index_key = storage.TASK_INDEX_KEY.format(job_id=job_id)
     async with client.pipeline(transaction=True) as pipe:
         await pipe.watch(lock_key, config_key, state_key, plan_key, index_key)
-        await _check_owner(pipe, lock_key, lock_owner)
+        await check_lock_owner(pipe, lock_key, lock_owner)
         current_manifest, window_end = await pipe.hmget(plan_key, "task_manifest_id", "window_end")
         current_manifest = current_manifest.decode() if isinstance(current_manifest, bytes) else current_manifest
         if current_manifest != manifest_id or int(window_end or 0) > plan["cursor"] or await pipe.zcard(index_key):
@@ -724,7 +724,7 @@ async def _yield_archived_header(storage: JobStorage, plan: dict[str, Any], *, l
                         return removed
                     """, 4, lock_key, queue_key, plan_key, index_key, lock_owner, manifest_id, plan["cursor"], *members)
                     if result == -1:
-                        await _check_owner(client, lock_key, lock_owner)
+                        await check_lock_owner(client, lock_key, lock_owner)
                     if result < 0:
                         return False
                 if cursor == 0:
@@ -1135,7 +1135,7 @@ async def advance(
         state_key = storage.JOB_STATE_KEY.format(job_id=job_id)
         async with client.pipeline(transaction=True) as pipe:
             await pipe.watch(state_key, *([lock_key] if lock_key else []))
-            await _check_owner(pipe, lock_key, lock_owner)
+            await check_lock_owner(pipe, lock_key, lock_owner)
             current_manifest = await pipe.hget(state_key, "mps_task_manifest")
             if mps.decode_redis_value(current_manifest or "") != (manifest_id or ""):
                 return False
@@ -1338,7 +1338,7 @@ async def advance(
                     plan_key,
                     *([lock_key] if lock_key else []),
                 )
-                await _check_owner(pipe, lock_key, lock_owner)
+                await check_lock_owner(pipe, lock_key, lock_owner)
                 published_end = await pipe.hget(plan_key, "window_end")
                 if published_end is None or int(published_end) != previous_end:
                     return False

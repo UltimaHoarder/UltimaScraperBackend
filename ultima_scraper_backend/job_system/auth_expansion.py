@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Generator, Iterable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Generator, Iterable, Iterator, Sequence
 from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -229,7 +229,7 @@ async def iter_subscription_refresh_tasks(
     multi_site_db_manager: MultiSiteDatabaseManager,
     site_name: SUPPORTED_SITES_LITERALS,
     requested_auth_id: int | None,
-) -> AsyncIterator[Task]:
+) -> AsyncGenerator[Task]:
     """Construct refresh work without loading credential rows or all accounts."""
     from ultima_scraper_api import ContentType
     from ultima_scraper_db_archive import UserAuthModel

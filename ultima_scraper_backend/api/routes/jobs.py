@@ -14,7 +14,14 @@ import asyncio
 import json
 import logging
 import mimetypes
-from collections.abc import AsyncIterable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -24,7 +31,7 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import insert, or_
+from sqlalchemy import CursorResult, insert, or_
 from sqlalchemy.exc import SQLAlchemyError
 from ultima_scraper_api import ContentType
 
@@ -33,6 +40,7 @@ from ...database.threads import run_database_call
 from ...database.write_queue import DatabaseWriteOperation, stable_command_id
 from ...helpers import resolve_user_identifier
 from ...helpers.background_tasks import spawn_background_task
+from ...helpers.errors import UnsupportedObjectError
 from ...job_system import (
     Job,
     JobManager,
@@ -516,8 +524,8 @@ def task_to_detail(task: Task) -> TaskDetail:
     proxy_hop_used: int | None = None
 
     result_dict = task.result.to_dict() if task.result is not None else None
-    result_metrics = (result_dict or {}).get("metrics") or {}
-    result_output = (result_dict or {}).get("output") or {}
+    result_metrics: object = (result_dict or {}).get("metrics") or {}
+    result_output: object = (result_dict or {}).get("output") or {}
 
     if is_dict(result_metrics) and "proxy_url" in result_metrics:
         proxy_url = result_metrics.get("proxy_url")
@@ -544,9 +552,11 @@ def task_to_detail(task: Task) -> TaskDetail:
         g_direct_idx = task_payload.get("guest_direct_route_index")
         proxy_routes = build_guest_proxy_routes(
             guest_proxy_url=str(g_proxy) if g_proxy else None,
-            guest_fallback_proxy_urls=[str(f) for f in g_fallbacks if f],
+            guest_fallback_proxy_urls=(
+                [str(f) for f in g_fallbacks if f] if isinstance(g_fallbacks, list) else []
+            ),
             guest_direct_route_index=(
-                int(g_direct_idx) if g_direct_idx is not None else None
+                int(g_direct_idx) if isinstance(g_direct_idx, int | float | str) else None
             ),
         )
 
@@ -1225,7 +1235,7 @@ async def _build_task_from_payload(
     backend_manager: BackendManager,
     *,
     ignore_space_requirements: bool = False,
-) -> Task | list[Task] | AsyncIterable[Task] | None:
+) -> Task | list[Task] | AsyncGenerator[Task] | None:
     """Convert one input into tasks; account-backed inputs yield bounded pages.
 
     Args:
@@ -1653,13 +1663,15 @@ async def _build_task_from_payload(
         return None
 
 
-async def _built_tasks(result):
+async def _built_tasks(
+    result: Task | list[Task] | AsyncGenerator[Task] | None,
+) -> AsyncGenerator[Task]:
     """Drain one factory result and close a suspended account source on error."""
-    if isinstance(result, AsyncIterable):
+    if isinstance(result, AsyncGenerator):
         async with aclosing(result):
             async for task in result:
                 yield task
-    elif is_json_array(result):
+    elif isinstance(result, list):
         for task in result:
             yield task
     elif result is not None:
@@ -1676,17 +1688,24 @@ def _apply_ignore_space_requirements(tasks: Sequence[Task], *, enabled: bool) ->
 
 
 @asynccontextmanager
-async def _prepare_created_job(request, backend: BackendInstance, backend_manager, payloads=None):
+async def _prepare_created_job(
+    request: CreateJobRequest,
+    backend: BackendInstance,
+    backend_manager: BackendManager,
+    payloads: Iterable[TaskPayload] | AsyncIterable[TaskPayload] | None = None,
+) -> AsyncGenerator[
+    tuple[Job, Iterable[Task], str, int, set[str], bool]
+]:
     from ...database.write_queue import DatabaseWriteClient, positive_int_env
-    from ...job_system.task_inputs import _tasks, stage_task_inputs
+    from ...job_system.task_inputs import iter_inputs, stage_task_inputs
 
     task_types: set[str] = set()
     refresh_requested = False
 
-    async def build_inputs():
+    async def build_inputs() -> AsyncGenerator[Task]:
         nonlocal refresh_requested
         source = payloads if payloads is not None else request.tasks
-        async with aclosing(_tasks(source)) as incoming:
+        async with aclosing(iter_inputs(source)) as incoming:
             async for payload in incoming:
                 refresh_requested |= payload.task_type == "refresh_subscriptions"
                 result = await _build_task_from_payload(
@@ -1698,7 +1717,7 @@ async def _prepare_created_job(request, backend: BackendInstance, backend_manage
                         task_types.add(payload.task_type)
                         yield task
 
-    def no_tasks():
+    def no_tasks() -> HTTPException:
         if refresh_requested:
             return HTTPException(400, "No active auth accounts found for the selected site. Add and activate an account first.")
         return HTTPException(400, "No valid tasks provided")
@@ -1710,6 +1729,8 @@ async def _prepare_created_job(request, backend: BackendInstance, backend_manage
         )
         try:
             async with stage_task_inputs(build_inputs(), job_id=job.job_id, input_max_bytes=input_max_bytes) as staged:
+                if staged is None:
+                    raise RuntimeError("Task input staging returned nothing for a task source")
                 yield job, staged.tasks_by_site(), staged.sites[0], staged.count, task_types, True
         except ValueError as exc:
             if str(exc) == "No valid tasks provided":
@@ -1780,7 +1801,8 @@ async def _create_job(
     request: CreateJobRequest,
     backend: BackendInstance,
     backend_manager: BackendManager,
-    *, payloads=None,
+    *,
+    payloads: Iterable[TaskPayload] | AsyncIterable[TaskPayload] | None = None,
 ) -> JobResponse:
     """Publish complete ordinary inputs in SQL before making a job runnable."""
     if backend.redis is None or not backend.redis.is_connected:
@@ -3055,9 +3077,8 @@ async def list_active_tasks(
     limit_tasks: Annotated[int, Query(ge=1, le=100000)] = 250,
 ) -> ActiveTaskListResponse:
     from ...job_system.ledger import ExecutionLedger
-    tasks = []
-    maximum = min(limit_tasks if isinstance(limit_tasks, int) else 250, 250)
-    limit_jobs = limit_jobs if isinstance(limit_jobs, int) else 120
+    tasks: list[ActiveTaskDetail] = []
+    maximum = min(limit_tasks, 250)
     rows = await run_database_call(ExecutionLedger().active, limit=maximum)
     for row in rows:
         task = Task.from_dict(row.pop("task"))
@@ -3499,25 +3520,29 @@ async def get_job_tasks(
         limit: Maximum number of tasks to return (max 1000)
         backend: Backend instance (injected)
     """
-    effective_offset = offset if isinstance(offset, int) else 0
-    effective_limit = limit if isinstance(limit, int) else 100
-    effective_state = state if isinstance(state, str) else None
-    effective_task_type = task_type if isinstance(task_type, str) else None
-    effective_error_only = error_only if isinstance(error_only, bool) else False
+    effective_offset = offset
+    effective_limit = limit
+    effective_state = state
+    effective_task_type = task_type
+    effective_error_only = error_only
 
     from ...job_system.ledger import ExecutionLedger
     ledger = ExecutionLedger()
     if await run_database_call(ledger.job, job_id) is not None:
-        ledger_cursor = cursor if isinstance(cursor, str) else ""
+        ledger_cursor = cursor or ""
         after = ledger_cursor.removeprefix("ledger:") if ledger_cursor.startswith("ledger:") else ""
         page_offset = 0 if after else effective_offset
         if effective_state or effective_task_type or effective_error_only:
+
+            def matches(payload: dict[str, Any]) -> bool:
+                return task_detail_matches_filters(
+                    task_to_detail(Task.from_dict(payload)), state=effective_state,
+                    task_type=effective_task_type, error_only=effective_error_only)
+
             page = await run_database_call(
                 ledger.filtered_task_page,
                 job_id,
-                lambda payload: task_detail_matches_filters(
-                    task_to_detail(Task.from_dict(payload)), state=effective_state,
-                    task_type=effective_task_type, error_only=effective_error_only),
+                matches,
                 after=after,
                 offset=page_offset,
                 limit=effective_limit,
@@ -3527,15 +3552,17 @@ async def get_job_tasks(
             page = await run_database_call(ledger.task_page, job_id, after=after,
                 offset=page_offset, limit=effective_limit)
         details = [task_to_detail(Task.from_dict(payload)) for payload in page["tasks"]]
-        return TaskPageResponse(**{**page, "tasks": details}, offset=effective_offset, limit=effective_limit)
+        return TaskPageResponse.model_validate(
+            {**page, "tasks": details, "offset": effective_offset, "limit": effective_limit}
+        )
 
-    raw_cursor = cursor if isinstance(cursor, str) else None
+    raw_cursor = cursor
     effective_cursor = raw_cursor if raw_cursor is not None else str(effective_offset)
     if raw_cursor is not None:
         try:
             effective_offset = max(0, int(raw_cursor))
         except ValueError:
-            effective_offset = offset if isinstance(offset, int) else 0
+            effective_offset = offset
 
     plan = await run_database_call(_read_task_plan_sync, job_id)
     if plan is not None:
@@ -3693,11 +3720,11 @@ async def stream_job_tasks(
         backend: Backend instance (injected)
     """
 
-    effective_cursor = cursor if isinstance(cursor, str) else None
-    effective_batch_size = batch_size if isinstance(batch_size, int) else 100
-    effective_state = state if isinstance(state, str) else None
-    effective_task_type = task_type if isinstance(task_type, str) else None
-    effective_error_only = error_only if isinstance(error_only, bool) else False
+    effective_cursor = cursor
+    effective_batch_size = batch_size
+    effective_state = state
+    effective_task_type = task_type
+    effective_error_only = error_only
 
     async def event_generator():
         try:
@@ -3844,7 +3871,7 @@ async def update_job(
         byte_limit=min(writes.max_command_bytes, writes.max_queue_bytes),
         default_inflight_bytes=writes.max_queue_bytes,
         batch_limit=(
-            window_policy(job.metadata, JobStorage).replacement_rows
+            window_policy(job.metadata, manager.storage).replacement_rows
             if is_mps else positive_int_env(
                 "ULTIMA_JOB_TASK_INPUT_BATCH_SIZE", JobStorage.DEFAULT_WRITE_BATCH_SIZE
             )
@@ -3852,8 +3879,8 @@ async def update_job(
         resource_prefix="ULTIMA_MPS_UPLOAD" if is_mps else "ULTIMA_JOB_UPLOAD",
         request_model=UpdateJobRequest, task_model=TaskPayload,
     ) as (model, payloads):
-        async def build_tasks():
-            async for payload in payloads:
+        async def build_tasks(source: AsyncIterable[TaskPayload]) -> AsyncGenerator[Task]:
+            async for payload in source:
                 task = await _build_task_from_payload(payload, backend_manager)
                 async with aclosing(_built_tasks(task)) as built:
                     async for item in built:
@@ -3861,7 +3888,7 @@ async def update_job(
 
         return await _update_job(
             job_id, model, backend, backend_manager,
-            streamed_tasks=build_tasks() if payloads is not None else None,
+            streamed_tasks=build_tasks(payloads) if payloads is not None else None,
         )
 
 
@@ -4251,8 +4278,6 @@ async def cancel_job(
         )
 
     job_manager = JobManager(backend.redis)
-    if getattr(backend, "writes", None) is not None:
-        job_manager.database_writes = backend.writes
     try:
         job = await job_manager.cancel_job_by_id(
             job_id,
@@ -4349,7 +4374,11 @@ async def bulk_delete_jobs(
     return await _bulk_delete_jobs(request, backend)
 
 
-async def _bulk_delete_jobs(request, backend: BackendInstance, progress=None) -> DeleteJobsResponse:
+async def _bulk_delete_jobs(
+    request: DeleteJobsRequest,
+    backend: BackendInstance,
+    progress: Callable[[dict[str, Any]], None] | None = None,
+) -> DeleteJobsResponse:
     """Delete selected jobs or every job older than the requested cutoff."""
     job_ids = list(dict.fromkeys(job_id.strip() for job_id in request.job_ids if job_id.strip()))
     if bool(job_ids) == (request.older_than_hours is not None):
@@ -4378,18 +4407,22 @@ async def _bulk_delete_jobs(request, backend: BackendInstance, progress=None) ->
             try:
                 if progress:
                     loop = asyncio.get_running_loop()
-                    def cleanup_progress(table, rows):
-                        event = ({"type": "state", "job_id": jid, "status": table}
-                                 if table in {"cancelled", "deleting"} else
-                                 {"type": "cleanup", "job_id": jid, "table": table, "rows": rows})
-                        loop.call_soon_threadsafe(progress, event)
+                    report = progress
+
+                    def cleanup_progress(table: str, rows: int) -> None:
+                        event: dict[str, Any] = (
+                            {"type": "state", "job_id": jid, "status": table}
+                            if table in {"cancelled", "deleting"} else
+                            {"type": "cleanup", "job_id": jid, "table": table, "rows": rows}
+                        )
+                        loop.call_soon_threadsafe(report, event)
                     result = await _delete_job_impl(jid, backend, cleanup_progress)
                 else:
                     result = await delete_job(jid, backend=backend)
                 if result and result.get("status") == "deleting":
                     queued += 1
             except HTTPException as exc:
-                detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+                detail = str(exc.detail)
                 failure_map[jid] = detail
             except Exception as exc:
                 logger.exception("Bulk deletion failed for job %s", jid)
@@ -4426,7 +4459,7 @@ async def bulk_delete_jobs_stream(
     # Validate before opening a successful response.
     if bool([jid for jid in request.job_ids if jid.strip()]) == (request.older_than_hours is not None):
         raise HTTPException(status_code=422, detail="Provide either job_ids or older_than_hours, but not both")
-    queue = asyncio.Queue()
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
     async def run():
         try:
@@ -4462,13 +4495,18 @@ async def delete_job(
     return await _delete_job_impl(job_id, backend)
 
 
-async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None):
+async def _delete_job_impl(
+    job_id: str,
+    backend: BackendInstance,
+    progress: Callable[[str, int], None] | None = None,
+) -> dict[str, Any]:
     """Delete durable work before releasing its bounded runtime window."""
     from contextlib import AsyncExitStack
 
     from sqlalchemy import delete as sql_delete
     from sqlalchemy import select as sql_select
     from sqlalchemy.exc import SQLAlchemyError
+    from sqlmodel import select as sm_select
     from ultima_scraper_db_archive.global_db import (
         CentralJobModel,
         CentralTaskModel,
@@ -4542,26 +4580,26 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
 
     def delete_from_db() -> tuple[bool, bool]:
         with global_session() as session:
-            plan = session.execute(
-                sql_select(MPSPlanModel).where(MPSPlanModel.job_id == job_id).with_for_update()
-            ).scalar_one_or_none()
+            plan = session.exec(
+                sm_select(MPSPlanModel).where(MPSPlanModel.job_id == job_id).with_for_update()
+            ).one_or_none()
             if plan is not None:
                 current = json.loads(plan.selection_json).get("task_manifest_id") or ""
                 if current != manifest_id:
                     raise mps_attempt.StaleTaskDefinition("Job changed before deletion")
                 # Existing foreign keys cascade to ranges, uploaded definitions,
                 # and their staging plans. No profile/task collection is loaded.
-                session.execute(sql_delete(MPSPlanModel).where(MPSPlanModel.job_id == job_id))
+                session.exec(sql_delete(MPSPlanModel).where(MPSPlanModel.job_id == job_id))
 
-            has_tasks = bool(session.execute(
-                sql_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(1)
-            ).first())
+            has_tasks = session.exec(
+                sm_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(1)
+            ).first() is not None
 
             deleted_initial = 0
             if has_tasks:
                 from sqlalchemy import text
                 try:
-                    deleted_initial = session.execute(
+                    batch_result = session.execute(
                         text("""
                             WITH batch AS (
                                 SELECT tableoid,ctid FROM management.job_tasks
@@ -4572,43 +4610,51 @@ async def _delete_job_impl(job_id: str, backend: BackendInstance, progress=None)
                             WHERE job_id=:job_id AND (tableoid,ctid) IN (SELECT tableoid,ctid FROM batch)
                         """),
                         {"job_id": job_id},
-                    ).rowcount
+                    )
+                    if not isinstance(batch_result, CursorResult):
+                        raise UnsupportedObjectError("A DELETE did not return a CursorResult")
+                    deleted_initial = batch_result.rowcount
                 except Exception:
                     logger.debug("Ignoring a failure in _delete_job_impl.delete_from_db", exc_info=True)
-                    subq = session.execute(
-                        sql_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(5000)
-                    ).scalars().all()
+                    subq = session.exec(
+                        sm_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(5000)
+                    ).all()
                     if subq:
-                        deleted_initial = session.execute(
+                        deleted_initial = session.exec(
                             sql_delete(CentralTaskModel).where(CentralTaskModel.job_id == job_id, CentralTaskModel.task_id.in_(subq))
                         ).rowcount
 
-            jobs_removed = session.execute(sql_delete(CentralJobModel).where(CentralJobModel.job_id == job_id))
+            jobs_removed = session.exec(sql_delete(CentralJobModel).where(CentralJobModel.job_id == job_id))
             found = plan is not None or has_tasks or bool(jobs_removed.rowcount)
             session.commit()
 
             more_tasks_remain = False
             if has_tasks and deleted_initial >= 5000:
-                more_tasks_remain = bool(session.execute(
-                    sql_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(1)
-                ).first())
+                more_tasks_remain = session.exec(
+                    sm_select(CentralTaskModel.task_id).where(CentralTaskModel.job_id == job_id).limit(1)
+                ).first() is not None
             return found, more_tasks_remain
 
     try:
         async with AsyncExitStack() as stack:
+            edit_lock: tuple[JobStorage, str, str] | None = None
             if manifest_id is not None or identity is not None:
                 if storage is None:
                     raise HTTPException(status_code=503, detail="Redis is required to serialize MPS deletion")
                 key, owner = await stack.enter_async_context(mps_durable.schedule_edit_lock(storage, job_id))
-                await mps_durable._check_owner(storage.redis_client(), key, owner)
+                await mps_durable.check_lock_owner(storage.redis_client(), key, owner)
+                edit_lock = (storage, key, owner)
             found_in_db, more_tasks_remain = await asyncio.to_thread(delete_from_db)
             if identity is not None:
+                if edit_lock is None:
+                    raise RuntimeError("MPS deletion is missing its edit lock")
+                lock_storage, key, owner = edit_lock
                 # Stop new worker claims before releasing the publication lease,
                 # even if the following Redis cleanup needs a request retry.
-                async with storage.redis_client().pipeline(transaction=True) as pipe:
-                    state_key = storage.JOB_STATE_KEY.format(job_id=job_id)
+                async with lock_storage.redis_client().pipeline(transaction=True) as pipe:
+                    state_key = lock_storage.JOB_STATE_KEY.format(job_id=job_id)
                     await pipe.watch(key, state_key)
-                    await mps_durable._check_owner(pipe, key, owner)
+                    await mps_durable.check_lock_owner(pipe, key, owner)
                     current = await pipe.hget(state_key, "mps_task_manifest")
                     current = current.decode() if isinstance(current, bytes) else current
                     if (current or "") != identity.manifest_id:

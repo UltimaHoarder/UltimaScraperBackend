@@ -3226,7 +3226,7 @@ class ExecutionLedger:
         offset: int = 0,
         max_bytes: int | None = None,
         scan_budget: int = 500,
-    ):
+    ) -> dict[str, Any]:
         """Page the tasks ``matches`` accepts, reading on past pages without a match.
 
         Filtering a single ``task_page`` returns an empty page whenever the

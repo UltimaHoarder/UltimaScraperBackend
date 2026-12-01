@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import tempfile
-from collections.abc import AsyncIterable, Iterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Iterator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, BinaryIO
@@ -69,20 +69,18 @@ class StagedTaskInputs:
             yield rows
 
 
-async def _tasks(source: Iterable[Task] | AsyncIterable[Task]):
-    asynchronous = isinstance(source, AsyncIterable)
-    iterator = aiter(source) if asynchronous else iter(source)
-    try:
-        if asynchronous:
+async def iter_inputs[T](source: Iterable[T] | AsyncIterable[T]) -> AsyncGenerator[T]:
+    """Yield a task or payload source's items, closing the source however it ends.
+
+    Staging owns the iterator it consumes, including early rejection and
+    cancellation. Async finalizers drain before their temporary inputs close.
+    """
+    if isinstance(source, AsyncIterable):
+        iterator = aiter(source)
+        try:
             async for task in iterator:
                 yield task
-        else:
-            for task in iterator:
-                yield task
-    finally:
-        # Staging owns the iterator it consumes, including early rejection and
-        # cancellation. Drain async finalizers before their temporary inputs close.
-        if asynchronous:
+        finally:
             close = getattr(iterator, "aclose", None)
             if close is not None:
                 cleanup = asyncio.create_task(close())
@@ -91,10 +89,15 @@ async def _tasks(source: Iterable[Task] | AsyncIterable[Task]):
                 except asyncio.CancelledError:
                     await finish_owned(cleanup)
                     raise
-        else:
-            close = getattr(iterator, "close", None)
-            if close is not None:
-                close()
+        return
+    sync_iterator = iter(source)
+    try:
+        for task in sync_iterator:
+            yield task
+    finally:
+        close = getattr(sync_iterator, "close", None)
+        if close is not None:
+            close()
 
 
 @asynccontextmanager
@@ -122,7 +125,7 @@ async def stage_task_inputs(
         )
         records: list[bytes] = []
         occupied = 0
-        async with aclosing(_tasks(source)) as tasks:
+        async with aclosing(iter_inputs(source)) as tasks:
             async for task in tasks:
                 task.job_id = job_id
                 row = _task_to_central_row(job_id, task)
