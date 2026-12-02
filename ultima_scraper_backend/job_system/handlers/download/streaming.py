@@ -461,6 +461,8 @@ async def destination(
     if reservation is not None:
         reservation.remote = remote
     return remote.selection, remote
+
+
 async def drive_for_next_page(
     selection: UserDirectorySelection,
     remote: Any,
@@ -516,8 +518,6 @@ async def drive_for_next_page(
         selection.root,
     )
     return selection, remote
-
-
 
 
 async def _download_selected_media(
