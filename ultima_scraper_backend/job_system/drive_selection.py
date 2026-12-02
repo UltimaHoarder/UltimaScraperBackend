@@ -30,6 +30,7 @@ __all__ = [
     "DriveSelectionResult",
     "DriveSelector",
     "UserDirectorySelection",
+    "drive_keeps_reserve",
     "has_usable_download_root",
     "select_download_destination",
     "select_user_destination",
@@ -963,6 +964,27 @@ def _drive_has_room(
     except OSError:
         return True
     return _room_bytes(drive_dir, free_bytes, exclude_reservation=exclude_reservation) >= required_space
+
+
+def drive_keeps_reserve(
+    setup: DownloadPathSetup,
+    root: Path,
+    required_space: int = 0,
+    *,
+    exclude_reservation: str | None = None,
+) -> bool:
+    """Whether the drive at ``root`` still takes ``required_space`` more bytes and
+    keeps its reserve. A task checks this between batches: its size estimate can be
+    low, or zero when the site gives no sizes, so the drive it picked at the start
+    can reach its reserve while it downloads."""
+    root = Path(root).expanduser()
+    drive_dir = next(
+        (drive_dir for drive_dir in flatten_drive_directories(setup) if drive_dir.path.expanduser() == root),
+        None,
+    )
+    return drive_dir is None or _drive_has_room(
+        drive_dir, required_space, exclude_reservation=exclude_reservation
+    )
 
 
 def _select_root_by_capacity(

@@ -20,7 +20,11 @@ from ....database.write_queue import DatabaseWriteOperation, stable_command_id
 from ....helpers.json_values import is_json_array, is_json_object
 from ... import drive_reservations
 from ...download_manager import DownloadManager, ResourceManager
-from ...drive_selection import DriveSelectionError, select_user_destination
+from ...drive_selection import (
+    DriveSelectionError,
+    drive_keeps_reserve,
+    select_user_destination,
+)
 from ...models import TaskExecutionError, TaskResult
 from .utils import normalise_files
 
@@ -457,6 +461,63 @@ async def destination(
     if reservation is not None:
         reservation.remote = remote
     return remote.selection, remote
+async def drive_for_next_page(
+    selection: UserDirectorySelection,
+    remote: Any,
+    page: Iterable[Any],
+    *,
+    offload: Any,
+    reservation: _SpaceReservation | None,
+    config: UltimaScraperCollectionConfig,
+    ignore_space_requirements: bool,
+    user_id: int,
+    usernames: list[str],
+    site_name: str,
+    user_manager: Any,
+) -> tuple[UserDirectorySelection, Any]:
+    """The drive the next page goes to: the current one while it keeps its reserve,
+    else the performer moves on to a drive with room.
+
+    The drive is picked when the task starts, for the bytes it knows of; sites
+    often give no sizes, so that check can pass with nothing to hold back, and
+    the drive then fills while the task downloads."""
+    if offload is not None or ignore_space_requirements:
+        return selection, remote
+    page_bytes = sum(
+        max(int(getattr(media, "size", 0) or 0), 0)
+        for content in page
+        for media in getattr(content, "medias", ())
+    )
+    key = None if reservation is None else reservation.key
+    if await asyncio.to_thread(
+        drive_keeps_reserve,
+        config.settings.download_setup,
+        selection.root,
+        page_bytes,
+        exclude_reservation=key,
+    ):
+        return selection, remote
+    full = selection.root
+    selection, remote = await destination(
+        offload,
+        reservation,
+        user_id=user_id,
+        usernames=usernames,
+        site_name=site_name,
+        user_manager=user_manager,
+        config=config,
+        required_space=page_bytes,
+    )
+    logger.info(
+        "%s reached its reserve; %s downloads for user %s continue on %s",
+        full,
+        site_name,
+        user_id,
+        selection.root,
+    )
+    return selection, remote
+
+
 
 
 async def _download_selected_media(
@@ -708,6 +769,19 @@ async def _download_selected_media(
                         continue
                 if selection is None:
                     raise TaskExecutionError("No download destination was selected")
+                selection, remote = await drive_for_next_page(
+                    selection,
+                    remote,
+                    page,
+                    offload=offload,
+                    reservation=reservation,
+                    config=manager.config,
+                    ignore_space_requirements=bool(task.payload.ignore_space_requirements),
+                    user_id=user_id,
+                    usernames=target_user.get_usernames(),
+                    site_name=task.site_name,
+                    user_manager=context.user_manager,
+                )
                 result = await download_content_batch(
                     task=task,
                     context=context,
