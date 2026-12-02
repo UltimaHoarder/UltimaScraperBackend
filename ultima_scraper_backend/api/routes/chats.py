@@ -237,6 +237,9 @@ class BuyMessageResponse(BaseModel):
     success: bool
     message: MessageInfo | None = None
     error: str | None = None
+    # The job downloading the unlocked media, or why none was started.
+    download_job_id: str | None = None
+    download_error: str | None = None
 
 
 class LikeMessageResponse(BaseModel):
@@ -1739,6 +1742,10 @@ async def send_message(
         return SendMessageResponse(success=False, error=str(exc))
 
 
+class PPVDownloadNotQueued(Exception):
+    """A bought message's download job could not be created."""
+
+
 # Content types to scrape after purchasing PPV messages
 _PPV_CONTENT_TYPES: list[ContentType] = [
     ContentType.MESSAGES,
@@ -1750,17 +1757,58 @@ _PPV_SITE_NAME_MAP: dict[str, Literal["OnlyFans", "Fansly"]] = {
 }
 
 
+def _known_username(value: object) -> str | None:
+    """A real username, not a worker-proxy attribute stand-in or a blank."""
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _resolve_ppv_username(
+    user: object,
+    user_id: int,
+    message: object,
+    db_engine: object | None,
+) -> str | None:
+    """The performer's username for the post-purchase download job.
+
+    The user from the worker pool carries only its id, so the username comes
+    from the archive (every chat partner shown is saved there) or the
+    message's sender, before any attribute on the user itself.
+    """
+    if db_engine is not None:
+        try:
+            with Session(db_engine) as session:  # type: ignore[arg-type]
+                stored = session.exec(
+                    select(UserModel.username).where(UserModel.id == user_id)
+                ).first()
+            if found := _known_username(stored):
+                return found
+        except Exception:
+            logger.debug("Looking up username for user %s failed", user_id, exc_info=True)
+    sender = getattr(message, "fromUser", None) or getattr(message, "from_user", None)
+    getter = getattr(sender, "get", None)
+    if callable(getter):
+        sender_id = getter("id")
+        if sender_id is None or str(sender_id) == str(user_id):
+            if found := _known_username(getter("username")):
+                return found
+    for name in ("username", "name"):
+        if found := _known_username(getattr(user, name, None)):
+            return found
+    return None
+
+
 async def _create_ppv_scrape_job(
     site: str,
     auth_id: int,
     user_id: int,
     username: str | None,
     backend_manager: BackendManager,
-) -> None:
+) -> str:
     """Create a Scrape+Download job for a purchased PPV message.
 
     Downloads Messages content from the creator so the newly-unlocked media
-    is scraped and persisted locally.
+    is scraped and persisted locally. Returns the job id; raises
+    PPVDownloadNotQueued with the reason when no job could be made.
     """
     from uuid import uuid4
 
@@ -1775,15 +1823,11 @@ async def _create_ppv_scrape_job(
     from ...models.backend import BackendInstance
 
     if not username:
-        logger.warning(
-            "Cannot create PPV S+D job without username for user_id=%s", user_id
-        )
-        return
+        raise PPVDownloadNotQueued(f"the username of user {user_id} is unknown")
 
     site_name = _PPV_SITE_NAME_MAP.get(site.lower())
     if not site_name:
-        logger.warning("Unknown site %s for PPV S+D job creation", site)
-        return
+        raise PPVDownloadNotQueued(f"downloads after a purchase are not supported on {site}")
 
     job_id = str(uuid4())
     job_name = f"S+D: {username} Messages (PPV Purchase)"
@@ -1853,10 +1897,7 @@ async def _create_ppv_scrape_job(
     elif backend_instance is not None:
         await backend_instance.active_queue.enqueue(cast(Any, job))
     else:
-        logger.warning(
-            "Redis not connected and backend unavailable, cannot create PPV S+D job"
-        )
-        return
+        raise PPVDownloadNotQueued("Redis is not connected and no backend is available")
 
     logger.info(
         "Created PPV S+D job %s for %s (user_id=%s) on %s",
@@ -1865,6 +1906,7 @@ async def _create_ppv_scrape_job(
         user_id,
         site,
     )
+    return job.job_id
 
 
 @router.post(
@@ -2019,22 +2061,33 @@ async def buy_message(
                 logger.debug("Failed to update paid status in DB: %s", db_exc, exc_info=True)
 
         # Create a scrape+download job so the purchased media gets downloaded
+        download_job_id: str | None = None
+        download_error: str | None = None
         try:
-            await _create_ppv_scrape_job(
+            download_job_id = await _create_ppv_scrape_job(
                 site=site,
                 auth_id=int(auth.id),
                 user_id=user_id,
-                username=getattr(user, "username", None) or getattr(user, "name", None),
+                username=_resolve_ppv_username(user, user_id, message, db_engine),
                 backend_manager=backend_manager,
             )
+        except PPVDownloadNotQueued as reason:
+            download_error = f"Bought, but the download was not queued: {reason}"
+            logger.warning("PPV message %s %s", message_id, download_error)
         except Exception as job_exc:
+            download_error = "Bought, but queueing the download failed"
             logger.warning(
                 "Failed to create scrape+download job after PPV purchase: %s",
                 job_exc,
                 exc_info=True,
             )
 
-        return BuyMessageResponse(success=True, message=None)
+        return BuyMessageResponse(
+            success=True,
+            message=None,
+            download_job_id=download_job_id,
+            download_error=download_error,
+        )
 
     except Exception as exc:
         logger.exception("Error buying message")
