@@ -584,6 +584,10 @@ class WebSocketActionHandler:
         builds writable managers, which that role refuses, so a worker reads
         through its own read-only manager instead.
         """
+        # The archive model, not the legacy ``site.UserModel`` imported at the
+        # top of this module: that one has no ``watched`` column.
+        from ultima_scraper_db_archive import UserModel as ArchiveUserModel
+
         from ultima_scraper_backend.database.factory import MultiSiteDatabaseManager
         from ultima_scraper_backend.database.threads import run_database_call
 
@@ -601,7 +605,7 @@ class WebSocketActionHandler:
             if not site_db:
                 return False, None
             with site_db.get_session() as session:
-                user = session.get(UserModel, user_id)
+                user = session.get(ArchiveUserModel, user_id)
                 if not user:
                     return False, None
                 return bool(user.watched), user.username
