@@ -129,10 +129,11 @@ async def task_page(
     task_type: str | None = None,
     error_only: bool = False,
     plan: dict[str, Any] | None = None,
+    search: str | None = None,
 ) -> Any:
     from ...job_system.models import task_state_filter
     from .job_schemas import TaskPageResponse
-    from .job_views import normalize_task_type_filter
+    from .job_views import normalize_task_type_filter, task_detail_matches_search
     from .jobs import task_to_detail
 
     store = MPSManifestStore()
@@ -170,7 +171,7 @@ async def task_page(
             tasks=[], offset=offset, limit=limit, scanned_count=visible
         )
 
-    has_filters = bool(normalized_state or normalized_type or error_only)
+    has_filters = bool(normalized_state or normalized_type or error_only or search)
     resource = (
         "ULTIMA_JOB"
         if plan["job_config"].get("metadata", {}).get("durable_job_kind") == "ordinary"
@@ -294,6 +295,8 @@ async def task_page(
         if error_only and not (
             detail.error or detail.status in {"failed", "cancelled"}
         ):
+            continue
+        if not task_detail_matches_search(detail, search):
             continue
         matched.append(detail)
         if len(matched) == limit:

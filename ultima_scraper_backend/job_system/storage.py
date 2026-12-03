@@ -46,6 +46,7 @@ from .mps_state import (
     retain_task_state,
 )
 from .runtime_telemetry import RuntimeTelemetryMixin
+from .task_search import normalize_task_search, task_matches_search
 
 logger = logging.getLogger(__name__)
 SUPPRESS_AUTOMATIC_RECOVERY_ENV = "ULTIMA_SUPPRESS_AUTOMATIC_RECOVERY"
@@ -1351,7 +1352,10 @@ return count
         state: str | None = None,
         task_type: str | None = None,
         error_only: bool = False,
+        search: str | None = None,
     ) -> bool:
+        if search and not task_matches_search(task, normalize_task_search(search)):
+            return False
         states = task_state_filter(state)
         if states and task.state.value.lower() not in states:
             return False
@@ -1382,6 +1386,7 @@ return count
         task_type: str | None = None,
         error_only: bool = False,
         max_bytes: int | None = None,
+        search: str | None = None,
     ) -> TaskPageResult:
         """Fetch a bounded page of tasks using the task index as the cursor source."""
 
@@ -1398,10 +1403,11 @@ return count
         if await run_database_call(ledger.job, job_id) is not None:
             after = cursor.removeprefix("ledger:") if cursor and cursor.startswith("ledger:") else ""
             offset = 0 if after else self._parse_task_cursor(cursor)
-            if state or task_type or error_only:
+            if state or task_type or error_only or search:
                 def matches(payload: dict[str, Any]) -> bool:
                     return self._task_matches_filters(
-                        Task.from_dict(payload), state=state, task_type=task_type, error_only=error_only)
+                        Task.from_dict(payload), state=state, task_type=task_type,
+                        error_only=error_only, search=search)
 
                 page = await run_database_call(
                     ledger.filtered_task_page,
@@ -1434,7 +1440,7 @@ return count
         index_exhausted = False
         normalized_state = state.strip().lower() if state else None
         normalized_task_type = task_type.strip().lower() if task_type else None
-        has_filters = bool(normalized_state or normalized_task_type or error_only)
+        has_filters = bool(normalized_state or normalized_task_type or error_only or search)
         scan_limit = (
             max(limit, limit * self.TASK_PAGE_SCAN_MULTIPLIER) if has_filters else limit
         )
@@ -1508,6 +1514,7 @@ return count
                     state=state,
                     task_type=task_type,
                     error_only=error_only,
+                    search=search,
                 ):
                     matched.append(task)
                     if len(matched) >= limit:

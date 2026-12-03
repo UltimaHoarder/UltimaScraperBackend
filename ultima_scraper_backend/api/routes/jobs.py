@@ -31,7 +31,8 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import insert, or_
+from sqlalchemy import Text, insert, or_
+from sqlalchemy import cast as cast_sql
 from sqlalchemy.exc import SQLAlchemyError
 from ultima_scraper_api import ContentType
 
@@ -58,6 +59,11 @@ from ...job_system.models import JobConfig, JobSource
 from ...job_system.mps_attempt import StaleTaskDefinition
 from ...job_system.payloads import DownloadTaskPayload, ScrapeTaskPayload
 from ...job_system.storage import TaskLoadLimitExceeded
+from ...job_system.task_search import (
+    TASK_SEARCH_MAX_LENGTH,
+    normalize_task_search,
+    task_matches_search,
+)
 from ...job_system.templates import (
     JobTemplate,
     JobTemplateStore,
@@ -663,6 +669,16 @@ async def _fetch_job_task_detail(
         raise HTTPException(413, str(exc)) from exc
 
 
+def _central_task_search_clause(model: Any, needle: str) -> Any:
+    """Case-insensitive substring match over a central task row's text fields."""
+    columns = [model.task_id, model.task_type, model.username, model.site, model.error]
+    for name in ("message", "user_id"):
+        column = getattr(model, name, None)
+        if column is not None:
+            columns.append(column)
+    return or_(*(cast_sql(column, Text).icontains(needle, autoescape=True) for column in columns))
+
+
 def _fetch_central_task_page_sync(
     job_id: str,
     *,
@@ -671,6 +687,7 @@ def _fetch_central_task_page_sync(
     state: str | None = None,
     task_type: str | None = None,
     error_only: bool = False,
+    search: str | None = None,
 ) -> TaskPageResponse:
     from sqlmodel import select as sql_select
     from ultima_scraper_db_archive.global_db import (
@@ -697,6 +714,9 @@ def _fetch_central_task_page_sync(
                     CentralTaskModel.status == TaskState.CANCELLED.value,
                 )
             )
+        needle = normalize_task_search(search)
+        if needle:
+            query = query.where(_central_task_search_clause(CentralTaskModel, needle))
         query = (
             query.order_by(
                 CentralTaskModel.created_at.asc(), CentralTaskModel.task_id.asc()
@@ -728,6 +748,7 @@ async def _fetch_event_log_task_page(
     state: str | None = None,
     task_type: str | None = None,
     error_only: bool = False,
+    search: str | None = None,
 ) -> TaskPageResponse:
     event_log = EventLog(cast(Any, redis_manager))
     events = await event_log.read_events(job_id)
@@ -793,6 +814,7 @@ async def _fetch_event_log_task_page(
             state=state,
             task_type=task_type,
             error_only=error_only,
+            search=search,
         )
     ]
     return build_task_page_response(filtered_tasks, offset=offset, limit=limit)
@@ -3512,6 +3534,10 @@ async def get_job_tasks(
     state: Annotated[str | None, Query(description="Optional task-state filter")] = None,
     task_type: Annotated[str | None, Query(description="Optional task-type filter")] = None,
     error_only: Annotated[bool, Query(description="Only return tasks with errors")] = False,
+    search: Annotated[str | None, Query(
+        max_length=TASK_SEARCH_MAX_LENGTH,
+        description="Match task ID, performer username or user ID, task type, or message/error text",
+    )] = None,
 ) -> TaskPageResponse:
     """Get paginated tasks for a job.
 
@@ -3526,6 +3552,9 @@ async def get_job_tasks(
     effective_state = state
     effective_task_type = task_type
     effective_error_only = error_only
+    effective_search = normalize_task_search(search)
+    # Only searching callers pass the keyword, so page sources stay swappable.
+    search_kwargs: dict[str, str] = {"search": effective_search} if effective_search else {}
 
     from ...job_system.ledger import ExecutionLedger
     ledger = ExecutionLedger()
@@ -3533,11 +3562,12 @@ async def get_job_tasks(
         ledger_cursor = cursor or ""
         after = ledger_cursor.removeprefix("ledger:") if ledger_cursor.startswith("ledger:") else ""
         page_offset = 0 if after else effective_offset
-        if effective_state or effective_task_type or effective_error_only:
+        if effective_state or effective_task_type or effective_error_only or effective_search:
 
             def matches(payload: dict[str, Any]) -> bool:
-                return task_detail_matches_filters(
-                    task_to_detail(Task.from_dict(payload)), state=effective_state,
+                task = Task.from_dict(payload)
+                return task_matches_search(task, effective_search) and task_detail_matches_filters(
+                    task_to_detail(task), state=effective_state,
                     task_type=effective_task_type, error_only=effective_error_only)
 
             page = await run_database_call(
@@ -3571,7 +3601,8 @@ async def get_job_tasks(
 
         return await task_page(JobStorage(backend.redis) if backend.redis is not None else None,
             job_id, offset=effective_offset, limit=effective_limit, state=effective_state,
-            task_type=effective_task_type, error_only=effective_error_only, plan=plan)
+            task_type=effective_task_type, error_only=effective_error_only, plan=plan,
+            **search_kwargs)
     if backend.redis is not None:
         storage = JobStorage(cast(Any, backend.redis))
         page = await storage.fetch_task_page(
@@ -3581,6 +3612,7 @@ async def get_job_tasks(
             state=effective_state,
             task_type=normalize_task_type_filter(effective_task_type),
             error_only=effective_error_only,
+            **search_kwargs,
         )
         if page.tasks or page.has_more or page.next_cursor is not None:
             return TaskPageResponse(
@@ -3600,6 +3632,7 @@ async def get_job_tasks(
         state=effective_state,
         task_type=effective_task_type,
         error_only=effective_error_only,
+        **search_kwargs,
     )
     if (
         central_page.tasks
@@ -3619,6 +3652,7 @@ async def get_job_tasks(
         state=effective_state,
         task_type=effective_task_type,
         error_only=effective_error_only,
+        **search_kwargs,
     )
 
 
@@ -3709,6 +3743,10 @@ async def stream_job_tasks(
     state: Annotated[str | None, Query(description="Optional task-state filter")] = None,
     task_type: Annotated[str | None, Query(description="Optional task-type filter")] = None,
     error_only: Annotated[bool, Query(description="Only stream tasks with errors")] = False,
+    search: Annotated[str | None, Query(
+        max_length=TASK_SEARCH_MAX_LENGTH,
+        description="Match task ID, performer username or user ID, task type, or message/error text",
+    )] = None,
 ):
     """Stream all tasks for a job using Server-Sent Events (SSE).
 
@@ -3726,6 +3764,8 @@ async def stream_job_tasks(
     effective_state = state
     effective_task_type = task_type
     effective_error_only = error_only
+    effective_search = normalize_task_search(search)
+    search_kwargs: dict[str, str] = {"search": effective_search} if effective_search else {}
 
     async def event_generator():
         try:
@@ -3739,7 +3779,8 @@ async def stream_job_tasks(
                     page_cursor = max(int(effective_cursor or '0'), 0)
                     while True:
                         page = await task_page(storage, job_id, offset=page_cursor, limit=effective_batch_size,
-                            state=effective_state, task_type=effective_task_type, error_only=effective_error_only)
+                            state=effective_state, task_type=effective_task_type, error_only=effective_error_only,
+                            **search_kwargs)
                         for detail in page.tasks:
                             yield f"data: {detail.model_dump_json()}\n\n"
                         if page.next_cursor is None:
@@ -3756,6 +3797,8 @@ async def stream_job_tasks(
                     error_only=effective_error_only,
                 ):
                     emitted = True
+                    if not task_matches_search(task, effective_search):
+                        continue
                     detail = task_to_detail(task)
                     yield f"data: {detail.model_dump_json()}\n\n"
 
@@ -3770,6 +3813,7 @@ async def stream_job_tasks(
                         state=effective_state,
                         task_type=effective_task_type,
                         error_only=effective_error_only,
+                        **search_kwargs,
                     )
                     if not batch.tasks:
                         break

@@ -15,6 +15,11 @@ from ...config import UltimaScraperCollectionConfig
 from ...helpers.json_values import is_dict, is_json_array, is_mapping
 from ...job_system import Job, JobStatus, Task, TaskState
 from ...job_system.models import task_state_filter
+from ...job_system.task_search import (
+    normalize_task_search,
+    payload_search_values,
+    search_values_match,
+)
 from .job_schemas import (
     JobErrorStats,
     JobResponse,
@@ -506,6 +511,7 @@ def normalize_task_type_filter(task_type: str | None) -> str | None:
     alias_map = {
         "scrape_user": "scrape",
         "download_media": "download",
+        "scrape_paid_content": "scrape",
         "refresh_subscriptions": "api_command",
     }
     return alias_map.get(normalized, normalized)
@@ -537,17 +543,46 @@ def empty_task_page(*, offset: int, limit: int) -> TaskPageResponse:
     )
 
 
+def task_detail_search_values(task: TaskDetail) -> list[object]:
+    """The searchable fields of a task as the API reports it."""
+    values: list[object] = [
+        task.task_id,
+        task.username,
+        task.site,
+        task.task_type,
+        normalize_task_type_filter(task.task_type),
+        task.content_type,
+        task.worker_id,
+        task.error,
+        *payload_search_values(task.payload),
+    ]
+    if is_dict(task.result):
+        values.append(task.result.get("message"))
+        errors = task.result.get("errors")
+        if isinstance(errors, list):
+            values.append([str(error) for error in errors])
+    return values
+
+
+def task_detail_matches_search(task: TaskDetail, search: str | None) -> bool:
+    """True when a raw search box value matches the task (or is empty)."""
+    return search_values_match(normalize_task_search(search), task_detail_search_values(task))
+
+
 def task_detail_matches_filters(
     task: TaskDetail,
     *,
     state: str | None,
     task_type: str | None,
     error_only: bool,
+    search: str | None = None,
 ) -> bool:
     states = task_state_filter(state)
     normalized_task_type = normalize_task_type_filter(task_type)
 
     if states and task.status.strip().lower() not in states:
+        return False
+    if not task_detail_matches_search(task, search):
         return False
     if (
         normalized_task_type
