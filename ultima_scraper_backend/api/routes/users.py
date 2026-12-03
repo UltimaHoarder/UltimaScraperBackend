@@ -1462,6 +1462,7 @@ class DatabaseUserInfo(BaseModel):
     image_count: int = 0
     video_count: int = 0
     favorite: bool = False
+    watched: bool = False
     is_active: bool = True
     is_subscribed: bool = False
     is_pending_order: bool = False
@@ -2159,6 +2160,7 @@ async def list_users(
                             image_count=info.image_count if info else 0,
                             video_count=info.video_count if info else 0,
                             favorite=user.id in favourited_ids,
+                            watched=bool(user.watched),
                             is_active=user.active,
                             is_subscribed=is_subscribed,
                             is_pending_order=user.id in pending_order_user_ids,
@@ -2279,6 +2281,7 @@ class DetailedUserInfo(BaseModel):
     spend: bool = False
     performer: bool = False
     favorite: bool = False
+    watched: bool = False
     site: str
     join_date: str | None = None
     downloaded_at: str | None = None
@@ -2912,6 +2915,7 @@ async def get_user_profile(
                     spend=user.spend,
                     performer=user.performer,
                     favorite=favourites_service.user_state(session, site_lower, user),
+                    watched=bool(user.watched),
                     site=site_lower,
                     join_date=(user.join_date.isoformat() if user.join_date else None),
                     downloaded_at=(

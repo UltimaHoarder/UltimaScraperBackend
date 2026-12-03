@@ -574,6 +574,164 @@ class WebSocketActionHandler:
             self._database_writes = DatabaseWriteClient(self.redis)
         return self._database_writes
 
+    async def _lookup_watched_user(
+        self, user_id: int, site_name: str
+    ) -> tuple[bool, str | None]:
+        """Check whether a performer is marked ``watched`` in the site database.
+
+        WebSocket events are handled inside worker processes, whose database
+        role is ``worker_reader``. The shared ``MultiSiteDatabaseManager``
+        builds writable managers, which that role refuses, so a worker reads
+        through its own read-only manager instead.
+        """
+        from ultima_scraper_backend.database.factory import MultiSiteDatabaseManager
+        from ultima_scraper_backend.database.threads import run_database_call
+
+        site_key = site_name.lower()
+
+        def _query() -> tuple[bool, str | None]:
+            worker_managers = getattr(self.backend, "db_managers", None)
+            site_db = (
+                worker_managers.get(site_key)
+                if isinstance(worker_managers, dict)
+                else None
+            )
+            if site_db is None:
+                site_db = MultiSiteDatabaseManager().get_or_create_manager(site_key)
+            if not site_db:
+                return False, None
+            with site_db.get_session() as session:
+                user = session.get(UserModel, user_id)
+                if not user:
+                    return False, None
+                return bool(user.watched), user.username
+
+        try:
+            return await run_database_call(_query)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to check watched status for user %s on %s: %s",
+                user_id,
+                site_name,
+                exc,
+            )
+            return False, None
+
+    async def _maybe_queue_watched_download(
+        self,
+        content: Any,
+        *,
+        user_id: int,
+        content_type: str,
+        auth_user_id: int,
+        site_name: str,
+        username: str | None = None,
+    ) -> str | None:
+        """Enqueue a download job when a watched performer publishes media."""
+        media = getattr(content, "media", None)
+        if not media:
+            return None
+
+        if await self._are_watches_paused():
+            logger.debug(
+                "Watches are paused; skipping auto-download for %s %s (user %s)",
+                content_type,
+                getattr(content, "id", None),
+                user_id,
+            )
+            return None
+
+        is_watched, db_username = await self._lookup_watched_user(user_id, site_name)
+        if not is_watched:
+            return None
+
+        content_id = getattr(content, "id", None)
+        if content_id is None:
+            return None
+
+        from ultima_scraper_api import ContentType
+
+        from ultima_scraper_backend.database.task_admission import prepare_task_plan
+        from ultima_scraper_backend.database.threads import run_database_call
+        from ultima_scraper_backend.job_system.job_builder import build_task
+        from ultima_scraper_backend.job_system.models import Job, TaskType
+
+        content_type_map = {
+            "posts": ContentType.POSTS,
+            "messages": ContentType.MESSAGES,
+        }
+        content_type_enum = content_type_map.get(content_type.lower())
+        if content_type_enum is None:
+            logger.debug(
+                "Unsupported watch download content_type=%s for user %s",
+                content_type,
+                user_id,
+            )
+            return None
+
+        resolved_username = (username or db_username or str(user_id)).strip() or str(
+            user_id
+        )
+        task = build_task(
+            task_type=TaskType.DOWNLOAD,
+            site_name=cast(Any, get_site_title(site_name)),
+            user_id=user_id,
+            user_username=resolved_username,
+            content_type=content_type_enum,
+            auth_id=auth_user_id,
+            media_ids=[int(content_id)],
+        )
+
+        job_name = f"Watch download @{resolved_username} ({content_type} #{content_id})"
+        job = Job.create(
+            name=job_name,
+            created_by="watch",
+            tasks=[],
+            metadata={
+                "source": "watch",
+                "trigger": "websocket",
+                "site": site_name,
+                "user_id": user_id,
+                "content_type": content_type,
+                "content_id": int(content_id),
+            },
+        )
+
+        try:
+            await run_database_call(
+                prepare_task_plan,
+                job_id=job.job_id,
+                job_type=job_name,
+                site=site_name,
+                job_config=job.to_config(include_task_ids=False).to_dict(),
+                args_payload={
+                    "job_name": job_name,
+                    "created_by": "watch",
+                    "task_count": 1,
+                    "task_types": [TaskType.DOWNLOAD.value],
+                },
+                tasks=[task],
+            )
+        except Exception:
+            logger.exception(
+                "Failed to queue watch download for user %s (@%s) %s #%s",
+                user_id,
+                resolved_username,
+                content_type,
+                content_id,
+            )
+            return None
+
+        logger.info(
+            "⬇️ Queued watch download job %s for watched user %s (@%s) %s #%s",
+            job.job_id,
+            user_id,
+            resolved_username,
+            content_type,
+            content_id,
+        )
+        return job.job_id
+
     async def _queue_content_save(
         self,
         content: Any,
@@ -582,6 +740,7 @@ class WebSocketActionHandler:
         content_type: str,
         auth_user_id: int,
         site_name: str,
+        username: str | None = None,
     ) -> None:
         """Queue one USAPI content object through the scraper's durable write path."""
         from ultima_scraper_backend.job_system.handlers.scrape.content import (
@@ -608,9 +767,19 @@ class WebSocketActionHandler:
             logger.warning(
                 f"Saving {content_type} {content.id} from WebSocket failed: {errors}"
             )
-        else:
-            logger.info(
-                f"💾 Saved {content_type} {content.id} from WebSocket (saved={saved})"
+            return
+
+        logger.info(
+            f"💾 Saved {content_type} {content.id} from WebSocket (saved={saved})"
+        )
+        if saved > 0:
+            await self._maybe_queue_watched_download(
+                content,
+                user_id=user_id,
+                content_type=content_type,
+                auth_user_id=auth_user_id,
+                site_name=site_name,
+                username=username,
             )
 
     async def _handle_chat_message(
@@ -664,6 +833,7 @@ class WebSocketActionHandler:
                 content_type="messages",
                 auth_user_id=auth_user_id,
                 site_name=site_name,
+                username=getattr(partner, "username", None),
             )
         except Exception:
             logger.exception(
@@ -705,12 +875,16 @@ class WebSocketActionHandler:
                 logger.warning(f"Author {user_id} of published post {post_id} not found")
                 return
             post = await author.get_post(int(post_id))
+            if post is None:
+                logger.info(f"Published post {post_id} is not available to this account")
+                return
             await self._queue_content_save(
                 post,
                 user_id=int(author.id),
                 content_type="posts",
                 auth_user_id=int(authed.id),
                 site_name=site_name,
+                username=getattr(author, "username", None),
             )
         except Exception:
             logger.exception(

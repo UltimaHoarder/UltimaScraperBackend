@@ -109,6 +109,7 @@ class SubscriptionInfo(BaseModel):
     is_active: bool = True
     expires_at: datetime | None = None
     ignored: bool = False
+    watched: bool = False
     favorite: bool = False
     last_checked_at: datetime | None = None
     site: str
@@ -245,6 +246,7 @@ def list_subscriptions(
                         UserModel.id.label("user_id"),
                         UserModel.username.label("username"),
                         UserModel.ignored.label("ignored"),
+                        UserModel.watched.label("watched"),
                         UserModel.last_checked_at.label("last_checked_at"),
                         favourites_service.user_expression(site_name).label("favorite"),
                         SubscriptionModel.created_at.label("created_at"),
@@ -442,6 +444,7 @@ def list_subscriptions(
                     ),
                     expires_at=expires_at,
                     ignored=bool(row["ignored"]),
+                    watched=bool(row["watched"]),
                     favorite=bool(row["favorite"]),
                     last_checked_at=row["last_checked_at"],
                     site=site_name,
@@ -545,6 +548,8 @@ def get_subscription(
                 image_count=info.image_count if info else 0,
                 video_count=info.video_count if info else 0,
                 is_active=user.active,
+                ignored=bool(user.ignored),
+                watched=bool(user.watched),
                 site=site.lower(),
             )
 
