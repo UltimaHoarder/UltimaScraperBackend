@@ -495,6 +495,17 @@ def plan_consolidation(
     return plan
 
 
+def _another_link(source: Path, target: Path) -> bool:
+    """Whether ``source`` is a hardlink of ``target`` under another name, which
+    can go, rather than the same file seen through two mounts or a symlink.
+    Downloads hardlink a copy saved under the performer's other username."""
+    if source.stat().st_nlink < 2:
+        return False
+    return not (
+        source.name == target.name and _identity(source.parent) == _identity(target.parent)
+    )
+
+
 def _move_file(source: Path, target: Path) -> MoveKind:
     """Move one file, rechecking the target first; returns what was done."""
     size = source.stat().st_size
@@ -505,7 +516,7 @@ def _move_file(source: Path, target: Path) -> MoveKind:
     if existing is not None:
         if existing != size:
             return "conflict"
-        if _identity(source) == _identity(target):
+        if _identity(source) == _identity(target) and not _another_link(source, target):
             return "same_file"
         source.unlink()
         return "duplicate"
