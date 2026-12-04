@@ -1,9 +1,16 @@
-"""Merge a performer whose folders are split across drives onto one of them.
+"""Merge a performer's folders into one: across drives, and across usernames.
 
 A performer spills onto a second drive when theirs fills up (see
-drive_selection). Consolidation, started from the WebUI, finds performers
-whose folder exists on more than one drive, plans where their files go, and
+drive_selection), and a performer who changes their username gets a folder
+under the new name beside the old one. Consolidation, started from the WebUI,
+finds performers with more than one folder, plans where their files go, and
 moves them once the plan has been previewed.
+
+Folder names are matched to performers through the archive: a performer's
+current username and the earlier ones it recorded. A name more than one
+performer has used is left alone, since its folder could be either's. The
+merged folder is named after the current username, so new downloads land in
+it.
 
 Only drives that already hold one of the performer's folders can take them:
 the highest priority with room for every file wins, then the one already
@@ -91,10 +98,35 @@ class PerformerFolder:
 
 @dataclass(frozen=True)
 class SplitPerformer:
-    """A performer folder found on more than one drive."""
+    """A performer with more than one folder: on several drives, under several
+    usernames, or both. ``relative_path`` is the folder they merge into."""
 
     relative_path: Path
     folders: tuple[PerformerFolder, ...]
+    # Set when the folders were matched to one performer through the archive.
+    user_id: int | None = None
+    username: str | None = None
+
+    def target_on(self, folder: PerformerFolder) -> PerformerFolder:
+        """The merged folder on ``folder``'s drive: the copy already there, or a new one."""
+        wanted = self.relative_path.as_posix().casefold()
+        for existing in self.folders:
+            if existing.root == folder.root and existing.relative_path.as_posix().casefold() == wanted:
+                return existing
+        return PerformerFolder(root=folder.root, relative_path=self.relative_path, drive=folder.drive)
+
+
+@dataclass(frozen=True)
+class Owner:
+    """The performer a folder name belongs to."""
+
+    user_id: int
+    username: str
+
+
+# Folder names (casefolded) to the performer each belongs to; a name left out
+# belongs to no one, or to more than one.
+OwnerLookup = Callable[[list[str]], dict[str, Owner]]
 
 
 @dataclass(frozen=True)
@@ -158,6 +190,77 @@ def _segment_matchers(template_part: str, site_names: Iterable[str]) -> list[re.
     ]
 
 
+_USERNAME_TOKENS = ("user_username", "model_username")
+_LETTER_TOKENS = ("first_letter", "first_username_letter")
+_PLACEHOLDER_USERNAME = re.compile(r"u\d+")
+
+
+class _FolderNames:
+    """Reads the username from a performer folder's path, and renders the path
+    under another username, using the download format's performer folder."""
+
+    def __init__(self, template_parts: list[str], site_names: list[str]) -> None:
+        self.parts = template_parts
+        self.patterns = [self._pattern(part, site_names) for part in template_parts]
+
+    @staticmethod
+    def _pattern(part: str, site_names: list[str]) -> re.Pattern[str]:
+        pieces: list[str] = []
+        seen: set[str] = set()
+        position = 0
+        for match in re.finditer(r"\{([^}]+)\}", part):
+            pieces.append(re.escape(part[position : match.start()]))
+            token = match.group(1)
+            if not token.isidentifier():
+                pieces.append(r"[^/]+")
+            elif token in seen:
+                pieces.append(f"(?P={token})")
+            else:
+                seen.add(token)
+                body = "|".join(re.escape(name) for name in site_names) if token == "site_name" else r"[^/]+"
+                pieces.append(f"(?P<{token}>{body})")
+            position = match.end()
+        pieces.append(re.escape(part[position:]))
+        return re.compile("^" + "".join(pieces) + "$", re.IGNORECASE)
+
+    def username(self, relative: Path) -> str | None:
+        if len(relative.parts) != len(self.parts):
+            return None
+        for pattern, segment in zip(self.patterns, relative.parts):
+            match = pattern.fullmatch(segment)
+            if match is None:
+                return None
+            found = match.groupdict()
+            for token in _USERNAME_TOKENS:
+                if found.get(token):
+                    return found[token]
+        return None
+
+    def renamed(self, relative: Path, username: str) -> Path | None:
+        """``relative`` with its username segments rendered for ``username``,
+        as downloads would name the folder; None when it can't be."""
+        from ultima_scraper_backend.job_system.drive_selection import _sanitize_segment
+
+        if len(relative.parts) != len(self.parts) or not username:
+            return None
+        segments: list[str] = []
+        for part, pattern, segment in zip(self.parts, self.patterns, relative.parts):
+            match = pattern.fullmatch(segment)
+            if match is None:
+                return None
+            values = match.groupdict()
+            if not any(f"{{{token}}}" in part for token in (*_USERNAME_TOKENS, *_LETTER_TOKENS)):
+                segments.append(segment)
+                continue
+            values.update({token: _sanitize_segment(username) for token in _USERNAME_TOKENS})
+            values.update({token: _sanitize_segment(username[0].upper()) for token in _LETTER_TOKENS})
+            try:
+                segments.append(part.format(**values))
+            except (KeyError, IndexError, ValueError):
+                return None
+        return Path(*segments)
+
+
 class ScanCancelled(Exception):
     """A scan's checkpoint asked it to stop."""
 
@@ -179,8 +282,13 @@ def find_split_performers(
     site_name: str,
     *,
     checkpoint: Callable[[Path, int], None] | None = None,
+    owners: OwnerLookup | None = None,
 ) -> list[SplitPerformer]:
-    """Performer folders, under the download format, that exist on more than one drive.
+    """Performers, under the download format, with more than one folder.
+
+    Folders with the same path on different drives are one performer. With
+    ``owners``, so are folders whose usernames belong to the same performer;
+    they merge into the folder named after its current username.
 
     ``checkpoint(root, roots_done)`` runs before every folder listing; it may
     block to pause the scan or raise ScanCancelled to stop it.
@@ -188,7 +296,8 @@ def find_split_performers(
     # Without a performer folder in the format, downloads use the legacy layout.
     root_format = get_performer_root_format(setup.directory_format) or _LEGACY_PERFORMER_ROOT
     template_parts = [part for part in root_format.parts if part and part != "."]
-    matchers = [_segment_matchers(part, _usable_site_names(setup, site_name)) for part in template_parts]
+    site_names = _usable_site_names(setup, site_name)
+    matchers = [_segment_matchers(part, site_names) for part in template_parts]
     listings: dict[Path, list[str]] = {}
     found: dict[str, list[PerformerFolder]] = {}
     for roots_done, (root, drive) in enumerate(scan_roots(setup)):
@@ -210,13 +319,53 @@ def find_split_performers(
             found.setdefault(relative.as_posix().casefold(), []).append(
                 PerformerFolder(root=root, relative_path=relative, drive=drive)
             )
+
+    # Each path's folders, then every path of one performer together.
+    groups: dict[object, list[str]] = {key: [key] for key in found}
+    owner_of: dict[object, Owner] = {}
+    names = _FolderNames(template_parts, site_names)
+    if owners is not None:
+        usernames = {key: names.username(found[key][0].relative_path) for key in found}
+        known = owners(sorted({name.casefold() for name in usernames.values() if name}))
+        groups = {}
+        for key in sorted(found):
+            owner = known.get((usernames[key] or "").casefold())
+            # A placeholder (u<id>) is no name to merge under.
+            if owner is None or _PLACEHOLDER_USERNAME.fullmatch(owner.username):
+                groups[key] = [key]
+                continue
+            groups.setdefault(owner.user_id, []).append(key)
+            owner_of[owner.user_id] = owner
+
     split: list[SplitPerformer] = []
-    for _, folders in sorted(found.items()):
+    for group, keys in groups.items():
+        folders = [folder for key in sorted(keys) for folder in found[key]]
         distinct: dict[object, PerformerFolder] = {}
         for folder in folders:
-            distinct.setdefault(_identity(folder.path) or folder.root, folder)
-        if len(distinct) > 1:
-            split.append(SplitPerformer(relative_path=folders[0].relative_path, folders=tuple(distinct.values())))
+            distinct.setdefault(_identity(folder.path) or folder.path, folder)
+        if len(distinct) < 2:
+            continue
+        owner = owner_of.get(group)
+        relative_path = folders[0].relative_path
+        if owner is not None and len(keys) > 1:
+            current = next(
+                (
+                    folder.relative_path
+                    for folder in folders
+                    if (names.username(folder.relative_path) or "").casefold() == owner.username.casefold()
+                ),
+                None,
+            )
+            relative_path = current or names.renamed(relative_path, owner.username) or relative_path
+        split.append(
+            SplitPerformer(
+                relative_path=relative_path,
+                folders=tuple(distinct.values()),
+                user_id=None if owner is None else owner.user_id,
+                username=None if owner is None else owner.username,
+            )
+        )
+    split.sort(key=lambda performer: performer.relative_path.as_posix().casefold())
     return split
 
 
@@ -237,6 +386,10 @@ def _list_files(folder: Path) -> list[tuple[Path, int, float]]:
     return files
 
 
+def _same_drive(path: Path, root: Path) -> bool:
+    return path.is_relative_to(root)
+
+
 def _classify_moves(
     performer: SplitPerformer,
     listed: dict[Path, list[tuple[Path, int, float]]],
@@ -245,11 +398,11 @@ def _classify_moves(
 ) -> list[FileMove]:
     """What would happen to each file outside ``target`` if it were the target."""
     moves: list[FileMove] = []
-    in_target = {relative: size for relative, size, _ in listed[target.root]}
+    in_target = {relative: size for relative, size, _ in listed.get(target.path, [])}
     for folder in performer.folders:
-        if folder is target:
+        if folder.path == target.path:
             continue
-        for relative, size, mtime in listed[folder.root]:
+        for relative, size, mtime in listed[folder.path]:
             source = folder.path / relative
             destination = target.path / relative
             if now - mtime < RECENT_SECONDS:
@@ -277,28 +430,38 @@ def plan_consolidation(
     space at all is used and the plan is marked ``into_reserve``. A drive whose
     space can't be read counts as roomy, as in drive selection. ``target_root``
     picks the drive instead; it must already hold the performer.
+
+    Each drive's target is the merged folder there (see SplitPerformer.target_on):
+    ``folder_bytes`` and ``folder_files`` are per folder path, the space figures
+    per drive.
     """
     now = time.time() if now is None else now
     plan = ConsolidationPlan(performer=performer, target=None)
-    candidates = performer.folders
+    targets: dict[Path, PerformerFolder] = {}
+    for folder in performer.folders:
+        targets.setdefault(folder.root, performer.target_on(folder))
+    candidates = list(targets.values())
     if target_root is not None:
-        candidates = [folder for folder in performer.folders if str(folder.root) == str(target_root)]
+        candidates = [folder for folder in candidates if str(folder.root) == str(target_root)]
         if not candidates:
             plan.reason = f"{target_root} does not hold this performer"
             return plan
-    listed = {folder.root: _list_files(folder.path) for folder in performer.folders}
+    listed = {folder.path: _list_files(folder.path) for folder in performer.folders}
     for folder in performer.folders:
-        plan.folder_bytes[folder.root] = sum(size for _, size, _ in listed[folder.root])
-        plan.folder_files[folder.root] = len(listed[folder.root])
+        plan.folder_bytes[folder.path] = sum(size for _, size, _ in listed[folder.path])
+        plan.folder_files[folder.path] = len(listed[folder.path])
 
     # Only files that would really move take space: duplicates, clashes and
     # files left behind (recent, paths too long) need none.
     moves_to: dict[Path, list[FileMove]] = {}
-    for folder in performer.folders:
-        plan.folder_free[folder.root] = _usable_free(folder.root)
-        plan.folder_reserve[folder.root] = max(folder.drive.minimum_space, 0)
-        moves_to[folder.root] = _classify_moves(performer, listed, folder, now)
-        plan.folder_needed[folder.root] = sum(move.size for move in moves_to[folder.root] if move.kind == "move")
+    for root, target in targets.items():
+        plan.folder_free[root] = _usable_free(root)
+        plan.folder_reserve[root] = max(target.drive.minimum_space, 0)
+        moves_to[root] = _classify_moves(performer, listed, target, now)
+        # A rename on the same drive takes no room.
+        plan.folder_needed[root] = sum(
+            move.size for move in moves_to[root] if move.kind == "move" and not _same_drive(move.source, root)
+        )
 
     # (keeps its reserve, priority, bytes already there): the highest wins.
     best: tuple[tuple[bool, int, int], PerformerFolder] | None = None
@@ -307,7 +470,8 @@ def plan_consolidation(
             if target_root is not None:
                 plan.reason = f"{folder.root} is not available for storage"
             continue
-        here = plan.folder_bytes[folder.root]
+        # Every folder on the drive counts: moving within it is a rename.
+        here = sum(plan.folder_bytes[other.path] for other in performer.folders if other.root == folder.root)
         free = plan.folder_free[folder.root]
         # Moving nothing needs no room, even on a full drive.
         needed = plan.folder_needed[folder.root]
@@ -389,6 +553,59 @@ def _prune_empty_parents(folder: PerformerFolder) -> None:
 
 
 PathUpdater = Callable[[list[tuple[str, str]]], None]
+
+
+_OWNER_BATCH = 5000
+
+
+def owners_from_rows(rows: Iterable[tuple[str, int, str]]) -> dict[str, Owner]:
+    """(folder name, user id, current username) claims to each name's owner; a
+    name claimed by more than one performer has none."""
+    claims: dict[str, dict[int, str]] = {}
+    for name, user_id, username in rows:
+        claims.setdefault(name.casefold(), {})[user_id] = username
+    return {
+        name: Owner(user_id=user_id, username=username)
+        for name, claimants in claims.items()
+        if len(claimants) == 1
+        for user_id, username in claimants.items()
+    }
+
+
+def archive_owner_lookup(site_name: str) -> OwnerLookup:
+    """Folder names to performers, from the site's current usernames and aliases."""
+
+    def lookup(names: list[str]) -> dict[str, Owner]:
+        from sqlalchemy import text
+
+        from ultima_scraper_backend.database.factory import MultiSiteDatabaseManager
+
+        rows: list[tuple[str, int, str]] = []
+        try:
+            site_db = MultiSiteDatabaseManager().get_or_create_manager(site_name.lower())
+            with site_db.get_session() as session:
+                for start in range(0, len(names), _OWNER_BATCH):
+                    batch = names[start : start + _OWNER_BATCH]
+                    rows.extend(
+                        (row[0], row[1], row[2])
+                        for row in session.connection().execute(
+                            text(
+                                "SELECT lower(u.username), u.id, u.username FROM users AS u "
+                                "WHERE lower(u.username) = ANY(:names) AND u.performer IS TRUE "
+                                "UNION SELECT lower(a.username), u.id, u.username FROM user_aliases AS a "
+                                "JOIN users AS u ON u.id = a.user_id "
+                                "WHERE lower(a.username) = ANY(:names) AND u.performer IS TRUE"
+                            ),
+                            {"names": batch},
+                        )
+                    )
+        except Exception:
+            # Folders on several drives are still found without the archive.
+            logger.warning("Could not match %s folder names to performers", site_name, exc_info=True)
+            return {}
+        return owners_from_rows(rows)
+
+    return lookup
 
 
 def database_path_updater(site_name: str) -> PathUpdater:
@@ -495,7 +712,7 @@ def execute_consolidation(
         with lock:
             flush()
     for folder in plan.performer.folders:
-        if folder is not plan.target:
+        if folder.path != plan.target.path:
             _prune_empty(folder.path)
             if not folder.path.exists():
                 _prune_empty_parents(folder)

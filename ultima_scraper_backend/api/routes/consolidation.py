@@ -1,6 +1,7 @@
-"""Consolidating performers whose folders are split across this backend's drives.
+"""Merging performers whose folders are split across this backend's drives, or
+across usernames they have had.
 
-The WebUI lists split performers, previews one (where its files would go and
+The WebUI lists those performers, previews one (where its files would go and
 what happens to each), then starts a run over the chosen ones. One run at a
 time per backend; its progress lives in Redis, so every API process reports
 the same run.
@@ -45,6 +46,8 @@ _tasks: set[asyncio.Task[None]] = set()
 class FolderInfo(BaseModel):
     root: str
     path: str
+    # Below the root; differs from the performer's when saved under an old username.
+    relative_path: str | None = None
     priority: int
     files: int | None = None
     bytes: int | None = None
@@ -56,8 +59,11 @@ class FolderInfo(BaseModel):
 
 
 class SplitPerformerInfo(BaseModel):
+    # The folder they merge into, named after the current username.
     relative_path: str
     folders: list[FolderInfo]
+    user_id: int | None = None
+    username: str | None = None
 
 
 class PreviewRequest(BaseModel):
@@ -71,6 +77,8 @@ class PreviewResponse(BaseModel):
     relative_path: str
     folders: list[FolderInfo]
     target_root: str | None
+    # The merged folder on the target drive; it may not exist yet.
+    target_path: str | None = None
     reason: str = ""
     # Bytes the target drive gains; using some of its reserve is a warning,
     # not having the free space at all refuses the move.
@@ -113,7 +121,7 @@ def _setup(config: UltimaScraperCollectionConfig) -> DownloadPathSetup:
 
 def _still_split(performers: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A scan's performers without the folders that are gone since, such as those
-    consolidated or deleted; a performer left on one drive is no longer split."""
+    consolidated or deleted; a performer left with one folder is no longer split."""
     current: list[dict[str, Any]] = []
     for performer in performers:
         folders = [folder for folder in performer["folders"] if os.path.isdir(folder["path"])]
@@ -138,7 +146,7 @@ async def _find(
         raise HTTPException(status_code=404, detail=f"{relative_path} is not in the last scan")
     still_split = await asyncio.to_thread(_still_split, [entry])
     if not still_split:
-        raise HTTPException(status_code=404, detail=f"{relative_path} is no longer split across drives")
+        raise HTTPException(status_code=404, detail=f"{relative_path} no longer has more than one folder")
     entry = still_split[0]
     drives = {drive_dir.path.expanduser(): drive_dir.drive for drive_dir in flatten_drive_directories(setup)}
     folders: list[consolidation.PerformerFolder] = []
@@ -151,7 +159,12 @@ async def _find(
                 root=root, relative_path=Path(folder["path"]).relative_to(root), drive=drives[root]
             )
         )
-    return consolidation.SplitPerformer(relative_path=Path(entry["relative_path"]), folders=tuple(folders))
+    return consolidation.SplitPerformer(
+        relative_path=Path(entry["relative_path"]),
+        folders=tuple(folders),
+        user_id=entry.get("user_id"),
+        username=entry.get("username"),
+    )
 
 
 def _folder_info(
@@ -160,9 +173,10 @@ def _folder_info(
     return FolderInfo(
         root=str(folder.root),
         path=str(folder.path),
+        relative_path=folder.relative_path.as_posix(),
         priority=folder.drive.priority,
-        files=None if plan is None else plan.folder_files.get(folder.root),
-        bytes=None if plan is None else plan.folder_bytes.get(folder.root),
+        files=None if plan is None else plan.folder_files.get(folder.path),
+        bytes=None if plan is None else plan.folder_bytes.get(folder.path),
         free_bytes=None if plan is None else plan.folder_free.get(folder.root),
         reserve_bytes=None if plan is None else plan.folder_reserve.get(folder.root),
         needed_bytes=None if plan is None else plan.folder_needed.get(folder.root),
@@ -251,12 +265,18 @@ async def _scan(backend: BackendInstance, setup: DownloadPathSetup, site_name: s
     watcher = asyncio.create_task(watch())
     try:
         performers = await asyncio.to_thread(
-            consolidation.find_split_performers, setup, site_name, checkpoint=checkpoint
+            consolidation.find_split_performers,
+            setup,
+            site_name,
+            checkpoint=checkpoint,
+            owners=consolidation.archive_owner_lookup(site_name),
         )
         scan["performers"] = [
             SplitPerformerInfo(
                 relative_path=performer.relative_path.as_posix(),
                 folders=[_folder_info(folder) for folder in performer.folders],
+                user_id=performer.user_id,
+                username=performer.username,
             ).model_dump()
             for performer in performers
         ]
@@ -305,7 +325,7 @@ async def scan(
     backend: Annotated[BackendInstance, Depends(get_backend_instance)],
     site_name: str = "OnlyFans",
 ) -> dict[str, Any]:
-    """Look for performers split across this backend's drives; this can take minutes."""
+    """Look for performers split across this backend's drives or usernames; this can take minutes."""
     if _scan_active(await _load(backend, _scan_key(backend, site_name))):
         return {"started": False}
     await _set_control(backend, site_name, None)
@@ -384,6 +404,7 @@ async def preview(
         relative_path=performer.relative_path.as_posix(),
         folders=[_folder_info(folder, plan) for folder in performer.folders],
         target_root=None if plan.target is None else str(plan.target.root),
+        target_path=None if plan.target is None else str(plan.target.path),
         reason=plan.reason,
         needed_bytes=plan.needed,
         into_reserve=plan.into_reserve,
@@ -440,6 +461,7 @@ async def _run(
                     entry["error"] = plan.reason
                 else:
                     entry["target_root"] = str(plan.target.root)
+                    entry["target_path"] = str(plan.target.path)
 
                     reported = [0.0]
 
