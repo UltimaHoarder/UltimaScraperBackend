@@ -1177,8 +1177,9 @@ def resolve_proxy_url(authed: Any, db_manager: Any) -> str | None:
     """Resolve proxy URL from auth details or database.
 
     Resolution order:
-    1. authed.auth_details.proxy_url (set during API login)
-    2. UserAuthModel.proxy_id in database
+    1. the task's proxy, when its account has several (``auth_proxy_pools``)
+    2. authed.auth_details.proxy_url (set during API login)
+    3. UserAuthModel.proxy_id in database
 
     No global config fallback — a proxy is only used when explicitly
     assigned to the account.
@@ -1190,7 +1191,9 @@ def resolve_proxy_url(authed: Any, db_manager: Any) -> str | None:
     Returns:
         Proxy URL string or None
     """
-    proxy_url = (
+    from ....auth_proxy_pools import current_task_proxy_url
+
+    proxy_url = current_task_proxy_url() or (
         getattr(authed.auth_details, "proxy_url", None)
         if hasattr(authed, "auth_details")
         else None

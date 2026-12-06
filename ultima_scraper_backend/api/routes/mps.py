@@ -27,6 +27,7 @@ from ultima_scraper_db_archive import (
     UserModel,
 )
 
+from ... import auth_proxy_pools
 from ...boundary_discovery import (
     BoundaryDiscoveryConfig,
     MPSBoundaryDiscoveryResult,
@@ -2439,6 +2440,11 @@ def _smooth_weighted_round_robin(
 def _active_assigned_proxy_keys(backend_manager: BackendManager) -> set[str]:
     """Proxy URLs and keys bound to an active account on any supported site."""
     assigned_proxy_keys: set[str] = set()
+    try:
+        network = UltimaScraperCollectionConfig.load_or_create_default_config().settings.network
+    except Exception:
+        logger.debug("Could not read accounts with several proxies", exc_info=True)
+        network = None
     for site_name in ("OnlyFans", "Fansly", "LoyalFans"):
         try:
             db_manager = backend_manager.get_site_db_manager(site_name)
@@ -2453,16 +2459,35 @@ def _active_assigned_proxy_keys(backend_manager: BackendManager) -> set[str]:
                 )
             ).all()
             for proxy_id in rows:
-                if not proxy_id:
-                    continue
-                proxy_key = str(proxy_id).strip()
-                if not proxy_key:
-                    continue
-                assigned_proxy_keys.add(proxy_key)
-                resolved_assigned = resolve_proxy_url(proxy_key)
-                if resolved_assigned:
-                    assigned_proxy_keys.add(resolved_assigned)
+                _add_assigned(assigned_proxy_keys, proxy_id)
+            # Every proxy an account with several may use, not just its own.
+            pooled = {
+                int(key.rpartition(":")[2])
+                for key in (getattr(network, "auth_proxy_pools", None) or {})
+                if key.rpartition(":")[0] == site_name.lower() and key.rpartition(":")[2].isdigit()
+            }
+            if pooled:
+                active_pooled = session.exec(
+                    select(UserAuthModel.id).where(
+                        UserAuthModel.id.in_(sorted(pooled)),
+                        UserAuthModel.active.is_(True),
+                    )
+                ).all()
+                for auth_id in active_pooled:
+                    for proxy_id in auth_proxy_pools.auth_proxy_ids(network, site_name, auth_id, None):
+                        _add_assigned(assigned_proxy_keys, proxy_id)
     return assigned_proxy_keys
+
+
+def _add_assigned(assigned_proxy_keys: set[str], proxy_id: str | None) -> None:
+    """Add a proxy by its configured key and by its resolved URL."""
+    proxy_key = str(proxy_id or "").strip()
+    if not proxy_key:
+        return
+    assigned_proxy_keys.add(proxy_key)
+    resolved_assigned = resolve_proxy_url(proxy_key)
+    if resolved_assigned:
+        assigned_proxy_keys.add(resolved_assigned)
 
 
 def _resolve_proxy_pool(

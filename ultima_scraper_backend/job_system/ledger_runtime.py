@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy.exc import OperationalError
 
-from .. import peer_tokens
+from .. import auth_proxy_pools, peer_tokens
 from ..cluster import get_cluster_id
 from ..database.threads import run_database_call
 from ..offload.client import find_owners
@@ -813,9 +813,19 @@ async def execute(
         metrics.setup_ms = (time.monotonic() - setup_started) * 1000
         phase_started = time.monotonic()
         try:
-            result = await task.run(
-                job=job, storage=storage, context=context, previous_output=previous
-            )
+            # An account with several proxies runs each task through one of them.
+            async with auth_proxy_pools.task_proxy(
+                pool.config,
+                getattr(getattr(pool, "redis", None), "client", None),
+                site=task.site_name,
+                auth_id=auth_proxy_pools.task_auth_id(task),
+                task_id=task.task_id,
+                previous_output=previous,
+            ) as task_proxy_id:
+                result = await task.run(
+                    job=job, storage=storage, context=context, previous_output=previous
+                )
+            auth_proxy_pools.record_proxy(result, task_proxy_id)
             drain_started = time.monotonic()
             try:
                 await writer.drain()

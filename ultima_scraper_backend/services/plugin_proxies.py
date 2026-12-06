@@ -18,7 +18,7 @@ from ultima_scraper_core.processes import finish_owned
 from ultima_scraper_db_archive import UserAuthModel
 from ultima_scraper_db_archive.global_db import get_global_session
 
-from ..config import PluginProxyOwner, Proxy, UltimaScraperCollectionConfig
+from ..config import Network, PluginProxyOwner, Proxy, UltimaScraperCollectionConfig
 from ..database.factory import MultiSiteDatabaseManager
 from ..database.threads import run_database_call
 from ..helpers.json_values import is_json_array, is_json_object
@@ -92,6 +92,9 @@ async def guard_proxy_assignment(request: Request) -> AsyncIterator[None]:
             for key, item in value.items():
                 if key in {"proxy_id", "proxy_url"} and isinstance(item, str) and item:
                     yield item
+                elif key == "proxy_ids" and is_json_array(item):
+                    # An account's several proxies (auth_proxy_pools).
+                    yield from (url for url in item if isinstance(url, str) and url)
                 elif is_json_object(item) or is_json_array(item):
                     yield from requested_proxies(item)
         elif is_json_array(value):
@@ -131,10 +134,20 @@ async def guard_proxy_assignment(request: Request) -> AsyncIterator[None]:
         )
 
 
-def assigned_accounts(urls: Iterable[str]) -> list[AssignedAccount]:
-    """Fail closed: an unavailable site cannot prove that a proxy is unused."""
+def assigned_accounts(urls: Iterable[str], network: Network | None = None) -> list[AssignedAccount]:
+    """Fail closed: an unavailable site cannot prove that a proxy is unused.
+    With ``network``, an account that lists a proxy among several, or through
+    its group, counts as assigned to it too."""
+    urls = set(urls)
     if not urls:
         return []
+    pooled: dict[str, dict[int, set[str]]] = {}
+    if network is not None:
+        from ..auth_proxy_pools import pooled_auths
+
+        for url in urls:
+            for site_name, auth_id in pooled_auths(network, url):
+                pooled.setdefault(site_name, {}).setdefault(auth_id, set()).add(url)
     manager = MultiSiteDatabaseManager()
     from ultima_scraper_api import get_enabled_sites
 
@@ -160,6 +173,21 @@ def assigned_accounts(urls: Iterable[str]) -> list[AssignedAccount]:
                             "site": site,
                         }
                     )
+                by_id = pooled.get(site.lower(), {})
+                if by_id:
+                    for auth in session.exec(
+                        select(UserAuthModel).where(UserAuthModel.id.in_(list(by_id)))
+                    ).all():
+                        records.extend(
+                            {
+                                "proxy_id": url,
+                                "user_id": auth.user_id,
+                                "username": auth.username,
+                                "site": site,
+                            }
+                            for url in sorted(by_id[auth.id])
+                            if url != auth.proxy_id
+                        )
         except Exception as error:
             raise ValueError("Cannot verify proxy account assignments") from error
     return records
@@ -285,10 +313,11 @@ def sync_plugin_proxies(
                     if proxy.managed_by
                     and proxy.managed_by.plugin_id == plugin_id
                     and proxy.managed_by.source == request.source
-                }
+                },
+                network,
             )
             return config, previous["result"], accounts, True
-        accounts = assigned_accounts({proxy.url for proxy in network.proxies})
+        accounts = assigned_accounts({proxy.url for proxy in network.proxies}, network)
         proxies, counts, changed = reconcile_proxies(
             network.proxies,
             request.proxies,

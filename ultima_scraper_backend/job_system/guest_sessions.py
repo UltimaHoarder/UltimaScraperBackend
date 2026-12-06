@@ -202,6 +202,13 @@ def _iter_site_auths(site_api: Any) -> list[Any]:
     return []
 
 def get_auth_proxy_url(authed: Any) -> str | None:
+    """The proxy ``authed`` sends through: for a signed-in account with
+    several proxies, the running task's."""
+    from ..auth_proxy_pools import current_task_proxy_url
+
+    task_proxy = current_task_proxy_url()
+    if task_proxy is not None and authed is not None and not is_guest_auth(authed):
+        return normalize_proxy_url(task_proxy)
     details_getter = getattr(authed, "get_auth_details", None)
     if callable(details_getter):
         try:

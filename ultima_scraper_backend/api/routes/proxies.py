@@ -23,6 +23,7 @@ from sqlmodel import select
 from ultima_scraper_api.config import ProxyGroupSettings
 from ultima_scraper_db_archive import UserAuthModel
 
+from ... import auth_proxy_pools
 from ...config import DownloadSettings, Network, Proxy, UltimaScraperCollectionConfig
 from ...config_settings_sync import (
     ConfigVersionConflict,
@@ -777,6 +778,10 @@ def list_proxies(
         all_proxy_urls = [proxy.url for proxy in config.settings.network.proxies]
         auths_by_proxy: dict[str, list[int]] = {url: [] for url in all_proxy_urls}
         active_auths_by_proxy: dict[str, int] = {url: 0 for url in all_proxy_urls}
+        pooled_by_site: dict[str, dict[int, list[str]]] = {}
+        for url in all_proxy_urls:
+            for pooled_site, pooled_id in auth_proxy_pools.pooled_auths(config.settings.network, url):
+                pooled_by_site.setdefault(pooled_site, {}).setdefault(pooled_id, []).append(url)
 
         for site_name in ENABLED_SITE_KEYS:
             site_db = db_manager.get_or_create_manager(site_name)
@@ -796,6 +801,21 @@ def list_proxies(
                             auths_by_proxy[proxy_id].append(auth_id)
                             if active:
                                 active_auths_by_proxy[proxy_id] += 1
+                    # Accounts that list the proxy among several, or through its group.
+                    pooled = pooled_by_site.get(site_name, {})
+                    if pooled:
+                        for auth_id, proxy_id, active in session.exec(
+                            select(
+                                UserAuthModel.id,
+                                UserAuthModel.proxy_id,
+                                UserAuthModel.active,
+                            ).where(UserAuthModel.id.in_(list(pooled)))
+                        ).all():
+                            for url in pooled[auth_id]:
+                                if url != proxy_id and auth_id not in auths_by_proxy[url]:
+                                    auths_by_proxy[url].append(auth_id)
+                                    if active:
+                                        active_auths_by_proxy[url] += 1
             except Exception as e:
                 _logger.warning(f"Error querying auths for site {site_name}: {e}", exc_info=True)
 
@@ -930,7 +950,18 @@ async def assign_proxy_to_auth(
                 ).first()
 
                 if auth:
-                    auth.proxy_id = request.proxy_url
+                    network = config.settings.network
+                    pool = auth_proxy_pools.stored_pool(network, auth.site or site_name, auth.id)
+                    if pool is not None:
+                        # An account with several proxies gains this one, or,
+                        # unassigned, loses them all.
+                        fields = auth_proxy_pools.pool_fields(network, auth.site or site_name, auth.id, auth.proxy_id)
+                        urls = fields["proxy_ids"] + [request.proxy_url] if request.proxy_url else []
+                        groups = fields["proxy_groups"] if request.proxy_url else []
+                        auth.proxy_id = auth_proxy_pools.set_pool(network, auth.site or site_name, auth.id, urls, groups)
+                        persist_proxy_config(config)
+                    else:
+                        auth.proxy_id = request.proxy_url
                     session.add(auth)
                     session.commit()
                     await publish_auth_updated(
@@ -950,9 +981,16 @@ async def assign_proxy_to_auth(
 
 @router.get("/{proxy_url:path}/auths")
 def get_proxy_auths(proxy_url: str) -> list[ProxyAuthRecord]:
-    """Get all auths assigned to a specific proxy."""
+    """Get all auths assigned to a specific proxy, as their own proxy or among several."""
     db_manager = MultiSiteDatabaseManager()
     auths: list[ProxyAuthRecord] = []
+    pooled: dict[str, set[int]] = {}
+    try:
+        network = UltimaScraperCollectionConfig.load_or_create_default_config().settings.network
+        for pooled_site, pooled_id in auth_proxy_pools.pooled_auths(network, proxy_url):
+            pooled.setdefault(pooled_site, set()).add(pooled_id)
+    except Exception:
+        _logger.debug("Could not read accounts with several proxies", exc_info=True)
 
     for site_name in ENABLED_SITE_KEYS:
         site_db = db_manager.get_or_create_manager(site_name)
@@ -961,9 +999,18 @@ def get_proxy_auths(proxy_url: str) -> list[ProxyAuthRecord]:
 
         try:
             with site_db.get_session() as session:
-                auth_list = session.exec(
-                    select(UserAuthModel).where(UserAuthModel.proxy_id == proxy_url)
-                ).all()
+                auth_list = list(
+                    session.exec(
+                        select(UserAuthModel).where(UserAuthModel.proxy_id == proxy_url)
+                    ).all()
+                )
+                extra = pooled.get(site_name, set()) - {auth.id for auth in auth_list}
+                if extra:
+                    auth_list.extend(
+                        session.exec(
+                            select(UserAuthModel).where(UserAuthModel.id.in_(list(extra)))
+                        ).all()
+                    )
 
                 for auth in auth_list:
                     auths.append(
@@ -2858,6 +2905,8 @@ def _commit_proxy_renames(
 
     lock = proxy_assignment_lock() if archive_database_url() else nullcontext()
     with lock:
+        for old, new in renames.items():
+            auth_proxy_pools.replace_proxy(config.settings.network, old, new)
         persist_proxy_config(config)
         return _move_proxy_assignments(renames)
 

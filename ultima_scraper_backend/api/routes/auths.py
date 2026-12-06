@@ -22,6 +22,9 @@ from sqlalchemy import func
 from sqlmodel import select
 from ultima_scraper_db_archive import UserAuthModel, UserModel
 
+from ... import auth_proxy_pools
+from ...config import Network, UltimaScraperCollectionConfig
+from ...config_settings_sync import ConfigVersionConflict, ConfigVersionRequired, persist_config_snapshot
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.helpers.user_sync import schedule_user_sync
 from ...helpers.age_verification import normalize_age_verification_state
@@ -44,6 +47,43 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auths", tags=["auths"])
 
 
+def _load_network() -> Network | None:
+    try:
+        return UltimaScraperCollectionConfig.load_or_create_default_config().settings.network
+    except Exception:
+        logger.debug("Could not read the network settings", exc_info=True)
+        return None
+
+
+def _pool_fields(network: Network | None, site: str, auth_id: int, proxy_id: str | None) -> dict[str, list[str]]:
+    if network is None:
+        return {"proxy_ids": [proxy_id] if proxy_id else [], "proxy_groups": []}
+    return auth_proxy_pools.pool_fields(network, site, auth_id, proxy_id)
+
+
+def _has_pool(site: str, auth_id: int) -> bool:
+    network = _load_network()
+    return network is not None and auth_proxy_pools.stored_pool(network, site, auth_id) is not None
+
+
+def save_auth_proxy_pool(site: str, auth_id: int, proxy_ids: list[str], proxy_groups: list[str]) -> str | None:
+    """Store the account's proxies in the network settings; returns its primary."""
+    config = UltimaScraperCollectionConfig.load_or_create_default_config()
+    known_groups = {proxy.group for proxy in config.settings.network.proxies if proxy.group}
+    if unknown := sorted(set(proxy_groups) - known_groups):
+        raise HTTPException(status_code=409, detail=f"Unknown proxy group: {', '.join(unknown)}")
+    primary = auth_proxy_pools.set_pool(config.settings.network, site, auth_id, proxy_ids, proxy_groups)
+    if proxy_groups and primary is None:
+        raise HTTPException(status_code=409, detail="The chosen proxy groups have no enabled proxy")
+    try:
+        persist_config_snapshot(config, expected_version=config.settings_version)
+    except (ConfigVersionConflict, ConfigVersionRequired) as exc:
+        raise HTTPException(
+            status_code=409, detail="Network settings changed; reload and retry."
+        ) from exc
+    return primary
+
+
 class AuthCredential(BaseModel):
     """Auth credential display model (sensitive data masked)."""
 
@@ -60,6 +100,9 @@ class AuthCredential(BaseModel):
     has_authorization: bool = False
     user_agent_preview: str | None = None
     proxy_id: str | None = None
+    # Every proxy the account's tasks may use, primary first; see auth_proxy_pools.
+    proxy_ids: list[str] = []
+    proxy_groups: list[str] = []
     # Worker shard assignment (which worker owns this auth)
     worker_shard: int | None = None
     # Age verification fields (OnlyFans-specific)
@@ -95,6 +138,9 @@ class AuthEditRequest(BaseModel):
     user_agent: str | None = None
     active: bool | None = None
     proxy_id: str | None = None
+    # Sent together: the account's proxies (first is primary) and proxy groups.
+    proxy_ids: list[str] | None = None
+    proxy_groups: list[str] | None = None
     spend: bool | None = None
     spender_type: str | None = None
     email_notifications_enabled: bool | None = None
@@ -325,6 +371,7 @@ def list_auths(
     username, and user_id. Results are paginated server-side to avoid
     materializing large auth tables.
     """
+    network = _load_network()
     try:
         db_manager = MultiSiteDatabaseManager()
 
@@ -419,6 +466,7 @@ def list_auths(
                             has_authorization=bool(auth.authorization),
                             user_agent_preview=_mask_string(auth.user_agent, 20),
                             proxy_id=auth.proxy_id,
+                            **_pool_fields(network, auth.site, auth.id, auth.proxy_id),
                             worker_shard=_get_worker_shard(auth.id),
                             is_age_verified=is_age_verified,
                             age_verification_required=age_verification_required,
@@ -489,6 +537,7 @@ def get_auth(
                 has_authorization=bool(auth.authorization),
                 user_agent_preview=_mask_string(auth.user_agent, 20),
                 proxy_id=auth.proxy_id,
+                **_pool_fields(_load_network(), auth.site, auth.id, auth.proxy_id),
                 worker_shard=_get_worker_shard(auth.id),
                 is_age_verified=is_age_verified,
                 age_verification_required=age_verification_required,
@@ -698,6 +747,19 @@ async def update_auth(
                 else auth.proxy_id
             )
             user_id = auth.user_id
+            auth_site = auth.site
+
+        pool_set = bool({"proxy_ids", "proxy_groups"} & update.model_fields_set)
+        if pool_set:
+            # The first of several proxies is the account's own proxy_id.
+            effective_proxy_id = save_auth_proxy_pool(
+                auth_site, auth_id, update.proxy_ids or [], update.proxy_groups or []
+            )
+        elif "proxy_id" in update.model_fields_set and _has_pool(auth_site, auth_id):
+            # A single proxy chosen by a client that knows no lists replaces them.
+            effective_proxy_id = save_auth_proxy_pool(
+                auth_site, auth_id, [update.proxy_id] if update.proxy_id else [], []
+            )
 
         await _apply_onlyfans_email_notifications(
             backend_manager=backend_manager,
@@ -739,8 +801,8 @@ async def update_auth(
                 auth.user_agent = update.user_agent
             if "active" in update.model_fields_set and update.active is not None:
                 auth.active = update.active
-            if "proxy_id" in update.model_fields_set:
-                auth.proxy_id = update.proxy_id
+            if pool_set or "proxy_id" in update.model_fields_set:
+                auth.proxy_id = effective_proxy_id
 
             # Update UserModel fields if user exists
             if user:
@@ -780,6 +842,7 @@ async def update_auth(
                     has_authorization=bool(auth.authorization),
                     user_agent_preview=_mask_string(auth.user_agent, 20),
                     proxy_id=auth.proxy_id,
+                    **_pool_fields(_load_network(), auth.site, auth.id, auth.proxy_id),
                     spend=user.spend if user else False,
                     spender_type=user.spender_type if user else None,
                 ).model_dump(),

@@ -22,6 +22,7 @@ from ...services.plugin_proxies import guard_proxy_assignment
 from ...usapi_initializer import resolve_proxy_url
 from ..dependencies import get_backend_manager
 from ._auth_event_utils import publish_auth_added, publish_auth_updated
+from .auths import save_auth_proxy_pool
 
 logger = logging.getLogger(__name__)
 
@@ -642,6 +643,10 @@ class AddAuthFromCurlRequest(BaseModel):
     site: str = "onlyfans"
     input_type: str = "curl"
     proxy_id: str | None = None
+    # Several proxies (the first is the account's own) and proxy groups;
+    # when sent, they decide proxy_id.
+    proxy_ids: list[str] | None = None
+    proxy_groups: list[str] | None = None
     email_notifications_enabled: bool | None = None
     # Mark the account a spender: None leaves an existing account's setting
     # alone; spender_type is what it may buy ("all", "free" or "paid").
@@ -703,6 +708,16 @@ async def add_auth_from_curl(
             error=parsed.error,
         )
 
+    pool_requested = request.proxy_ids is not None or request.proxy_groups is not None
+    if pool_requested:
+        from ...auth_proxy_pools import primary_proxy_id
+        from ...config import UltimaScraperCollectionConfig
+
+        request.proxy_id = primary_proxy_id(
+            UltimaScraperCollectionConfig.load_or_create_default_config().settings.network,
+            request.proxy_ids or [],
+            request.proxy_groups or [],
+        )
     proxy_url = resolve_proxy_url(request.proxy_id)
     if request.proxy_id and not proxy_url:
         return AddAuthFromCurlResponse(
@@ -785,6 +800,10 @@ async def add_auth_from_curl(
                 existing_auth.touch()
                 session.add(existing_auth)
                 session.commit()
+                if pool_requested:
+                    save_auth_proxy_pool(
+                        request.site, existing_auth.id, request.proxy_ids or [], request.proxy_groups or []
+                    )
                 await _sync_imported_auth_user(
                     site=request.site,
                     parsed=parsed,
@@ -822,6 +841,10 @@ async def add_auth_from_curl(
                 session.add(new_auth)
                 session.commit()
                 session.refresh(new_auth)
+                if pool_requested:
+                    save_auth_proxy_pool(
+                        request.site, new_auth.id, request.proxy_ids or [], request.proxy_groups or []
+                    )
                 await _sync_imported_auth_user(
                     site=request.site,
                     parsed=parsed,

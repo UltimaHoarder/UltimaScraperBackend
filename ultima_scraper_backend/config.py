@@ -124,9 +124,18 @@ class Proxy(BaseModel):
         )
 
 
+class AuthProxyPool(BaseModel):
+    """More proxies for one signed-in account; see ``auth_proxy_pools``."""
+
+    proxy_ids: list[str] = Field(default_factory=list[str])
+    proxy_groups: list[str] = Field(default_factory=list[str])
+
+
 class Network(BaseModel):
     max_connections: int = -1
     proxies: list[Proxy] = []
+    # "<site>:<auth_id>" -> the account's proxies beyond its primary proxy_id.
+    auth_proxy_pools: dict[str, AuthProxyPool] = Field(default_factory=dict[str, AuthProxyPool])
     proxy_fallback: bool = False
     # Host-owned receipts commit with the proxy snapshot; never contain credentials.
     plugin_sync_receipts: dict[str, dict[str, Any]] = Field(default_factory=dict[str, dict[str, Any]])
