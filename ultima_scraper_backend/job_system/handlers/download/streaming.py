@@ -317,6 +317,24 @@ async def _admit_within_budget(
     return kept, admitted, refused
 
 
+def failed_results(
+    download_results: Iterable[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """The rows worth reporting: failures, and skips for a reason other than a kept file."""
+    return [
+        result
+        for result in download_results
+        if result.get("status") == "failed"
+        or (
+            result.get("status") == "skipped"
+            and any(
+                isinstance(error, Mapping) and error.get("reason") != "already_exists"
+                for error in result.get("errors") or []
+            )
+        )
+    ]
+
+
 async def _charge_budget(
     context: TaskRunContext,
     task: Task,
@@ -623,7 +641,8 @@ async def _download_selected_media(
     preview_bytes = positive_budget("ULTIMA_TASK_RESULT_PREVIEW_MAX_BYTES", max_bytes)
     previews = {
         kind: BoundedPreview(limit=preview_limit, max_bytes=preview_bytes)
-        for kind in ("files", "download_results")
+        # "errors" keeps every failed row findable, however far into the task it is.
+        for kind in ("files", "download_results", "errors")
     }
     counters = {
         key: 0
@@ -667,6 +686,8 @@ async def _download_selected_media(
                 "download_results": previews["download_results"].values,
                 "files_total": previews["files"].count,
                 "download_results_total": previews["download_results"].count,
+                "download_errors": previews["errors"].values,
+                "download_errors_total": previews["errors"].count,
                 "media_evidence": spec,
                 "failure_breakdown": dict(failure_breakdown),
                 "selected_staging_directories": sorted(staging_directories),
@@ -804,11 +825,16 @@ async def _download_selected_media(
                     await _charge_budget(
                         context, task, spec, admitted, output.get("download_results", [])
                     )
+                page_values = {
+                    "files": output.get("files", []),
+                    "download_results": output.get("download_results", []),
+                    "errors": failed_results(output.get("download_results", [])),
+                }
                 categories = [
                     {
                         "kind": kind,
                         "offset": preview.count,
-                        "values": output.get(kind, []),
+                        "values": page_values[kind],
                     }
                     for kind, preview in previews.items()
                 ]
@@ -819,7 +845,7 @@ async def _download_selected_media(
                     categories=categories,
                 )
                 for kind, preview in previews.items():
-                    preview.extend(output.get(kind, []))
+                    preview.extend(page_values[kind])
                 for key in counters:
                     if key not in {"total_items", "expected_bytes", "progress_total"}:
                         counters[key] += int(result.metrics.get(key, 0))

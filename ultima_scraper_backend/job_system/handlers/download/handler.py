@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import urlparse
 
 from sqlmodel import select
 from ultima_scraper_api.apis.onlyfans.classes.auth_model import OnlyFansAuthModel
@@ -1802,6 +1803,7 @@ async def _process_download_result(
             path=str(filepath),
             url=item.url,
             bytes_written=0,
+            http_status=item.http_status,
         )
 
         from .results import add_url_diagnostics
@@ -1810,7 +1812,7 @@ async def _process_download_result(
         diag_msg = (
             "DRM manifest authentication uses cookies"
             if item.media_metadata and item.media_metadata.drm
-            else add_url_diagnostics(result, item.url)
+            else add_url_diagnostics(result, item.url, http_status=item.http_status)
         )
         url_preview = (
             (item.url[:100] + "...")
@@ -1821,7 +1823,13 @@ async def _process_download_result(
         # Always add base download error
         result.add_error(
             DownloadFailureReason.DOWNLOAD_ERROR,
-            item.failure_message or "Download failed - file not created",
+            item.failure_message
+            or "Download failed - file not created, and no step reported why",
+            details={
+                "diagnosis": diag_msg,
+                "url_host": urlparse(item.url).hostname if item.url else None,
+                "http_status": item.http_status,
+            },
         )
 
         logger.warning(

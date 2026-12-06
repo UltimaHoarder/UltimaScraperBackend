@@ -53,6 +53,24 @@ HEAD_ATTEMPTS = 4
 # HEAD answers from servers that serve the file to GET all the same.
 HEAD_REFUSED_STATUSES = (403, 405)
 
+_URL_PATTERN = re.compile(r"https?://[^\s'\"]+")
+
+
+def safe_failure_text(value: object) -> str:
+    """Text for a failure report, with URLs taken out: signed links carry credentials."""
+    return _URL_PATTERN.sub("<redacted URL>", str(value))
+
+
+def note_failure(item: DownloadItem, message: str, *, replace: bool = False) -> None:
+    """Say why *item* failed; the first, most specific reason wins unless *replace*."""
+    if replace or not item.failure_message:
+        item.failure_message = safe_failure_text(message)[:1000]
+
+
+def _exception_text(exc: BaseException) -> str:
+    detail = str(exc).strip()
+    return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+
 if TYPE_CHECKING:
     from ..database.write_queue import DatabaseWriteClient
     from .metadata_models import MediaMetadata
@@ -1004,6 +1022,11 @@ class DownloadManager:
                             return response
                         else:
                             item.http_status = response.status
+                            note_failure(
+                                item,
+                                f"HEAD returned HTTP {response.status}",
+                                replace=True,
+                            )
                             logger.warning(
                                 f"HEAD request failed: {response.status} for {item.url}"
                             )
@@ -1012,12 +1035,18 @@ class DownloadManager:
                     # A proxy drops a connection now and then; the next one
                     # usually gets through, so one drop doesn't fail the file.
                     if attempt == HEAD_ATTEMPTS:
+                        note_failure(
+                            item,
+                            f"HEAD failed after {HEAD_ATTEMPTS} attempts: {_exception_text(exc)}",
+                            replace=True,
+                        )
                         logger.error(f"HEAD request error for {item.url}: {exc}")
                         return None
                     logger.warning(
                         f"HEAD request error (attempt {attempt}/{HEAD_ATTEMPTS}), retrying: {exc}"
                     )
                 except Exception as exc:  # noqa: BLE001
+                    note_failure(item, f"HEAD failed: {_exception_text(exc)}", replace=True)
                     logger.error(f"HEAD request error for {item.url}: {exc}")
                     return None
             await asyncio.sleep(attempt)
@@ -1059,6 +1088,8 @@ class DownloadManager:
             attempts = 0
             # Kept across attempts, so a retry continues where the last stopped.
             written = 0
+            # Why the last attempt failed, for the report when none succeeds.
+            last_problem = "no attempt finished"
 
             def room() -> int:
                 # A known size bounds the range; without one, take what comes.
@@ -1097,9 +1128,13 @@ class DownloadManager:
                             # A refused signature never recovers by retrying;
                             # the handler fetches a fresh link instead.
                             item.http_status = response.status
+                            note_failure(
+                                item, f"HTTP {response.status}: the CDN refused the link"
+                            )
                             logger.warning(f"Download part {part_num} refused: HTTP {response.status}")
                             return 2
                         if response.status not in (200, 206):
+                            last_problem = f"HTTP {response.status}"
                             logger.warning(
                                 f"Download part {part_num} failed: HTTP {response.status}"
                             )
@@ -1107,6 +1142,11 @@ class DownloadManager:
                             continue
                         if response.status == 200 and actual_start > 0:
                             # The whole file, not this range: it can't go at this offset.
+                            note_failure(
+                                item,
+                                f"The server ignored the byte range for part {part_num} "
+                                "and sent the whole file",
+                            )
                             logger.error(
                                 f"Download part {part_num}: the server ignored the range"
                             )
@@ -1167,20 +1207,33 @@ class DownloadManager:
                             await asyncio.to_thread(_record_range, target, record)
                             return target
                         else:
+                            last_problem = (
+                                f"the connection ended after {written:,} of "
+                                f"{expected_size:,} bytes"
+                            )
                             logger.warning(
                                 f"Part {part_num} incomplete: {written}/{expected_size}"
                             )
                             continue
 
                 except (TimeoutError, aiohttp.ClientError) as exc:
+                    last_problem = _exception_text(exc)
                     logger.warning(f"Download part {part_num} error: {exc}")
                     await asyncio.sleep(1)
                     continue
                 except Exception as exc:  # noqa: BLE001
+                    note_failure(
+                        item, f"Part {part_num} failed: {_exception_text(exc)}"
+                    )
                     logger.error(f"Unexpected error downloading part {part_num}: {exc}")
                     return 2  # Abort
 
             # Max attempts exceeded
+            note_failure(
+                item,
+                f"Part {part_num} failed after {max_attempts} attempts; "
+                f"last: {last_problem}",
+            )
             logger.error(
                 f"Failed to download part {part_num} after {max_attempts} attempts"
             )
@@ -1190,6 +1243,7 @@ class DownloadManager:
         self,
         dest_path: Path,
         part_paths: list[Path],
+        item: DownloadItem | None = None,
     ) -> bool:
         """
         Merge multiple part files into final destination.
@@ -1209,6 +1263,8 @@ class DownloadManager:
             return True
 
         except Exception as exc:  # noqa: BLE001
+            if item is not None:
+                note_failure(item, f"Merging the parts failed: {_exception_text(exc)}")
             logger.error(f"Error merging parts: {exc}")
             return False
 
@@ -1242,6 +1298,7 @@ class DownloadManager:
             if isinstance(part_result, Path):
                 await self._finalize_workspace_file(part_result, workspace_target)
                 return workspace_target
+            note_failure(item, "The file's only part failed to download")
             logger.error(f"Part download failed with code: {part_result}")
             return False
 
@@ -1264,6 +1321,7 @@ class DownloadManager:
             if isinstance(result, Path):
                 part_paths.append(result)
             else:
+                note_failure(item, "A part of the file failed to download")
                 logger.error(f"Part download failed with code: {result}")
                 return False
 
@@ -1271,7 +1329,7 @@ class DownloadManager:
             # Written in place: publishing is a rename.
             await asyncio.to_thread(_publish_download, target, workspace_target)
             return workspace_target
-        if not await self.merge_parts(workspace_target, part_paths):
+        if not await self.merge_parts(workspace_target, part_paths, item):
             return False
         return workspace_target
 
@@ -1531,7 +1589,10 @@ class DownloadManager:
                     f"Server refused HEAD ({item.http_status}); downloading without a size: {item.url}"
                 )
                 item.http_status = None
+                # The GET decides now; a refused HEAD is not the reason.
+                item.failure_message = None
                 return self._plan_download(item, item.size or 0)
+            note_failure(item, "Couldn't read the file's size")
             logger.error(f"Failed to get file info for {item.url}")
             return False
         return self._plan_download(item, head_response.content_length or item.size or 0)
@@ -1665,8 +1726,7 @@ class DownloadManager:
 
         except Exception as exc:  # noqa: BLE001
             # Exception URLs may contain signed credentials; retain the cause only.
-            safe_message = re.sub(r"https?://[^\s'\"]+", "<redacted URL>", str(exc))
-            item.failure_message = f"{type(exc).__name__}: {safe_message}"[:1000]
+            note_failure(item, _exception_text(exc), replace=True)
             logger.error(f"Error downloading {item.url}: {exc}")
             return await self._fail_download(item)
 
