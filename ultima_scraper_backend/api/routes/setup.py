@@ -1161,6 +1161,24 @@ class SetupAuthRequest(BaseModel):
     site: str
     curl_command: str
     proxy_id: str | None = None
+    # Several proxies (the first is the account's own) and proxy groups from
+    # the network step; when sent, they decide proxy_id.
+    proxy_ids: list[str] | None = None
+    proxy_groups: list[str] | None = None
+
+
+def _setup_primary_proxy(
+    network: NetworkConfig | None, proxy_ids: list[str], proxy_groups: list[str]
+) -> str | None:
+    """An account's own proxy: its first listed, else the first proxy of its
+    first chosen group among those the wizard adds."""
+    if proxy_ids:
+        return proxy_ids[0]
+    groups = set(proxy_groups)
+    for proxy in network.proxies if network is not None else []:
+        if isinstance(proxy, SetupProxy) and proxy.group in groups:
+            return proxy.url
+    return None
 
 
 class InitialSetupRequest(BaseModel):
@@ -1633,20 +1651,29 @@ async def complete_setup(
         # 3. Process Auths
         # ---------------------------------------------------------- #
         auth_errors: list[str] = []
+        # Accounts with several proxies; stored with the network settings below.
+        auth_pools: list[tuple[str, int, list[str], list[str]]] = []
         if request.auths:
             from ..dependencies import get_backend_manager
             from .curl_parser import AddAuthFromCurlRequest, add_auth_from_curl
 
             for auth_req in request.auths:
+                proxy_ids = list(auth_req.proxy_ids or [])
+                proxy_groups = list(auth_req.proxy_groups or [])
+                primary = auth_req.proxy_id
+                if auth_req.proxy_ids is not None or auth_req.proxy_groups is not None:
+                    primary = _setup_primary_proxy(request.network, proxy_ids, proxy_groups)
                 try:
-                    await add_auth_from_curl(
+                    added = await add_auth_from_curl(
                         AddAuthFromCurlRequest(
                             curl_command=auth_req.curl_command,
                             site=auth_req.site,
-                            proxy_id=auth_req.proxy_id,
+                            proxy_id=primary,
                         ),
                         get_backend_manager(),
                     )
+                    if added.success and added.auth_id is not None and (len(proxy_ids) > 1 or proxy_groups):
+                        auth_pools.append((auth_req.site, added.auth_id, proxy_ids, proxy_groups))
                 except Exception as e:
                     logger.exception(f"Failed to process auth for {auth_req.site}")
                     detail = e.detail if isinstance(e, HTTPException) else str(e)
@@ -1691,6 +1718,11 @@ async def complete_setup(
                 Proxy(url=p) if isinstance(p, str) else Proxy(**p.model_dump())
                 for p in request.network.proxies
             ]
+
+        from ultima_scraper_backend import auth_proxy_pools
+
+        for site_name, auth_id, proxy_ids, proxy_groups in auth_pools:
+            auth_proxy_pools.set_pool(config.settings.network, site_name, auth_id, proxy_ids, proxy_groups)
 
         config.settings.hostname = request.hostname or runtime_env_value("BACKEND_ID") or config.settings.hostname
         config.settings.backend.backend_id = config.settings.hostname
