@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import groupby
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import (
     ColumnElement,
@@ -86,7 +86,7 @@ from ..database.mps_manifest import (
 from . import run_turnstile
 from .api_command_policy import WORKER_LEASE_ERROR_CODE, WORKER_LEASE_EXHAUSTED
 from .host_capacity import DOWNLOAD_CAPABILITY
-from .models import Job, Task, TaskResult, TaskState
+from .models import Job, JobSchedule, Task, TaskResult, TaskState
 from .profile_completion import (
     PROFILE_COMPLETION_KEY,
     read_committed_profile_completion,
@@ -694,12 +694,15 @@ def task_event(session: Session, run_id: str, event: str, **data: Any) -> None:
     })
 
 
-def _scheduled(config: dict[str, Any], session: Session) -> datetime:
+def _scheduled(config: dict[str, Any], session: Session, plan: dict[str, Any]) -> datetime:
     schedule: dict[str, Any] = config.get("schedule") or {}
-    if schedule.get("interval_seconds") or schedule.get("cron"):
-        raise ValueError(
-            "Recurring schedules are not supported; use an immediate or one-time schedule"
-        )
+    repeating = JobSchedule.from_dict(schedule)
+    if repeating.recurring:
+        # Each occurrence copies the previous one's explicit tasks; an MPS
+        # sweep's candidate ranges have none to copy.
+        if not plan.get("summary", {}).get("explicit_tasks"):
+            raise ValueError("Only jobs with explicit tasks can repeat")
+        repeating.validate(_now(session))
     value = schedule.get("scheduled_for")
     result = datetime.fromisoformat(value) if value else _now(session)
     if result.tzinfo is None:
@@ -732,7 +735,9 @@ def revise(session: Session, run: Run, plan: dict[str, Any]) -> dict[str, Any]:
     session.flush()
     run.revision, run.config_json = revision, compact_json(config)
     run.backend_id = config["metadata"].get("dispatch_backend_id")
-    run.next_at = _scheduled(config, session)
+    if run.state not in TERMINAL:
+        # A finished run's next_at says whether its next occurrence is owed.
+        run.next_at = _scheduled(config, session, plan)
     _require(session, MPSPlanModel, run.run_id).job_config_json = run.config_json
     _require(session, CentralJobModel, run.run_id).job_config_json = run.config_json
     return config
@@ -793,7 +798,7 @@ def admit(
         "total_tasks_count_override": plan["total"],
     }
     config = {**config, "metadata": metadata}
-    next_at = _scheduled(config, session)
+    next_at = _scheduled(config, session, plan)
     # Keep the complete frozen selection in the definition, with compressed
     # ranges left in SQL. A run references its own source plan and task IDs.
     session.add(
@@ -2017,8 +2022,20 @@ class ExecutionLedger:
         now: datetime,
     ) -> None:
         run.state = terminal_job_state(plan["job_config"], plan["completed"], plan["failed"])
-        run.completed_at = now
         config = plan["job_config"]
+        schedule = JobSchedule.from_dict(config.get("schedule"))
+        following = (
+            schedule.next_occurrence(run.next_at, now)
+            if schedule.recurring
+            and plan.get("summary", {}).get("explicit_tasks")
+            and not config.get("metadata", {}).get("deletion_pending")
+            else None
+        )
+        run.completed_at = now
+        if following is not None:
+            # A finished run whose next_at is after its completion owes the
+            # next occurrence; arm_recurrences creates it and clears this.
+            run.next_at = following
         config.update(state=run.state, completed_at=now.isoformat())
         run.config_json = compact_json(config)
         source.job_config_json = compact_json(config)
@@ -2157,25 +2174,7 @@ class ExecutionLedger:
             if plan["cursor"] >= plan["total"]:
                 if refill_only:
                     return None  # The independent archiver finalizes the run.
-                run.state = terminal_job_state(
-                    plan["job_config"], plan["completed"], plan["failed"]
-                )
-                run.completed_at = now
-                config = plan["job_config"]
-                config.update(state=run.state, completed_at=now.isoformat())
-                run.config_json = compact_json(config)
-                source.job_config_json = compact_json(config)
-                central = _require(session, CentralJobModel, run.run_id)
-                central.status, central.completed_at = run.state, now
-                record_outbox_event(
-                    session,
-                    run.run_id,
-                    "job_completed",
-                    status=run.state,
-                    completed_tasks=plan["completed"],
-                    failed_tasks=plan["failed"],
-                    total_tasks=plan["total"],
-                )
+                self._complete_run(session, run, source, plan, now)
                 session.commit()
                 if outcome is not None:
                     outcome[:] = ["progress"]
@@ -2827,6 +2826,147 @@ class ExecutionLedger:
                 )
             session.commit()
         return self.job(retry.job_id)
+
+    def arm_recurrences(self, limit: int = 8) -> list[str]:
+        """Create the next occurrence of finished repeating runs.
+
+        Completion leaves ``next_at`` after ``completed_at`` on a run that owes
+        its next occurrence. Each one is armed in its own transaction under the
+        run lock, with an ID derived from the finished run, so concurrent
+        passes and restarts create it once. Returns the new runs' IDs.
+        """
+        with self.session_factory() as session:
+            owed = session.scalars(
+                select(Run.run_id)
+                .where(
+                    Run.state.in_(["completed", "failed"]),
+                    Run.next_at > Run.completed_at,
+                )
+                .order_by(Run.next_at, Run.run_id)
+                .limit(limit)
+            ).all()
+        from .storage import TaskLoadLimitExceeded
+
+        armed: list[str] = []
+        for run_id in owed:
+            try:
+                occurrence = self._arm_recurrence(run_id)
+            except (ValueError, TaskLoadLimitExceeded) as error:
+                from .download_manager import safe_failure_text
+
+                # A permanent refusal would be retried by every pass and hold
+                # back the runs behind it: end this series instead.
+                logger.warning(
+                    "Job %s cannot repeat; its series ends: %s", run_id, safe_failure_text(error)
+                )
+                self._end_recurrence(run_id)
+                continue
+            if occurrence is not None:
+                armed.append(occurrence)
+        return armed
+
+    def _end_recurrence(self, run_id: str) -> None:
+        with self.session_factory() as session:
+            run = self.locked_run(session, run_id)
+            if run is not None and run.completed_at is not None:
+                run.next_at = run.completed_at
+            session.commit()
+
+    def _arm_recurrence(self, run_id: str) -> str | None:
+        from ultima_scraper_db_archive.global_db import MPSTaskDefinitionModel
+
+        from ..database.mps_retry import reset_task, retry_task_id
+        from ..database.task_admission import create_task_plan
+        from .resources import task_insert_max_bytes
+        from .runtime_admission import RUNTIME_FIELDS
+        from .storage import JobStorage
+
+        with self.session_factory() as session:
+            run = self.locked_run(session, run_id)
+            if (
+                run is None
+                or run.state not in {"completed", "failed"}
+                or run.completed_at is None
+                or run.next_at <= run.completed_at
+            ):
+                return None
+            due = run.next_at
+            # Clear the marker in the same transaction as the new occurrence.
+            run.next_at = run.completed_at
+            config = json.loads(run.config_json)
+            metadata = config.get("metadata", {})
+            schedule = JobSchedule.from_dict(config.get("schedule"))
+            if metadata.get("deletion_pending") or not schedule.recurring:
+                session.commit()
+                return None
+            source = _require(session, MPSPlanModel, run_id)
+            plan = self.manifests.plan_snapshot(source)
+            central = _require(session, CentralJobModel, run_id)
+            manifest = plan["selection"]["task_manifest_id"]
+            roots = int(plan["summary"]["candidate_count"])
+            occurrence_id = str(uuid5(NAMESPACE_URL, f"ultima-recurrence:{run_id}"))
+
+            def root_tasks() -> Iterable[Task]:
+                # Roots precede the children their runs spawned; page by ordinal.
+                after = -1
+                while True:
+                    rows = session.execute(
+                        select(MPSTaskDefinitionModel.ordinal, MPSTaskDefinitionModel.task_json)
+                        .where(
+                            MPSTaskDefinitionModel.manifest_id == manifest,
+                            MPSTaskDefinitionModel.ordinal > after,
+                            MPSTaskDefinitionModel.ordinal < roots,
+                        )
+                        .order_by(MPSTaskDefinitionModel.ordinal)
+                        .limit(self.limits.batch * 64)
+                    ).all()
+                    if not rows:
+                        return
+                    for ordinal, task_json in rows:
+                        item = Task.from_dict(json.loads(task_json))
+                        item.depends_on = [
+                            retry_task_id(occurrence_id, dependency)
+                            for dependency in item.depends_on
+                        ]
+                        item.task_id = retry_task_id(occurrence_id, item.task_id)
+                        reset_task(item, occurrence_id, None)
+                        yield item
+                        after = ordinal
+
+            ledger_owned = {
+                "execution_engine", "execution_definition_id", "execution_revision",
+                "mps_manifest", "mps_task_manifest", "durable_job_kind", "job_resource_scope",
+            }
+            occurrence = Job.create(
+                name=config["name"],
+                created_by=config["created_by"],
+                tasks=[],
+                schedule=replace(schedule, scheduled_for=due.isoformat()),
+                metadata={
+                    **{
+                        key: value
+                        for key, value in metadata.items()
+                        if key not in RUNTIME_FIELDS and key not in ledger_owned
+                    },
+                    "recurrence_of": run_id,
+                    "run_count": int(metadata.get("run_count") or 1) + 1,
+                    "last_ran_at": (run.started_at or run.completed_at).isoformat(),
+                },
+            )
+            occurrence.job_id = occurrence_id
+            create_task_plan(
+                session,
+                job_id=occurrence_id,
+                job_type=central.job_type,
+                site=source.site,
+                job_config=occurrence.to_dict(),
+                args_payload=json.loads(central.args_json or "{}"),
+                tasks=root_tasks(),
+                batch_size=JobStorage.DEFAULT_WRITE_BATCH_SIZE,
+                max_bytes=task_insert_max_bytes(None),
+            )
+            session.commit()
+        return occurrence_id
 
     def begin_delete(
         self,

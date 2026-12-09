@@ -946,6 +946,8 @@ async def publish_refill_diagnostics(
 
 # Durable job_progress summaries replace per-task outbox rows for durable readers.
 JOB_PROGRESS_INTERVAL_SECONDS = 30.0
+# How often finished repeating jobs are checked for a next occurrence to create.
+RECURRENCE_INTERVAL_SECONDS = 30.0
 # How often the leader checks queue-table index sizes for an online rebuild.
 QUEUE_INDEX_MAINTENANCE_SECONDS = 60.0
 
@@ -1141,6 +1143,25 @@ async def service(backend: _RedisHost) -> None:
                     last_outage = time.monotonic()
                 await retry.failed(error)
 
+    async def recurrence():
+        retry = ServiceRetry("recurrence")
+        while True:
+            await coordination.wait()
+            try:
+                armed = await run_database_call(ledger.arm_recurrences)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.debug("Ignoring a failure in service.recurrence", exc_info=True)
+                await retry.failed(error)
+                continue
+            retry.succeeded()
+            if armed:
+                wakes["planner"].set()
+                await asyncio.sleep(0)
+                continue
+            await asyncio.sleep(RECURRENCE_INTERVAL_SECONDS)
+
     async def archiver():
         await archive_loop(ledger, coordination, wakes["archive"], diagnostic_queue)
 
@@ -1217,6 +1238,7 @@ async def service(backend: _RedisHost) -> None:
             tasks.create_task(listen_for_wakeups(backend.redis, wakes.values()), name="ledger-wake-hints")
             tasks.create_task(planner(), name="ledger-planner")
             tasks.create_task(recovery(), name="ledger-recovery")
+            tasks.create_task(recurrence(), name="ledger-recurrence")
             # ULTIMA_ARCHIVE_PARALLEL_PASSES > 1 runs concurrent passes on
             # disjoint terminal rows; read at service start. With
             # ULTIMA_ARCHIVE_PROCESS the launcher runs them in their own

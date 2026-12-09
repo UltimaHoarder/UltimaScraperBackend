@@ -667,13 +667,74 @@ class Task:
         return result
 
 
+MIN_RECURRING_INTERVAL_SECONDS = 300
+# Consecutive cron fires checked against the minimum interval.
+_CRON_GAP_SAMPLES = 48
+
+
 @dataclass
 class JobSchedule:
-    """Represents the scheduling metadata for a job."""
+    """Represents the scheduling metadata for a job.
+
+    ``interval_seconds`` and ``cron`` make it repeat: each occurrence is its
+    own run, created when the previous one finishes. Cron fires are in UTC.
+    """
 
     scheduled_for: str | None = None
     interval_seconds: int | None = None
     cron: str | None = None
+
+    @property
+    def recurring(self) -> bool:
+        return bool(self.interval_seconds or self.cron)
+
+    def _cron_trigger(self) -> Any:
+        from apscheduler.triggers.cron import CronTrigger
+
+        try:
+            return CronTrigger.from_crontab(str(self.cron), timezone=UTC)
+        except ValueError as exc:
+            raise ValueError("Invalid cron expression") from exc
+
+    def validate(self, now: datetime | None = None) -> None:
+        """Raise ``ValueError`` for an invalid or too frequent repeating schedule."""
+        if self.interval_seconds is not None and self.cron:
+            raise ValueError("Provide either interval_seconds or cron, not both")
+        minutes = MIN_RECURRING_INTERVAL_SECONDS // 60
+        if self.interval_seconds is not None and (
+            isinstance(self.interval_seconds, bool)
+            or self.interval_seconds < MIN_RECURRING_INTERVAL_SECONDS
+        ):
+            raise ValueError(f"A repeating job runs at most every {minutes} minutes")
+        if not self.cron:
+            return
+        trigger = self._cron_trigger()
+        previous = trigger.get_next_fire_time(None, now or datetime.now(UTC))
+        if previous is None:
+            raise ValueError("Cron expression did not produce a next run time")
+        for _ in range(_CRON_GAP_SAMPLES):
+            following = trigger.get_next_fire_time(previous, previous + timedelta(seconds=1))
+            if following is None:
+                break
+            if (following - previous).total_seconds() < MIN_RECURRING_INTERVAL_SECONDS:
+                raise ValueError(f"A repeating job runs at most every {minutes} minutes")
+            previous = following
+
+    def next_occurrence(self, previous: datetime, now: datetime) -> datetime | None:
+        """The first fire after ``now``; ``None`` when the schedule does not repeat.
+
+        Intervals step from the previous scheduled time, so the series does not
+        drift and fire times missed while a run was still going are skipped.
+        """
+        if self.interval_seconds:
+            step = timedelta(seconds=self.interval_seconds)
+            if previous > now:
+                return previous
+            return previous + step * ((now - previous) // step + 1)
+        if self.cron:
+            fire = self._cron_trigger().get_next_fire_time(None, now + timedelta(seconds=1))
+            return fire if isinstance(fire, datetime) else None
+        return None
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -4,9 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
-from apscheduler.triggers.cron import CronTrigger
 from fastapi import HTTPException
 from pydantic import BaseModel
 from ultima_scraper_api import ContentType
@@ -298,17 +297,12 @@ def build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
     has_scheduled_for = bool(request.scheduled_for)
     has_start_immediately = bool(request.start_immediately)
 
-    if has_interval and request.interval_seconds is not None and request.interval_seconds <= 0:
-        raise HTTPException(
-            status_code=400,
-            detail="interval_seconds must be greater than 0",
-        )
-
-    if has_interval and has_cron:
-        raise HTTPException(
-            status_code=400,
-            detail="Provide either interval_seconds or cron, not both",
-        )
+    schedule.interval_seconds = request.interval_seconds
+    schedule.cron = request.cron or None
+    try:
+        schedule.validate(now)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if has_start_immediately and has_cron:
         raise HTTPException(
@@ -346,32 +340,14 @@ def build_schedule_from_request(request: JobScheduleRequest) -> JobSchedule:
             )
 
     if has_interval and request.interval_seconds is not None:
-        schedule.interval_seconds = request.interval_seconds
         if request.start_immediately:
             scheduled_at = now
         elif scheduled_at is None or scheduled_at <= now:
             scheduled_at = now + timedelta(seconds=request.interval_seconds)
 
-    if has_cron and request.cron:
-        schedule.cron = request.cron
-        try:
-            trigger = cast(Any, CronTrigger).from_crontab(
-                request.cron,
-                timezone=UTC,
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid cron expression",
-            ) from exc
-        next_time_raw = trigger.get_next_fire_time(None, now)
-        next_time = next_time_raw if isinstance(next_time_raw, datetime) else None
-        if not next_time:
-            raise HTTPException(
-                status_code=400,
-                detail="Cron expression did not produce a next run time",
-            )
-        scheduled_at = next_time
+    if has_cron:
+        # validate() above proved the expression has a next fire.
+        scheduled_at = schedule.next_occurrence(now, now)
 
     if scheduled_at:
         schedule.scheduled_for = scheduled_at.isoformat()
