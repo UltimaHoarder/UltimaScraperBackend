@@ -34,7 +34,7 @@ from ...database.threads import run_database_call
 from ...helpers.json_values import is_dict, is_json_array
 from ...models.backend import BackendInstance
 from ...services.settings_service import SettingsService
-from ...sites import SUPPORTED_SITE_KEYS
+from ...sites import SUPPORTED_SITE_KEYS, site_capabilities
 from ...storage_config_propagation import (
     StorageConfigPropagation,
     propagate_storage_config,
@@ -346,6 +346,9 @@ class SystemBootstrapResponse(BaseModel):
     hostname: str
     version: str
     supported_sites: list[str]
+    # Site key -> what the site supports (lists, stories, buy_ppv, ...); a
+    # missing capability means the backend would refuse or skip that action.
+    site_capabilities: dict[str, list[str]]
     setup: SetupSummary
     features: BootstrapFeatures
     support_matrix: SupportMatrix
@@ -1908,6 +1911,11 @@ def get_system_bootstrap(
         hostname=socket.gethostname(),
         version=get_runtime_version(),
         supported_sites=supported_sites,
+        site_capabilities={
+            site: list(names)
+            for site, names in site_capabilities().items()
+            if site in supported_sites
+        },
         setup=SetupSummary(
             is_configured=_to_bool(setup_state.get("is_configured", False)),
             has_config=_to_bool(setup_state.get("has_config", False)),
