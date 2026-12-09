@@ -20,8 +20,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from sqlalchemy import case
 from sqlmodel import Session, select
-from ultima_scraper_db_archive import SubscriptionModel, UserAuthModel
+from ultima_scraper_db_archive import SubscriptionModel, UserAuthModel, UserModel
 
 __all__ = [
     "SubscriptionInfo",
@@ -67,7 +68,11 @@ def get_subscribed_auths(
     include_expired: bool = False,
 ) -> list[SubscriptionInfo]:
     """
-    Get all auth accounts subscribed to a performer.
+    Get all auth accounts subscribed to a performer, best first.
+
+    The order is fixed: the performer's ``preferred_auth_id`` (active accounts
+    only, like every row here), then the subscription that runs longest
+    (``expires_at`` descending, unknown last), then the lowest account id.
 
     Args:
         session: Database session
@@ -99,6 +104,18 @@ def get_subscribed_auths(
 
     if not include_expired:
         stmt = stmt.where(SubscriptionModel.active.is_(True))
+
+    preferred_auth_id = (
+        select_any(UserModel.preferred_auth_id)
+        .where(UserModel.id == performer_id)
+        .scalar_subquery()
+    )
+    stmt = stmt.order_by(
+        case((UserAuthModel.user_id == preferred_auth_id, 0), else_=1),
+        SubscriptionModel.expires_at.desc().nulls_last(),
+        UserAuthModel.user_id,
+        SubscriptionModel.id,
+    )
 
     results: list[SubscriptionRow] = list(cast(Any, session.exec(stmt)).all())
 

@@ -2608,6 +2608,7 @@ class EligibleAuth(BaseModel):
     auth_id: int
     auth_username: str | None = None
     is_active: bool = True
+    preferred: bool = False
 
 
 class EligibleAuthsResponse(BaseModel):
@@ -2615,6 +2616,20 @@ class EligibleAuthsResponse(BaseModel):
 
     auths: list[EligibleAuth] = []
     error: str | None = None
+
+
+class PreferredAuthRequest(BaseModel):
+    """The account jobs for a creator use first; null clears the choice."""
+
+    auth_id: int | None
+
+
+class PreferredAuthResponse(BaseModel):
+    """The creator's preferred account after the change."""
+
+    user_id: int
+    site: str
+    auth_id: int | None
 
 
 class UserProfileRefreshResponse(BaseModel):
@@ -2635,6 +2650,8 @@ async def get_eligible_auths(
     Used by the frontend to let the user pick which auth to use for S+D jobs.
     Active subscriptions are preferred operationally, but an expired historical
     subscription is still a valid explicit auth choice for profile S+D jobs.
+    Accounts come in the order jobs try them, the creator's preferred one
+    (``preferred: true``) first.
     """
     from ...job_system.subscription_validation import get_subscribed_auths
 
@@ -2648,6 +2665,9 @@ async def get_eligible_auths(
 
         with site_db.get_session() as session:
             subs = get_subscribed_auths(session, user_id, include_expired=True)
+            preferred_auth_id = session.exec(
+                select(UserModel.preferred_auth_id).where(UserModel.id == user_id)
+            ).first()
 
         return EligibleAuthsResponse(
             auths=[
@@ -2655,12 +2675,59 @@ async def get_eligible_auths(
                     auth_id=s.auth_id,
                     auth_username=s.auth_username,
                     is_active=s.is_active,
+                    preferred=preferred_auth_id is not None
+                    and s.auth_id == preferred_auth_id,
                 )
                 for s in subs
             ],
         )
 
     return await run_database_call(read_auths)
+
+
+@router.put("/{user_id}/preferred-auth", response_model=PreferredAuthResponse)
+async def set_preferred_auth(
+    user_id: int,
+    payload: PreferredAuthRequest,
+    site: Annotated[str, Query(description="Site name (onlyfans, fansly)")] = "onlyfans",
+) -> PreferredAuthResponse:
+    """Set the account jobs for this creator use first when they name none.
+
+    ``auth_id`` must be an active account on the creator's site; null clears
+    the choice, so jobs fall back to the longest-running subscription.
+    """
+    site_lower = site.strip().lower()
+    site_db = MultiSiteDatabaseManager().get_or_create_manager(site_lower)
+    if not site_db:
+        raise HTTPException(status_code=404, detail=f"Site '{site}' not supported")
+
+    def write_preference() -> PreferredAuthResponse:
+        with site_db.get_session() as session:
+            user = session.get(UserModel, user_id)
+            if user is None:
+                raise HTTPException(
+                    status_code=404, detail=f"User {user_id} not found on {site_lower}"
+                )
+            if payload.auth_id is not None:
+                account = session.exec(
+                    select(UserAuthModel.id).where(
+                        UserAuthModel.user_id == payload.auth_id,
+                        UserAuthModel.active.is_(True),
+                    )
+                ).first()
+                if account is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Auth {payload.auth_id} is not an active {site_lower} account",
+                    )
+            user.preferred_auth_id = payload.auth_id
+            session.add(user)
+            session.commit()
+            return PreferredAuthResponse(
+                user_id=user_id, site=site_lower, auth_id=payload.auth_id
+            )
+
+    return await run_database_call(write_preference)
 
 
 @router.post("/{user_id}/refresh", response_model=UserProfileRefreshResponse)

@@ -1005,8 +1005,8 @@ async def _resolve_auth_from_subscription(
             )
             return None
 
-        # Return first active subscription's auth_id
-        # TODO: When multiple auths are subscribed, add UI to let user choose
+        # get_subscribed_auths puts the performer's preferred account first,
+        # then the longest-running subscription, then the lowest account id.
         first_sub = subscriptions[0]
         logger.info(
             f"Auto-resolved auth_id {first_sub.auth_id} ({first_sub.auth_username}) "

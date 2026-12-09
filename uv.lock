@@ -1536,7 +1536,7 @@ dependencies = [
 [[package]]
 name = "ultima-scraper-db-archive"
 version = "0.6.0"
-source = { git = "https://github.com/UltimaHoarder/UltimaScraperDBArchive.git?branch=main#32e876601c4bba1bb24044eb0c8d3958afd0711a" }
+source = { git = "https://github.com/UltimaHoarder/UltimaScraperDBArchive.git?branch=main#a725005fdac9e4516cb62b3e24c9d5bf17603c6d" }
 dependencies = [
     { name = "alembic" },
     { name = "cryptography" },
