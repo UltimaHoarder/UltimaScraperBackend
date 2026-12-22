@@ -1007,9 +1007,16 @@ def _content_sources(site: str, media_id: int, performer_id: int) -> list[_Conte
 async def _playable_remote_candidates(
     site: str, media: Any
 ) -> list[_RemoteStreamCandidate]:
-    """Unexpired links for the media, each with the accounts to relay it through."""
+    """Unexpired links for the media, each with the accounts to relay it through.
 
-    candidates = iter_remote_stream_candidates(media)
+    A protected video's link is a manifest, which only the DRM routes can serve.
+    """
+
+    candidates = [
+        candidate
+        for candidate in iter_remote_stream_candidates(media)
+        if not urlparse(candidate.url).path.endswith((".mpd", ".m3u8"))
+    ]
     if not candidates:
         return []
     media_url = str(getattr(media, "url", None) or "").strip()
@@ -1392,6 +1399,8 @@ class MediaFileCheckResponse(BaseModel):
     damaged_at_seconds: float | None = None
     #: A fresh copy is being downloaded to replace the file.
     repairing: bool = False
+    #: The site's copy is protected: it plays through the DRM routes.
+    drm: bool = False
 
 
 async def _run_file_check(
@@ -1520,15 +1529,16 @@ async def _check_media_file(
     context = await asyncio.to_thread(
         _get_site_media_resolution_context, site, media_id
     )
+    drm = bool(getattr(context.media, "drm", False))
     path = await _resolve_media_file(context, config, site)
     if path is None:
-        return MediaFileCheckResponse(status="missing")
+        return MediaFileCheckResponse(status="missing", drm=drm)
     filepath_id = next(
         (row.id for row in context.media.filepaths if Path(row.filepath) == path), None
     )
     check = await _checked_file(site, media_id, path, filepath_id, backend)
     if check is None:
-        return MediaFileCheckResponse(status="missing")
+        return MediaFileCheckResponse(status="missing", drm=drm)
     repairing = (
         check.status == "damaged"
         and filepath_id is not None
@@ -1538,6 +1548,7 @@ async def _check_media_file(
         status=check.status,
         damaged_at_seconds=check.damaged_at_seconds,
         repairing=repairing,
+        drm=drm,
     )
 
 
@@ -2280,13 +2291,25 @@ _MAX_DRM_LICENSE_BYTES = 64 * 1024  # Widevine challenges are small (< 10 KiB).
 
 
 @dataclass(frozen=True)
+class _DRMAccess:
+    """An account to request a protected video with, and the content it sees it in."""
+
+    auth_id: int | None
+    content_type: str | None
+    content_id: int | None
+
+
+@dataclass(frozen=True)
 class _DRMPlaybackContext:
     drm_media: DRMMedia
     cookies: str
-    auth_id: int | None
     manifest_directory: str
-    content_type: str | None
-    content_id: int | None
+    accesses: tuple[_DRMAccess, ...]
+
+
+# The account a signature worked for: a player asks for one video many times.
+_drm_accounts: OrderedDict[str, int | None] = OrderedDict()
+_DRM_ACCOUNT_CACHE_MAX_ENTRIES = 1000
 
 
 def _load_drm_playback_context_sync(
@@ -2348,19 +2371,31 @@ def _load_drm_playback_context_sync(
             content_type=content_type,
         )
 
-        parsed = urlparse(str(dash_manifest))
-        manifest_directory = parsed._replace(
-            path=parsed.path.rsplit("/", 1)[0] + "/"
-        ).geturl()
-
-        return _DRMPlaybackContext(
-            drm_media=drm_media,
-            cookies=drm_media.get_cookies(),
-            auth_id=_preferred_media_auth_id(media),
-            manifest_directory=manifest_directory,
-            content_type=content_type,
-            content_id=content_id,
+        performer_id = media.user_id
+        preferred = _DRMAccess(
+            _preferred_media_auth_id(media), content_type, content_id
         )
+
+    parsed = urlparse(str(dash_manifest))
+    # The signature is only valid for the IP that fetched it, and the manifest
+    # doesn't record which account that was.
+    accesses = [
+        _DRMAccess(source.auth_id, source.kind, source.content_id)
+        for source in _content_sources(site, media_id, performer_id)
+    ]
+    if not accesses or preferred.auth_id is not None:
+        accesses.append(preferred)
+    known = _drm_accounts.get(str(dash_signature), object())
+    accesses.sort(key=lambda access: access.auth_id != known)
+
+    return _DRMPlaybackContext(
+        drm_media=drm_media,
+        cookies=drm_media.get_cookies(),
+        manifest_directory=parsed._replace(
+            path=parsed.path.rsplit("/", 1)[0] + "/", query=""
+        ).geturl(),
+        accesses=tuple(dict.fromkeys(accesses)),
+    )
 
 
 async def _load_drm_playback_context(
@@ -2402,11 +2437,9 @@ async def _fetch_via_auth(
     backend_manager: BackendManager,
     auth_id: int | None,
     method: str = "GET",
-    custom_cookies: str = "",
-    custom_headers: dict[str, Any] | None = None,
     data: bytes | None = None,
 ) -> Any:
-    """Thin wrapper around the authed session's ``request`` for DRM flows."""
+    """Thin wrapper around the authed session's ``request`` for DRM licences."""
     auth = await backend_manager.get_authed_session(site, auth_id)
     auth_session = getattr(auth, "auth_session", None)
     if auth_session is None:
@@ -2414,14 +2447,7 @@ async def _fetch_via_auth(
             status_code=502, detail="No authenticated session available"
         )
 
-    kwargs: dict[str, Any] = {
-        "method": method,
-        "premade_settings": "",
-    }
-    if custom_cookies:
-        kwargs["custom_cookies"] = custom_cookies
-    if custom_headers:
-        kwargs["custom_headers"] = custom_headers
+    kwargs: dict[str, Any] = {"method": method}
     if data is not None:
         kwargs["data"] = data
 
@@ -2437,6 +2463,51 @@ async def _fetch_via_auth(
     if response is None:
         raise HTTPException(status_code=502, detail="Upstream returned no response")
     return response
+
+
+async def _open_drm_file(
+    ctx: _DRMPlaybackContext,
+    url: str,
+    *,
+    media_id: int,
+    site: str,
+    backend_manager: BackendManager,
+    range_header: str | None = None,
+) -> StreamingResponse:
+    """Stream a manifest or segment through the account its signature is for."""
+
+    status = 502
+    for auth_id in dict.fromkeys(access.auth_id for access in ctx.accesses):
+        try:
+            response = await proxy_stream_url(
+                url,
+                site,
+                backend_manager,
+                auth_id,
+                custom_cookies=ctx.cookies,
+                playback=True,
+                range_header=range_header,
+            )
+        except HTTPException as exc:
+            status, reason = exc.status_code, f"status {exc.status_code}"
+        except Exception as exc:  # noqa: BLE001 - its text can hold the signed URL
+            reason = type(exc).__name__
+        else:
+            _drm_accounts[ctx.drm_media.signature] = auth_id
+            _drm_accounts.move_to_end(ctx.drm_media.signature)
+            while len(_drm_accounts) > _DRM_ACCOUNT_CACHE_MAX_ENTRIES:
+                _drm_accounts.popitem(last=False)
+            # The links expire, so nothing may be kept.
+            response.headers["Cache-Control"] = "no-store"
+            return response
+        # Links are signed: log the account, never the URL.
+        logger.warning(
+            "Requesting protected media %d through account %s failed: %s",
+            media_id,
+            auth_id,
+            reason,
+        )
+    raise HTTPException(status_code=502, detail=f"The site answered with {status}")
 
 
 @router.get("/drm/{site_name}/{media_id}/manifest.mpd")
@@ -2455,20 +2526,16 @@ async def get_drm_manifest(
     site = _normalized_site(site_name)
     ctx = await _load_drm_playback_context(site, media_id)
 
-    response = await _fetch_via_auth(
+    response = await _open_drm_file(
+        ctx,
         ctx.drm_media.manifest_url,
+        media_id=media_id,
         site=site,
         backend_manager=backend_manager,
-        auth_id=ctx.auth_id,
-        custom_cookies=ctx.cookies,
     )
-    status = int(getattr(response, "status", 0) or 0)
-    if status != 200:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Upstream manifest returned {status or 'no'} status",
-        )
-    manifest_text = await response.text()
+    manifest_text = b"".join(
+        [bytes(cast(Any, chunk)) async for chunk in response.body_iterator]
+    ).decode()
 
     # Segments are served at ``segment/{filename}`` relative to this endpoint,
     # so a relative BaseURL keeps the proxy path opaque to the client and
@@ -2505,74 +2572,13 @@ async def proxy_drm_segment(
 
     site = _normalized_site(site_name)
     ctx = await _load_drm_playback_context(site, media_id)
-    target_url = ctx.manifest_directory + filename
-
-    range_header_value = request.headers.get("range")
-    range_header: dict[str, Any] | None = (
-        {"Range": range_header_value} if range_header_value else None
-    )
-
-    auth = await backend_manager.get_authed_session(site, ctx.auth_id)
-    auth_session = getattr(auth, "auth_session", None)
-    if auth_session is None:
-        raise HTTPException(
-            status_code=502, detail="No authenticated session available"
-        )
-
-    try:
-        response = await asyncio.wait_for(
-            auth_session.request(
-                target_url,
-                method="GET",
-                premade_settings="",
-                custom_cookies=ctx.cookies,
-                range_header=range_header,
-            ),
-            timeout=_env_float("USR_OUTBOUND_TIMEOUT_SECONDS", 120.0),
-        )
-    except TimeoutError as exc:
-        raise HTTPException(
-            status_code=504, detail="Upstream segment timed out"
-        ) from exc
-    if response is None:
-        raise HTTPException(status_code=502, detail="Upstream returned no response")
-
-    status = int(getattr(response, "status", 0) or 0)
-    if status not in (200, 206):
-        raise HTTPException(
-            status_code=502, detail=f"Upstream segment returned {status}"
-        )
-
-    upstream_headers: dict[str, Any] = getattr(response, "headers", None) or {}
-    content_type = (
-        upstream_headers.get("Content-Type")
-        or getattr(response, "content_type", None)
-        or "video/mp4"
-    )
-    passthrough_headers = {
-        "Cache-Control": "no-store",
-        "Accept-Ranges": "bytes",
-    }
-    for header_name in ("Content-Length", "Content-Range", "Last-Modified", "ETag"):
-        value = upstream_headers.get(header_name)
-        if value:
-            passthrough_headers[header_name] = value
-
-    iter_chunked = getattr(getattr(response, "content", None), "iter_chunked", None)
-    if not callable(iter_chunked):
-        raise HTTPException(
-            status_code=502, detail="Upstream response is not streamable"
-        )
-
-    async def _iter() -> AsyncGenerator[bytes]:
-        async for chunk in cast(Any, iter_chunked)(65536):
-            yield bytes(chunk)
-
-    return StreamingResponse(
-        _iter(),
-        status_code=status,
-        media_type=content_type,
-        headers=passthrough_headers,
+    return await _open_drm_file(
+        ctx,
+        ctx.manifest_directory + filename,
+        media_id=media_id,
+        site=site,
+        backend_manager=backend_manager,
+        range_header=request.headers.get("range"),
     )
 
 
@@ -2586,7 +2592,12 @@ async def proxy_drm_license(
     """Forward a Widevine license challenge from the browser CDM to OF."""
     site = _normalized_site(site_name)
     ctx = await _load_drm_playback_context(site, media_id)
-    if ctx.content_id is None or not ctx.content_type:
+    accesses = [
+        access
+        for access in ctx.accesses
+        if access.content_id is not None and access.content_type
+    ]
+    if not accesses:
         raise HTTPException(
             status_code=409,
             detail="Media is missing content association required for license",
@@ -2598,17 +2609,26 @@ async def proxy_drm_license(
     if len(challenge) > _MAX_DRM_LICENSE_BYTES:
         raise HTTPException(status_code=413, detail="License challenge too large")
 
-    license_url = APIRoutes().drm_resolver(media_id, ctx.content_type, ctx.content_id)
-
-    response = await _fetch_via_auth(
-        license_url,
-        site=site,
-        backend_manager=backend_manager,
-        auth_id=ctx.auth_id,
-        method="POST",
-        data=challenge,
-    )
-    status = int(getattr(response, "status", 0) or 0)
+    status = 0
+    response: Any = None
+    for access in accesses:
+        response = await _fetch_via_auth(
+            APIRoutes().drm_resolver(media_id, access.content_type, access.content_id),
+            site=site,
+            backend_manager=backend_manager,
+            auth_id=access.auth_id,
+            method="POST",
+            data=challenge,
+        )
+        status = int(getattr(response, "status", 0) or 0)
+        if status == 200:
+            break
+        logger.warning(
+            "Licence for protected media %d through account %s failed with status %d",
+            media_id,
+            access.auth_id,
+            status,
+        )
     if status != 200:
         raise HTTPException(
             status_code=502, detail=f"Upstream license returned {status}"

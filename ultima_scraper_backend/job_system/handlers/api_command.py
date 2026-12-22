@@ -34,6 +34,8 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
+from aiohttp import ClientConnectionError
+
 from ultima_scraper_backend.helpers.json_values import (
     is_dict,
     is_item_collection,
@@ -484,7 +486,14 @@ async def _invoke_api_method(
         reader = getattr(result, "read", None)
         body = reader() if callable(reader) else getattr(result, "body", None)
         if inspect.isawaitable(body):
-            body = await body
+            try:
+                body = await body
+            except ClientConnectionError:
+                # The session has checked the status, and aiohttp drops the
+                # body of a refusal then. The caller still needs the status.
+                if int(getattr(result, "status", 0) or 0) < 400:
+                    raise
+                body = b""
         if not isinstance(body, bytes):
             content = getattr(result, "content", None)
             body = getattr(content, "body", b"")
