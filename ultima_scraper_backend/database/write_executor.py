@@ -513,6 +513,8 @@ class PostgreSQLWriteExecutor:
             return await asyncio.to_thread(self._download_budgets, commands, site)
         if operation == DatabaseWriteOperation.UPDATE_DRM_STREAMS:
             return await asyncio.to_thread(self._update_drm_streams, commands, site)
+        if operation == DatabaseWriteOperation.SAVE_FILE_CHECK:
+            return await asyncio.to_thread(self._save_file_checks, commands, site)
         if operation == DatabaseWriteOperation.SYNC_JOB_STATUS:
             return await asyncio.to_thread(self._sync_job_statuses, commands)
         if operation == DatabaseWriteOperation.SYNC_TASK_STATUS:
@@ -1331,6 +1333,22 @@ class PostgreSQLWriteExecutor:
                     results[command.command_id] = download_budget.apply(
                         session, command.payload
                     )
+            session.commit()
+        return results
+
+    def _save_file_checks(
+        self, commands: Sequence[DatabaseWriteCommand], site: str | None
+    ) -> Mapping[str, dict[str, Any]]:
+        from .file_checks import upsert_file_check
+        from .write_receipts import receipt_batch
+
+        results: dict[str, dict[str, Any]] = {}
+        with self._site_manager(site).get_session() as session:
+            with receipt_batch(session, commands, results) as pending:
+                for command in pending:
+                    results[command.command_id] = {
+                        "saved": upsert_file_check(session, command.payload)
+                    }
             session.commit()
         return results
 

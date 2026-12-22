@@ -44,6 +44,7 @@ from ultima_scraper_backend.job_system.tunnel_permits import (
 )
 
 from ..helpers.json_values import is_dict
+from ..helpers.media_integrity import check_video, is_checkable
 from .shared_media import place_existing_copy
 
 logger = logging.getLogger(__name__)
@@ -1333,6 +1334,43 @@ class DownloadManager:
             return False
         return workspace_target
 
+    async def _download_checked(
+        self,
+        item: DownloadItem,
+        file_size: int,
+        num_parts: int,
+        workspace_target: Path,
+    ) -> Path | Literal[False]:
+        """Download a file, and once more when a video arrives damaged.
+
+        Damage in the same place both times is how the site has the file, so
+        that copy is kept: there is no better one to wait for.
+        """
+        first_damage: tuple[int, float | None] | None = None
+        for _attempt in range(2):
+            result = await self._download_to_workspace(
+                item, file_size, num_parts, workspace_target
+            )
+            if result is False or not is_checkable(result):
+                return result
+            check = await asyncio.to_thread(check_video, result)
+            if check is None or check.status != "damaged":
+                return result
+            damage = (check.size, check.damaged_at_seconds)
+            if damage == first_damage:
+                logger.warning(
+                    "Media %s is broken at %ss on the site too; keeping it as it is",
+                    item.media_id, check.damaged_at_seconds,
+                )
+                return result
+            logger.warning(
+                "Media %s arrived damaged at %ss", item.media_id, check.damaged_at_seconds
+            )
+            first_damage = damage
+            await asyncio.to_thread(result.unlink, missing_ok=True)
+        note_failure(item, "The video arrived damaged twice, in different places")
+        return False
+
     async def _complete_download(
         self,
         item: DownloadItem,
@@ -1622,7 +1660,7 @@ class DownloadManager:
                 return await self._fail_download(item)
             file_size, num_parts, workspace_target = prepared_download
 
-            workspace_result = await self._download_to_workspace(
+            workspace_result = await self._download_checked(
                 item,
                 file_size,
                 num_parts,

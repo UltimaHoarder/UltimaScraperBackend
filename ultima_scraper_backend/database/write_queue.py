@@ -123,6 +123,7 @@ class DatabaseWriteOperation(str, Enum):
     FINALIZE_DOWNLOAD = "finalize_download"
     DOWNLOAD_BYTE_BUDGET = "download_byte_budget"
     UPDATE_DRM_STREAMS = "update_drm_streams"
+    SAVE_FILE_CHECK = "save_file_check"
     SYNC_JOB_STATUS = "sync_job_status"
     SYNC_TASK_STATUS = "sync_task_status"
     ARCHIVE_JOB_TASKS = "archive_job_tasks"

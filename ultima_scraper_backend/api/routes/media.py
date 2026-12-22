@@ -50,6 +50,9 @@ from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgr
 
 from ...config import UltimaScraperCollectionConfig
 from ...database.factory import MultiSiteDatabaseManager
+from ...database.file_checks import load_file_check, save_file_check
+from ...database.write_queue import DatabaseWriteClient
+from ...helpers.media_integrity import FileCheck, FileStatus, check_video
 from ...job_system.subscription_validation import get_subscribed_auths
 from ...manager import AccountRequestContext, BackendManager
 from ...models.backend import BackendInstance
@@ -486,7 +489,7 @@ def _preferred_media_auth_id(media: object) -> int | None:
     return None
 
 
-def _iter_remote_stream_candidates(media: object) -> list[_RemoteStreamCandidate]:
+def iter_remote_stream_candidates(media: object) -> list[_RemoteStreamCandidate]:
     candidates: list[_RemoteStreamCandidate] = []
     seen_urls: set[str] = set()
     preferred_auth_id = _preferred_media_auth_id(media)
@@ -973,7 +976,10 @@ def _content_sources(site: str, media_id: int, performer_id: int) -> list[_Conte
             .limit(_MAX_CONTENT_SOURCES)
         ).all()
         for message_id, sender_id, receiver_id in messages:
-            sources.append(_ContentSource("message", message_id, sender_id, receiver_id))
+            if receiver_id is not None:
+                sources.append(
+                    _ContentSource("message", message_id, sender_id, receiver_id)
+                )
 
         post_id = session.exec(
             select(ContentMediaAssoModel.post_id)
@@ -997,7 +1003,7 @@ async def _playable_remote_candidates(
 ) -> list[_RemoteStreamCandidate]:
     """Unexpired links for the media, each with the accounts to relay it through."""
 
-    candidates = _iter_remote_stream_candidates(media)
+    candidates = iter_remote_stream_candidates(media)
     if not candidates:
         return []
     media_url = str(getattr(media, "url", None) or "").strip()
@@ -1142,6 +1148,17 @@ async def _resolve_remote_request_context(
     )
 
 
+async def _resolve_media_file(
+    context: _MediaResolutionContext,
+    config: UltimaScraperCollectionConfig,
+    site: str,
+) -> Path | None:
+    file_path = await _resolve_stored_media_file(context, config, site)
+    if file_path is None:
+        file_path = await _resolve_configured_media_file(context, config, site)
+    return file_path
+
+
 async def _remote_thumbnail_source_is_reachable(
     backend_manager: BackendManager,
     site: str,
@@ -1229,10 +1246,7 @@ async def resolve_local_media_file(
         if exc.status_code == 404:
             return None
         raise
-    file_path = await _resolve_stored_media_file(context, config, site)
-    if file_path is None:
-        file_path = await _resolve_configured_media_file(context, config, site)
-    return file_path
+    return await _resolve_media_file(context, config, site)
 
 
 @router.get("/stream/{site_name}/{media_id}", response_model=None)
@@ -1316,9 +1330,7 @@ async def stream_local_media(
                 status_code=404, detail="The site has no playable link for this media"
             )
 
-    file_path = await _resolve_stored_media_file(context, config, site)
-    if file_path is None:
-        file_path = await _resolve_configured_media_file(context, config, site)
+    file_path = await _resolve_media_file(context, config, site)
     if file_path is not None:
         content_type, _ = mimetypes.guess_type(str(file_path))
         return FileResponse(
@@ -1345,11 +1357,208 @@ async def stream_local_media(
 
 
 # ---------------------------------------------------------------------------
-# Refresh – fetches a media item's post or message again for a new link
+# Check – finds damage in a downloaded video, and has it replaced
 # ---------------------------------------------------------------------------
 
 # The sites with numeric content ids whose media the relay can serve.
 _REFRESHABLE_SITES = frozenset({"onlyfans", "fansly"})
+# A check reads the whole file, so one runs at a time.
+_file_check_slot = asyncio.Semaphore(1)
+_FILE_CHECK_CACHE_MAX_ENTRIES = 1000
+# Files found by name that have no filepaths row to save a check for.
+_unlisted_file_checks: OrderedDict[Path, FileCheck] = OrderedDict()
+_running_file_checks: dict[Path, asyncio.Task[FileCheck | None]] = {}
+
+# A link that didn't bring a sound copy isn't downloaded again within this time.
+_MEDIA_REPAIR_WINDOW_SECONDS = 3600.0
+_MEDIA_REPAIR_TIMEOUT_SECONDS = 3600.0
+_MEDIA_REPAIR_CACHE_MAX_ENTRIES = 1000
+_media_repairs: OrderedDict[tuple[str, int, str], tuple[float, asyncio.Task[None]]] = (
+    OrderedDict()
+)
+
+
+class MediaFileCheckResponse(BaseModel):
+    """Whether the file on disk is sound; ``missing`` when there is none."""
+
+    status: FileStatus | Literal["missing"]
+    #: Where in the video the damage starts, when that is known.
+    damaged_at_seconds: float | None = None
+    #: A fresh copy is being downloaded to replace the file.
+    repairing: bool = False
+
+
+async def _run_file_check(
+    site: str, media_id: int, path: Path, filepath_id: int | None, backend: BackendInstance
+) -> FileCheck | None:
+    async with _file_check_slot:
+        check = await asyncio.to_thread(check_video, path)
+    if check is None:
+        return None
+    if check.status == "damaged":
+        logger.warning("%s is damaged at %ss", path, check.damaged_at_seconds)
+    if filepath_id is not None and backend.redis is not None:
+        try:
+            await save_file_check(
+                DatabaseWriteClient(backend.redis), site, media_id, [filepath_id], check
+            )
+        except Exception:
+            logger.warning("Could not save the check of %s", path, exc_info=True)
+    return check
+
+
+async def _checked_file(
+    site: str, media_id: int, path: Path, filepath_id: int | None, backend: BackendInstance
+) -> FileCheck | None:
+    """The file's check: the last one while the file is unchanged, or a new one."""
+
+    def saved_check() -> FileCheck | None:
+        if filepath_id is None:
+            check = _unlisted_file_checks.get(path)
+        else:
+            site_db = MultiSiteDatabaseManager().get_or_create_manager(site)
+            with site_db.get_session() as session:
+                check = load_file_check(session, filepath_id)
+        return check if check is not None and check.holds_for(path) else None
+
+    check = await asyncio.to_thread(saved_check)
+    if check is None:
+        task = _running_file_checks.get(path)
+        if task is None:
+            task = asyncio.create_task(_run_file_check(site, media_id, path, filepath_id, backend))
+            _running_file_checks[path] = task
+            task.add_done_callback(lambda _done: _running_file_checks.pop(path, None))
+        # Shielded: a player that goes away must not stop it for the others.
+        check = await asyncio.shield(task)
+    if check is not None and filepath_id is None:
+        _unlisted_file_checks.pop(path, None)
+        _unlisted_file_checks[path] = check
+        while len(_unlisted_file_checks) > _FILE_CHECK_CACHE_MAX_ENTRIES:
+            _unlisted_file_checks.popitem(last=False)
+    return check
+
+
+async def _run_repair(
+    site: str,
+    media_id: int,
+    filepath_id: int,
+    link_id: str,
+    auth_ids: list[int],
+    backend_manager: BackendManager,
+) -> None:
+    window = int(time.time() // _MEDIA_REPAIR_WINDOW_SECONDS)
+    for auth_id in auth_ids:
+        result = await backend_manager.submit_worker_api_command(
+            site,
+            "repair_media",
+            {"media_id": media_id, "filepath_id": filepath_id},
+            auth_id,
+            timeout_seconds=_MEDIA_REPAIR_TIMEOUT_SECONDS,
+            idempotency_key=f"repair:{site}:{filepath_id}:{auth_id}:{link_id}:{window}",
+        )
+        reason = (result.payload or {}).get("reason")
+        logger.info(
+            "Repairing media %d through account %s: %s",
+            media_id,
+            auth_id,
+            ("repaired" if reason is None else reason) if result.success else "failed",
+        )
+        # Links are signed for one account's IP: only a refusal is worth
+        # another account.
+        if not result.success or reason != "refused":
+            return
+
+
+async def _start_repair(
+    site: str, media: Any, filepath_id: int, backend_manager: BackendManager
+) -> bool:
+    """Have a worker replace the damaged file if the site has a link for it."""
+
+    if site not in _REFRESHABLE_SITES or getattr(media, "drm", False):
+        return False
+    links = [candidate.url for candidate in iter_remote_stream_candidates(media)]
+    if not links:
+        return False
+    link_id = hashlib.sha256("\n".join(links).encode()).hexdigest()[:16]
+    key = (site, filepath_id, link_id)
+    now = time.monotonic()
+    started = _media_repairs.get(key)
+    if started is None or now - started[0] >= _MEDIA_REPAIR_WINDOW_SECONDS:
+        sources = await asyncio.to_thread(
+            _content_sources, site, media.id, media.user_id
+        )
+        auth_ids = list(dict.fromkeys(source.auth_id for source in sources))
+        if not auth_ids:
+            return False
+        started = _media_repairs.get(key)
+        if started is None or now - started[0] >= _MEDIA_REPAIR_WINDOW_SECONDS:
+            task = asyncio.create_task(
+                _run_repair(
+                    site, media.id, filepath_id, link_id, auth_ids, backend_manager
+                )
+            )
+            _media_repairs.pop(key, None)
+            started = _media_repairs[key] = (now, task)
+            while len(_media_repairs) > _MEDIA_REPAIR_CACHE_MAX_ENTRIES:
+                _media_repairs.popitem(last=False)
+    return not started[1].done()
+
+
+async def _check_media_file(
+    site: str,
+    media_id: int,
+    config: UltimaScraperCollectionConfig,
+    backend: BackendInstance,
+    backend_manager: BackendManager,
+) -> MediaFileCheckResponse:
+    context = await asyncio.to_thread(
+        _get_site_media_resolution_context, site, media_id
+    )
+    path = await _resolve_media_file(context, config, site)
+    if path is None:
+        return MediaFileCheckResponse(status="missing")
+    filepath_id = next(
+        (row.id for row in context.media.filepaths if Path(row.filepath) == path), None
+    )
+    check = await _checked_file(site, media_id, path, filepath_id, backend)
+    if check is None:
+        return MediaFileCheckResponse(status="missing")
+    repairing = (
+        check.status == "damaged"
+        and filepath_id is not None
+        and await _start_repair(site, context.media, filepath_id, backend_manager)
+    )
+    return MediaFileCheckResponse(
+        status=check.status,
+        damaged_at_seconds=check.damaged_at_seconds,
+        repairing=repairing,
+    )
+
+
+@router.post("/check/{site_name}/{media_id}")
+async def check_media_file(
+    site_name: str,
+    media_id: int,
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
+) -> MediaFileCheckResponse:
+    """Check the downloaded video for damage, and replace it if the site can.
+
+    Streaming hides a damaged file until the site no longer has the video, so a
+    player asks for this while it plays. A sound result is kept until the file
+    changes.
+    """
+
+    return await _check_media_file(
+        _normalized_site(site_name), media_id, config, backend, backend_manager
+    )
+
+
+# ---------------------------------------------------------------------------
+# Refresh – fetches a media item's post or message again for a new link
+# ---------------------------------------------------------------------------
+
 # A repeated request within this time gets the last answer, not another API call.
 _MEDIA_REFRESH_COOLDOWN_SECONDS = 300.0
 _MEDIA_REFRESH_TIMEOUT_SECONDS = 60.0
@@ -1368,6 +1577,8 @@ class MediaRefreshResponse(BaseModel):
     playable: bool = False
 
 
+# Holds the tasks no request waits for, so they aren't garbage collected.
+_background_checks: set[asyncio.Task[MediaFileCheckResponse]] = set()
 _media_refreshes: OrderedDict[
     tuple[str, int], tuple[float, asyncio.Task[MediaRefreshResponse]]
 ] = OrderedDict()
@@ -1434,12 +1645,15 @@ async def _refresh_media_content(
 async def refresh_media(
     site_name: str,
     media_id: int,
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
+    backend: Annotated[BackendInstance, Depends(get_backend_instance)],
     backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> MediaRefreshResponse:
     """Fetch the media's post or message from the site again and save it.
 
     For a media item that neither streams nor plays from disk. Requests for the
-    same item share one refresh, and its answer stands for five minutes.
+    same item share one refresh, and its answer stands for five minutes. With a
+    working link again, a damaged file is replaced too.
     """
 
     key = (_normalized_site(site_name), media_id)
@@ -1455,7 +1669,14 @@ async def refresh_media(
         while len(_media_refreshes) > _MEDIA_REFRESH_CACHE_MAX_ENTRIES:
             _media_refreshes.popitem(last=False)
     # Shielded: a player that goes away must not cancel it for the others.
-    return await asyncio.shield(started[1])
+    response = await asyncio.shield(started[1])
+    if response.playable:
+        repair = asyncio.create_task(
+            _check_media_file(*key, config, backend, backend_manager)
+        )
+        _background_checks.add(repair)
+        repair.add_done_callback(_background_checks.discard)
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -1521,7 +1742,7 @@ async def _generate_remote_media_thumbnail(
                 return remote_thumb_path
         return None
 
-    thumb_path = await try_candidates(_iter_remote_stream_candidates(media))
+    thumb_path = await try_candidates(iter_remote_stream_candidates(media))
     if thumb_path is not None:
         return thumb_path
 

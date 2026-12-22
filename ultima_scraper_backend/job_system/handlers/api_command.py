@@ -61,6 +61,7 @@ from ..models import (
     TaskType,
     register_task_handler,
 )
+from .media_repair import repair_media
 
 logger = logging.getLogger(__name__)
 
@@ -1099,6 +1100,7 @@ async def _get_restricted_users(
 _API_COMMAND_HANDLERS: dict[str, APICommandHandler] = {
     "refresh_profile": _refresh_profile,
     "refresh_content": _refresh_content,
+    "repair_media": repair_media,
     "invoke_method": _invoke_api_method,
     "get_authed_user": _get_authed_user,
     "get_user": _get_user,
