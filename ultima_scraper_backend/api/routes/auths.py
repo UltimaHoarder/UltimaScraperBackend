@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from sqlalchemy import Select as SQLSelect
 from sqlalchemy import func
 from sqlmodel import select
+from ultima_scraper_api.apis.onlyfans.urls import APIRoutes
 from ultima_scraper_db_archive import UserAuthModel, UserModel
 
 from ... import auth_proxy_pools
@@ -28,7 +29,7 @@ from ...config_settings_sync import ConfigVersionConflict, ConfigVersionRequired
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.helpers.user_sync import schedule_user_sync
 from ...helpers.age_verification import normalize_age_verification_state
-from ...helpers.json_values import is_dict
+from ...helpers.json_values import is_dict, is_json_object
 from ...helpers.proxy_url import resolve_proxy_target
 from ...manager import BackendManager
 from ...services.plugin_proxies import guard_proxy_assignment
@@ -907,6 +908,31 @@ async def _refresh_stored_account(
     return {"username": username, "profile_updated": profile_updated}
 
 
+class _SignInRefused(Exception):
+    """The site answered that the stored sign-in is not signed in."""
+
+
+async def _fetch_onlyfans_profile(authed: Any) -> dict[str, Any]:
+    """The account's profile as OnlyFans returns it now.
+
+    A worker's session can't answer this: one built from stored cookies keeps
+    a placeholder profile when the sign-in failed, so ``get_authed_user``
+    returns a user either way.
+    """
+    profile = await authed.auth_session.json_request(APIRoutes().me())
+    if not is_json_object(profile) or not profile:
+        raise RuntimeError("OnlyFans returned no profile")
+    error = profile.get("error")
+    if error is not None:
+        code = error.get("code") if is_json_object(error) else None
+        if code == 401:
+            raise _SignInRefused("OnlyFans refused the sign-in (HTTP 401); sign in again")
+        raise RuntimeError(f"OnlyFans answered HTTP {code}" if code else "OnlyFans could not be reached")
+    if not profile.get("isAuth"):
+        raise _SignInRefused("OnlyFans says this account is signed out; sign in again")
+    return profile
+
+
 @router.post("/{auth_id}/test", response_model=AuthTestResult)
 async def test_auth(
     auth_id: int,
@@ -985,20 +1011,15 @@ async def test_auth(
                     authed = await backend_manager.get_authed_session(site, auth_id)
                     if not authed:
                         raise RuntimeError("Authentication is unavailable")
-                    user = await authed.get_authed_user()
-                    if user is None:
-                        raise RuntimeError("No authenticated profile was returned")
-                    needs_age_verification = getattr(
-                        authed, "needs_age_verification", None
-                    )
+                    profile = await _fetch_onlyfans_profile(authed)
+                    is_age_verified = profile.get("isAgeVerified")
                     age_verification_required = (
-                        await cast(Any, needs_age_verification)()
-                        if callable(needs_age_verification)
-                        else None
-                    )
+                        is_age_verified is False
+                        and bool(profile.get("ageVerificationRequired"))
+                    ) or await authed.needs_age_verification()
                     is_age_verified, age_verification_required = (
                         normalize_age_verification_state(
-                            getattr(user, "is_age_verified", None),
+                            is_age_verified,
                             age_verification_required,
                         )
                     )
@@ -1032,10 +1053,15 @@ async def test_auth(
             except TimeoutError:
                 status = "timeout"
                 message = "Auth test timed out"
-            except Exception as auth_error:
-                logger.debug("Ignoring a failure in test_auth", exc_info=True)
+            except _SignInRefused as refusal:
                 status = "invalid"
-                message = f"Authentication failed: {auth_error}"
+                message = str(refusal)
+            except Exception as auth_error:
+                # The test didn't get an answer, which says nothing about the
+                # sign-in.
+                logger.debug("Ignoring a failure in test_auth", exc_info=True)
+                status = "error"
+                message = f"Could not check the sign-in: {auth_error}"
 
             with site_db.get_session() as session:
                 auth = session.exec(
