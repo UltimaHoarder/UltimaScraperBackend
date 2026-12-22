@@ -23,7 +23,7 @@ from aiohttp_socks import ProxyConnector
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, or_
+from sqlalchemy import ColumnElement, and_, func, or_
 from sqlalchemy.orm import selectinload
 from sqlmodel import Session, select
 from ultima_scraper_api.apis.onlyfans.classes.only_drm import DRMMedia
@@ -949,52 +949,58 @@ class _ContentSource:
 def _content_sources(site: str, media_id: int, performer_id: int) -> list[_ContentSource]:
     """Where the media can be fetched from again, best first.
 
-    A message belongs to the account it was sent to. A post is open to every
+    Performers repost media under the same id, so it can be locked in one place
+    and free in another: free and bought content comes before locked content. A
+    message belongs to the account it was sent to. A post is open to every
     subscribed account, in the order jobs pick them. Links are signed for the
     IP that fetched them, so the stream relays a link through these accounts in
     the same order as a refresh asks them for one.
     """
 
+    def is_open(content: Any) -> Any:
+        return and_(
+            or_(content.paid.is_(True), func.coalesce(content.price, 0) == 0),
+            content.deleted.is_not(True),
+        )
+
     site_db = MultiSiteDatabaseManager().get_or_create_manager(site)
-    sources: list[_ContentSource] = []
+    found: list[tuple[bool, _ContentSource]] = []
+    message, post = cast(Any, MessageModel), cast(Any, PostModel)
+    asso = cast(Any, ContentMediaAssoModel)
     with site_db.get_session() as session:
         messages = session.exec(
-            select(MessageModel.id, MessageModel.user_id, MessageModel.receiver_id)
-            .join(
-                ContentMediaAssoModel,
-                cast(Any, ContentMediaAssoModel.message_id == MessageModel.id),
-            )
-            .join(UserAuthModel, cast(Any, UserAuthModel.user_id == MessageModel.receiver_id))
-            .where(
-                ContentMediaAssoModel.media_id == media_id,
-                cast(Any, UserAuthModel.active).is_(True),
-            )
+            select(message.id, message.user_id, message.receiver_id, is_open(message))
+            .join(asso, asso.message_id == message.id)
+            .join(UserAuthModel, cast(Any, UserAuthModel.user_id) == message.receiver_id)
+            .where(asso.media_id == media_id, cast(Any, UserAuthModel.active).is_(True))
             .order_by(
-                cast(Any, MessageModel.paid).desc().nulls_last(),
-                cast(Any, MessageModel.id).desc(),
+                is_open(message).desc(),
+                message.paid.desc().nulls_last(),
+                message.id.desc(),
             )
             .limit(_MAX_CONTENT_SOURCES)
         ).all()
-        for message_id, sender_id, receiver_id in messages:
-            if receiver_id is not None:
-                sources.append(
-                    _ContentSource("message", message_id, sender_id, receiver_id)
-                )
+        found.extend(
+            (opens, _ContentSource("message", message_id, sender_id, receiver_id))
+            for message_id, sender_id, receiver_id, opens in messages
+        )
 
-        post_id = session.exec(
-            select(ContentMediaAssoModel.post_id)
-            .where(
-                ContentMediaAssoModel.media_id == media_id,
-                cast(Any, ContentMediaAssoModel.post_id).is_not(None),
+        posts = session.exec(
+            select(post.id, is_open(post))
+            .join(asso, asso.post_id == post.id)
+            .where(asso.media_id == media_id)
+            .order_by(is_open(post).desc(), post.id.desc())
+            .limit(_MAX_CONTENT_SOURCES)
+        ).all()
+        if posts:
+            subscriptions = get_subscribed_auths(session, performer_id)
+            found.extend(
+                (opens, _ContentSource("post", post_id, performer_id, subscription.auth_id))
+                for post_id, opens in posts
+                for subscription in subscriptions
             )
-            .order_by(cast(Any, ContentMediaAssoModel.post_id).desc())
-            .limit(1)
-        ).first()
-        if post_id is not None:
-            sources.extend(
-                _ContentSource("post", post_id, performer_id, subscription.auth_id)
-                for subscription in get_subscribed_auths(session, performer_id)
-            )
+    found.sort(key=lambda item: not item[0])
+    sources = [source for _opens, source in found]
     return list(dict.fromkeys(sources))[:_MAX_CONTENT_SOURCES]
 
 
