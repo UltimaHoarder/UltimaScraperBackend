@@ -370,6 +370,70 @@ async def _refresh_profile(
     return await asyncio.wait_for(fetch(), timeout=PROFILE_REFRESH_WORKER_TIMEOUT_SECONDS)
 
 
+async def _refresh_content(
+    authed: auth_types,
+    context: TaskRunContext,
+    args: dict[str, Any],
+) -> dict[str, Any]:
+    """Fetch one post or message again and save it, with its new media links.
+
+    Nothing is saved when this account can't open the requested media: that
+    would replace the links and paid state another account's scrape stored.
+    """
+    from ...database.write_executor import serialize_content_write_item
+    from .scrape.content import save_content_to_db
+
+    kind = str(args["kind"])
+    content_id = int(args["content_id"])
+    performer_id = int(args["performer_id"])
+    media_id = int(args["media_id"])
+    site = str(context.site or "").strip().lower()
+    account: Any = authed.user
+    database_writes = context.database_writes
+    if database_writes is None:
+        raise RuntimeError("refresh_content requires the database writer")
+
+    content: Any
+    if kind == "post":
+        content = await account.get_post(content_id)
+    elif kind != "message":
+        raise ValueError(f"Can't refresh content of kind {kind!r}")
+    elif site == "fansly":
+        performer: Any = await _invoke_auth_method(authed, "get_user", performer_id)
+        content = await performer.get_message_by_id(content_id) if performer else None
+    else:
+        content = await account.get_message_by_id(
+            user_id=performer_id, message_id=content_id
+        )
+    if content is None or not getattr(content, "media", None):
+        return {"saved": False, "has_link": False}
+
+    auth_id = int(account.id)
+    item = serialize_content_write_item(
+        content,
+        content_type=kind,
+        user_id=performer_id,
+        auth_user_id=auth_id,
+        record_bought_content=False,
+    )
+    media = next((m for m in item["media"] if int(m["id"]) == media_id), None)
+    if media is None or not (media["url"] or media["drm"]):
+        return {"saved": False, "has_link": False}
+
+    saved, errors = await save_content_to_db(
+        [content],
+        performer_id,
+        kind,
+        worker_id=context.worker_id,
+        auth_user_id=auth_id,
+        database_writes=database_writes,
+        site=site,
+    )
+    if not saved:
+        raise RuntimeError(f"Could not save {kind} {content_id}: {'; '.join(errors)}")
+    return {"saved": True, "has_link": bool(media["url"])}
+
+
 async def _invoke_api_method(
     authed: auth_types,
     context: TaskRunContext,
@@ -1034,6 +1098,7 @@ async def _get_restricted_users(
 # Command routing table
 _API_COMMAND_HANDLERS: dict[str, APICommandHandler] = {
     "refresh_profile": _refresh_profile,
+    "refresh_content": _refresh_content,
     "invoke_method": _invoke_api_method,
     "get_authed_user": _get_authed_user,
     "get_user": _get_user,

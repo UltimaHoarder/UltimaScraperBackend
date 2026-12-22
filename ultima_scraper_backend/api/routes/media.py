@@ -15,12 +15,12 @@ from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, SupportsInt, cast
+from typing import Annotated, Any, Literal, SupportsInt, cast
 from urllib.parse import urlparse
 
 import aiohttp
 from aiohttp_socks import ProxyConnector
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import ColumnElement, or_
@@ -41,6 +41,7 @@ from ultima_scraper_db_archive import (
     MessageModel,
     PostModel,
     UserAliasModel,
+    UserAuthModel,
     UserModel,
 )
 from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgres_site import (
@@ -49,6 +50,7 @@ from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgr
 
 from ...config import UltimaScraperCollectionConfig
 from ...database.factory import MultiSiteDatabaseManager
+from ...job_system.subscription_validation import get_subscribed_auths
 from ...manager import AccountRequestContext, BackendManager
 from ...models.backend import BackendInstance
 from ...security import validate_outbound_url
@@ -927,6 +929,94 @@ def _get_site_media_resolution_context(
     return _get_media_resolution_context(site_db, media_id)
 
 
+# Accounts tried for one media item, by the stream and by a refresh alike.
+_MAX_CONTENT_SOURCES = 3
+
+
+@dataclass(frozen=True)
+class _ContentSource:
+    """A post or message that holds a media item, and an account that sees it."""
+
+    kind: str
+    content_id: int
+    performer_id: int
+    auth_id: int
+
+
+def _content_sources(site: str, media_id: int, performer_id: int) -> list[_ContentSource]:
+    """Where the media can be fetched from again, best first.
+
+    A message belongs to the account it was sent to. A post is open to every
+    subscribed account, in the order jobs pick them. Links are signed for the
+    IP that fetched them, so the stream relays a link through these accounts in
+    the same order as a refresh asks them for one.
+    """
+
+    site_db = MultiSiteDatabaseManager().get_or_create_manager(site)
+    sources: list[_ContentSource] = []
+    with site_db.get_session() as session:
+        messages = session.exec(
+            select(MessageModel.id, MessageModel.user_id, MessageModel.receiver_id)
+            .join(
+                ContentMediaAssoModel,
+                cast(Any, ContentMediaAssoModel.message_id == MessageModel.id),
+            )
+            .join(UserAuthModel, cast(Any, UserAuthModel.user_id == MessageModel.receiver_id))
+            .where(
+                ContentMediaAssoModel.media_id == media_id,
+                cast(Any, UserAuthModel.active).is_(True),
+            )
+            .order_by(
+                cast(Any, MessageModel.paid).desc().nulls_last(),
+                cast(Any, MessageModel.id).desc(),
+            )
+            .limit(_MAX_CONTENT_SOURCES)
+        ).all()
+        for message_id, sender_id, receiver_id in messages:
+            sources.append(_ContentSource("message", message_id, sender_id, receiver_id))
+
+        post_id = session.exec(
+            select(ContentMediaAssoModel.post_id)
+            .where(
+                ContentMediaAssoModel.media_id == media_id,
+                cast(Any, ContentMediaAssoModel.post_id).is_not(None),
+            )
+            .order_by(cast(Any, ContentMediaAssoModel.post_id).desc())
+            .limit(1)
+        ).first()
+        if post_id is not None:
+            sources.extend(
+                _ContentSource("post", post_id, performer_id, subscription.auth_id)
+                for subscription in get_subscribed_auths(session, performer_id)
+            )
+    return list(dict.fromkeys(sources))[:_MAX_CONTENT_SOURCES]
+
+
+async def _playable_remote_candidates(
+    site: str, media: Any
+) -> list[_RemoteStreamCandidate]:
+    """Unexpired links for the media, each with the accounts to relay it through."""
+
+    candidates = _iter_remote_stream_candidates(media)
+    if not candidates:
+        return []
+    media_url = str(getattr(media, "url", None) or "").strip()
+    expanded: list[_RemoteStreamCandidate] = []
+    for candidate in candidates:
+        if candidate.url == media_url:
+            # media.url doesn't record which account fetched it.
+            sources = await asyncio.to_thread(
+                _content_sources, site, media.id, media.user_id
+            )
+            expanded.extend(
+                _RemoteStreamCandidate(url=candidate.url, auth_id=auth_id)
+                for auth_id in dict.fromkeys(source.auth_id for source in sources)
+                if auth_id != candidate.auth_id
+            )
+        expanded.append(candidate)
+    return expanded
+
+
 async def _resolve_stored_media_file(
     context: _MediaResolutionContext,
     config: UltimaScraperCollectionConfig,
@@ -1155,14 +1245,27 @@ async def stream_local_media(
         bool,
         Query(description="Serve only a file on disk; 404 instead of fetching it from the site"),
     ] = False,
+    remote_only: Annotated[
+        bool,
+        Query(description="Stream only from the site; 404 instead of serving a file on disk"),
+    ] = False,
+    range_header: Annotated[str | None, Header(alias="Range")] = None,
 ) -> FileResponse | StreamingResponse:
-    """Stream a downloaded media file from local storage.
+    """Stream a media item from the site, or from disk when the site can't serve it.
 
-    Serves an existing local file first so browsers receive the correct MIME
-    type and byte-range support needed for MP4/WebM playback. If no local
-    file can be resolved, falls back to proxying the remote ``media.url``
-    through the backend's authenticated session, unless ``local_only`` is set.
+    A stored link that hasn't expired is relayed first; the downloaded file is
+    the fallback. DRM video is the exception: the site's copy is encrypted, so
+    it is only relayed when there is no file.
+
+    A damaged file or a broken stream only shows while it plays, so a player
+    steps through the sources itself: ``remote_only``, then ``local_only``,
+    then ``POST /media/refresh`` and ``remote_only`` again.
     """
+
+    if local_only and remote_only:
+        raise HTTPException(
+            status_code=400, detail="Choose either local_only or remote_only"
+        )
 
     site = _normalized_site(site_name)
     context = await asyncio.to_thread(
@@ -1172,67 +1275,180 @@ async def stream_local_media(
     )
     media = context.media
 
-    def local_file_response(path: Path) -> FileResponse:
-        content_type, _ = mimetypes.guess_type(str(path))
+    async def relay(
+        candidates: list[_RemoteStreamCandidate],
+    ) -> StreamingResponse | None:
+        # Links are signed: log the account, never the URL.
+        for candidate in candidates:
+            try:
+                return await proxy_stream_url(
+                    candidate.url,
+                    site,
+                    backend_manager,
+                    candidate.auth_id,
+                    custom_cookies=candidate.custom_cookies,
+                    playback=True,
+                    range_header=range_header,
+                )
+            except HTTPException as exc:
+                logger.warning(
+                    "Streaming media %d through account %s failed with status %d",
+                    media_id,
+                    candidate.auth_id,
+                    exc.status_code,
+                )
+            except Exception as exc:  # noqa: BLE001 - its text can hold the signed URL
+                logger.warning(
+                    "Streaming media %d through account %s failed: %s",
+                    media_id,
+                    candidate.auth_id,
+                    type(exc).__name__,
+                )
+        return None
+
+    # Database sessions are already closed before storage/network work starts.
+    if not local_only:
+        response = await relay(await _playable_remote_candidates(site, media))
+        if response is not None:
+            return response
+        if remote_only:
+            raise HTTPException(
+                status_code=404, detail="The site has no playable link for this media"
+            )
+
+    file_path = await _resolve_stored_media_file(context, config, site)
+    if file_path is None:
+        file_path = await _resolve_configured_media_file(context, config, site)
+    if file_path is not None:
+        content_type, _ = mimetypes.guess_type(str(file_path))
         return FileResponse(
-            path=path,
+            path=file_path,
             media_type=content_type or "application/octet-stream",
-            filename=path.name,
+            filename=file_path.name,
             headers={"Cache-Control": "public, max-age=86400"},
         )
 
-    # Database session is already closed before storage/network work starts.
-    file_path = await _resolve_stored_media_file(context, config, site)
-    if file_path is not None:
-        return local_file_response(file_path)
-
-    file_path = await _resolve_configured_media_file(context, config, site)
-    if file_path is not None:
-        return local_file_response(file_path)
-
-    if local_only:
-        raise HTTPException(status_code=404, detail="File not found on disk")
-
-    remote_candidates = _iter_remote_stream_candidates(media)
-    drm_candidate = await _resolve_drm_stream_candidate(
-        None,
-        media,
-        site,
-        backend_manager,
-        primary_content=context.primary_content,
-    )
-    if drm_candidate is not None:
-        remote_candidates.append(drm_candidate)
-
-    for remote_candidate in remote_candidates:
-        try:
-            logger.info(
-                "Proxying remote media %d after filepaths lookup missed via %s",
-                media_id,
-                remote_candidate.url,
-            )
-            return await proxy_stream_url(
-                remote_candidate.url,
-                site,
-                backend_manager,
-                remote_candidate.auth_id,
-                custom_cookies=remote_candidate.custom_cookies,
-            )
-        except HTTPException as exc:
-            logger.warning(
-                "Proxy stream failed for media %d with status %d from %s; trying next fallback",
-                media_id,
-                exc.status_code,
-                remote_candidate.url,
-            )
-        except Exception:
-            logger.exception(
-                "Proxy stream failed unexpectedly for media %d from %s; trying next fallback",
-                media_id,
-                remote_candidate.url,
-            )
+    if not local_only:
+        drm_candidate = await _resolve_drm_stream_candidate(
+            None,
+            media,
+            site,
+            backend_manager,
+            primary_content=context.primary_content,
+        )
+        if drm_candidate is not None:
+            response = await relay([drm_candidate])
+            if response is not None:
+                return response
 
     raise HTTPException(status_code=404, detail="File not found on disk")
+
+
+# ---------------------------------------------------------------------------
+# Refresh – fetches a media item's post or message again for a new link
+# ---------------------------------------------------------------------------
+
+# The sites with numeric content ids whose media the relay can serve.
+_REFRESHABLE_SITES = frozenset({"onlyfans", "fansly"})
+# A repeated request within this time gets the last answer, not another API call.
+_MEDIA_REFRESH_COOLDOWN_SECONDS = 300.0
+_MEDIA_REFRESH_TIMEOUT_SECONDS = 60.0
+_MEDIA_REFRESH_CACHE_MAX_ENTRIES = 1000
+
+type MediaRefreshStatus = Literal[
+    "refreshed", "locked", "no_account", "unsupported", "failed"
+]
+
+
+class MediaRefreshResponse(BaseModel):
+    """What asking the site for the media again came to."""
+
+    status: MediaRefreshStatus
+    #: A link that can be streamed was saved.
+    playable: bool = False
+
+
+_media_refreshes: OrderedDict[
+    tuple[str, int], tuple[float, asyncio.Task[MediaRefreshResponse]]
+] = OrderedDict()
+
+
+async def _refresh_media_content(
+    site: str, media_id: int, backend_manager: BackendManager
+) -> MediaRefreshResponse:
+    if site not in _REFRESHABLE_SITES:
+        return MediaRefreshResponse(status="unsupported")
+
+    context = await asyncio.to_thread(
+        _get_site_media_resolution_context, site, media_id
+    )
+    sources = await asyncio.to_thread(
+        _content_sources, site, media_id, context.media.user_id
+    )
+    if not sources:
+        return MediaRefreshResponse(status="no_account")
+
+    status: MediaRefreshStatus = "failed"
+    for source in sources:
+        result = await backend_manager.submit_worker_api_command(
+            site,
+            "refresh_content",
+            {
+                "kind": source.kind,
+                "content_id": source.content_id,
+                "performer_id": source.performer_id,
+                "media_id": media_id,
+            },
+            source.auth_id,
+            timeout_seconds=_MEDIA_REFRESH_TIMEOUT_SECONDS,
+        )
+        payload = result.payload or {}
+        if not result.success:
+            logger.warning(
+                "Refreshing %s %s for media %d through account %s failed",
+                source.kind,
+                source.content_id,
+                media_id,
+                source.auth_id,
+            )
+            if payload.get("pending"):
+                # The workers are busy: asking again would only queue more.
+                break
+            continue
+        if payload.get("saved"):
+            return MediaRefreshResponse(
+                status="refreshed", playable=bool(payload.get("has_link"))
+            )
+        status = "locked"
+    return MediaRefreshResponse(status=status)
+
+
+@router.post("/refresh/{site_name}/{media_id}")
+async def refresh_media(
+    site_name: str,
+    media_id: int,
+    backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
+) -> MediaRefreshResponse:
+    """Fetch the media's post or message from the site again and save it.
+
+    For a media item that neither streams nor plays from disk. Requests for the
+    same item share one refresh, and its answer stands for five minutes.
+    """
+
+    key = (_normalized_site(site_name), media_id)
+    now = time.monotonic()
+    started = _media_refreshes.get(key)
+    if started is None or now - started[0] >= _MEDIA_REFRESH_COOLDOWN_SECONDS:
+        _media_refreshes.pop(key, None)
+        started = (
+            now,
+            asyncio.create_task(_refresh_media_content(*key, backend_manager)),
+        )
+        _media_refreshes[key] = started
+        while len(_media_refreshes) > _MEDIA_REFRESH_CACHE_MAX_ENTRIES:
+            _media_refreshes.popitem(last=False)
+    # Shielded: a player that goes away must not cancel it for the others.
+    return await asyncio.shield(started[1])
 
 
 # ---------------------------------------------------------------------------
@@ -1614,6 +1830,12 @@ _DEFAULT_MEDIA_PROXY_ALLOWED_DOMAINS = [
 ]
 
 
+# How long a player waits for the site to answer before the next source, and
+# how long a started stream may go without data.
+_PLAYBACK_RESPONSE_TIMEOUT_SECONDS = 15.0
+_PLAYBACK_READ_TIMEOUT_SECONDS = 60.0
+
+
 async def proxy_stream_url(
     url: str,
     site: str,
@@ -1622,22 +1844,32 @@ async def proxy_stream_url(
     *,
     custom_cookies: str = "",
     allowed_domains: list[str] | None = None,
+    playback: bool = False,
+    range_header: str | None = None,
 ) -> StreamingResponse:
     """Stream a CDN URL using detached stored credentials and proxy settings.
 
     Reusable helper used by the ``/proxy`` endpoint and as a fallback when
     local files are not available on disk. This deliberately avoids opening a
     site API session in the control process.
+
+    ``playback`` is for a player: a video runs for as long as it is watched, so
+    only the connection and gaps in the data time out, and its size isn't
+    limited. ``range_header`` is the browser's, for seeking.
     """
     validate_outbound_url(
         url,
         allowed_domains=allowed_domains or _DEFAULT_MEDIA_PROXY_ALLOWED_DOMAINS,
     )
     request_timeout_seconds = _env_float("USR_OUTBOUND_TIMEOUT_SECONDS", 120.0)
-    max_proxy_bytes = _env_int("USR_MEDIA_PROXY_MAX_BYTES", 500 * 1024 * 1024)
+    max_proxy_bytes = (
+        None
+        if playback
+        else _env_int("USR_MEDIA_PROXY_MAX_BYTES", 500 * 1024 * 1024)
+    )
 
-    # Check cache first
-    use_cache = not custom_cookies
+    # Check cache first. Entries are whole files, so a range skips it.
+    use_cache = not custom_cookies and range_header is None
     cache_key = url
     cached = _proxy_cache.get(cache_key) if use_cache else None
     if cached is not None:
@@ -1674,7 +1906,17 @@ async def proxy_stream_url(
         else None
     )
     request_proxy = proxy_url if proxy_scheme in {"http", "https"} else None
-    timeout = aiohttp.ClientTimeout(total=request_timeout_seconds)
+    if range_header:
+        headers["Range"] = range_header
+    if playback:
+        # Byte positions must be the file's own, not a compressed copy's.
+        headers["Accept-Encoding"] = "identity"
+        request_timeout_seconds = _PLAYBACK_RESPONSE_TIMEOUT_SECONDS
+        timeout = aiohttp.ClientTimeout(
+            total=None, sock_read=_PLAYBACK_READ_TIMEOUT_SECONDS
+        )
+    else:
+        timeout = aiohttp.ClientTimeout(total=request_timeout_seconds)
     session = aiohttp.ClientSession(
         timeout=timeout,
         connector=connector,
@@ -1697,7 +1939,11 @@ async def proxy_stream_url(
             detail=f"Upstream returned {resp.status}",
         )
     content_type = resp.content_type or "application/octet-stream"
-    if resp.content_length and resp.content_length > max_proxy_bytes:
+    if (
+        max_proxy_bytes is not None
+        and resp.content_length
+        and resp.content_length > max_proxy_bytes
+    ):
         resp.close()
         await session.close()
         raise HTTPException(
@@ -1714,7 +1960,7 @@ async def proxy_stream_url(
             async for chunk in resp.content.iter_chunked(65536):
                 chunk_bytes = bytes(chunk)
                 total_bytes += len(chunk_bytes)
-                if total_bytes > max_proxy_bytes:
+                if max_proxy_bytes is not None and total_bytes > max_proxy_bytes:
                     return
                 if chunks is not None:
                     if total_bytes <= cache_threshold:
