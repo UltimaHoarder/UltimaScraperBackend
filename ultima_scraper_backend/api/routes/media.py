@@ -54,6 +54,7 @@ from ultima_scraper_db_archive.databases.ultima_archive.schemas.templates.postgr
 )
 
 from ...config import UltimaScraperCollectionConfig
+from ...database.base_manager import BaseDatabaseManager
 from ...database.factory import MultiSiteDatabaseManager
 from ...database.file_checks import load_file_check, save_file_check
 from ...database.write_queue import DatabaseWriteClient
@@ -951,7 +952,12 @@ class _ContentSource:
     auth_id: int
 
 
-def _content_sources(site: str, media_id: int, performer_id: int) -> list[_ContentSource]:
+def _content_sources(
+    site: str,
+    media_id: int,
+    performer_id: int,
+    site_db: BaseDatabaseManager | None = None,
+) -> list[_ContentSource]:
     """Where the media can be fetched from again, best first.
 
     Performers repost media under the same id, so it can be locked in one place
@@ -968,7 +974,7 @@ def _content_sources(site: str, media_id: int, performer_id: int) -> list[_Conte
             content.deleted.is_not(True),
         )
 
-    site_db = MultiSiteDatabaseManager().get_or_create_manager(site)
+    site_db = site_db or MultiSiteDatabaseManager().get_or_create_manager(site)
     found: list[tuple[bool, _ContentSource]] = []
     message, post = cast(Any, MessageModel), cast(Any, PostModel)
     asso = cast(Any, ContentMediaAssoModel)
@@ -2170,35 +2176,41 @@ _PLAYBACK_READ_TIMEOUT_SECONDS = 60.0
 # A player asks for a protected video in many small parts.
 _PLAYBACK_KEEPALIVE_SECONDS = 60.0
 _PLAYBACK_DNS_CACHE_SECONDS = 300
-_DNS_SECOND_TRY_SECONDS = 0.5
+_DNS_NEXT_TRY_SECONDS = 0.5
+_DNS_TRIES = 6
 
 
 class _PlaybackResolver(aiohttp.ThreadedResolver):
-    """Asks a second time when an answer is slow, and takes the first to arrive.
+    """Asks for IPv4 alone, and again every half second until an answer arrives.
 
-    A lost reply otherwise holds a lookup up for the system's 5 seconds or more.
+    Some DNS servers drop questions that arrive together, as those for IPv4 and
+    IPv6 do. The system asks again only after 5 seconds, and playback stops.
     """
 
     async def resolve(
         self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
     ) -> list[ResolveResult]:
-        first = asyncio.ensure_future(super().resolve(host, port, family))
-        tries = {first}
+        waiting: set[asyncio.Future[list[ResolveResult]]] = set()
         try:
-            done, _ = await asyncio.wait(tries, timeout=_DNS_SECOND_TRY_SECONDS)
-            if not done:
-                tries.add(asyncio.ensure_future(super().resolve(host, port, family)))
-            while True:
+            for _ in range(_DNS_TRIES):
+                waiting.add(
+                    asyncio.ensure_future(super().resolve(host, port, socket.AF_INET))
+                )
                 done, waiting = await asyncio.wait(
-                    tries, return_when=asyncio.FIRST_COMPLETED
+                    waiting,
+                    timeout=_DNS_NEXT_TRY_SECONDS,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
                 for task in done:
-                    if task.exception() is None or not waiting:
+                    if task.exception() is None:
                         return task.result()
-                tries = waiting
+                if done:
+                    break
         finally:
-            for task in tries:
+            for task in waiting:
                 task.cancel()
+        # No IPv4 address: the usual way finds an IPv6 one, or says what is wrong.
+        return await super().resolve(host, port, family)
 
 
 # One per proxy, None being a direct connection. They keep connections and
@@ -2488,9 +2500,9 @@ _DRM_ACCOUNT_CACHE_MAX_ENTRIES = 1000
 def load_drm_playback_context(
     site: str,
     media_id: int,
+    site_db: BaseDatabaseManager | None = None,
 ) -> _DRMPlaybackContext:
-    db_manager = MultiSiteDatabaseManager()
-    site_db = db_manager.get_or_create_manager(site)
+    site_db = site_db or MultiSiteDatabaseManager().get_or_create_manager(site)
 
     with site_db.get_session() as session:
         stmt = (
@@ -2558,7 +2570,7 @@ def load_drm_playback_context(
     # The signature is only valid for the IP that fetched it.
     accesses = [
         _DRMAccess(source.auth_id, source.kind, source.content_id)
-        for source in _content_sources(site, media_id, performer_id)
+        for source in _content_sources(site, media_id, performer_id, site_db)
     ]
     if not accesses or preferred.auth_id is not None:
         accesses.append(preferred)

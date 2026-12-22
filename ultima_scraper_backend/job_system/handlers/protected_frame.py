@@ -14,6 +14,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ...database.usr_factory import create_usr_database_manager
 from ...helpers.thumbnails import get_or_create_remote_thumbnail
 
 if TYPE_CHECKING:
@@ -72,22 +73,28 @@ def _picture(video: Path, key: str) -> bytes | None:
     return None
 
 
+def _load_playback(site: str, media_id: int) -> Any:
+    from ...api.routes.media import load_drm_playback_context
+
+    # Workers may only read, and the API's shared connections can also write.
+    database = create_usr_database_manager(site=site, read_only=True)
+    try:
+        return load_drm_playback_context(site, media_id, database)
+    finally:
+        database.disconnect()
+
+
 async def protected_frame(
     authed: auth_types, context: TaskRunContext, args: dict[str, Any]
 ) -> dict[str, Any]:
     """Return a small PNG of the video; asks the site for one licence."""
-    from ...api.routes.media import (
-        is_protected_file_name,
-        load_drm_playback_context,
-    )
+    from ...api.routes.media import is_protected_file_name
 
     drm: Any = getattr(authed, "drm", None)
     if drm is None:
         raise RuntimeError("This account can't open protected videos")
     site = str(context.site or "").strip().lower()
-    playback = await asyncio.to_thread(
-        load_drm_playback_context, site, int(args["media_id"])
-    )
+    playback = await asyncio.to_thread(_load_playback, site, int(args["media_id"]))
     media = playback.drm_media
     media.content_type = str(args["content_type"])
     media.content_id = int(args["content_id"])
