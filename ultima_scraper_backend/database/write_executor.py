@@ -209,23 +209,13 @@ def _serialize_user_ref(value: object) -> dict[str, Any] | None:
     }
 
 
-def _thumbnail_link(media: object) -> str | None:
-    """The site's own thumbnail of a media item, or its preview image."""
-
-    files = _read_field(media, "files")
-    for name in ("thumb", "preview"):
-        link = _read_field(_read_field(files, name), "url")
-        if isinstance(link, str) and link.strip():
-            return link.strip()
-    return None
-
-
 def _serialize_media(item: object, media: object) -> dict[str, Any]:
     from ..content_persistence import (
         resolve_usapi_media_duration,
         resolve_usapi_media_size,
     )
     from ..manager import BackendManager
+    from .media_links import site_thumbnail_link
 
     media_id = BackendManager.normalise_identifier(_read_field(media, "id"))
     if media_id is None:
@@ -248,7 +238,7 @@ def _serialize_media(item: object, media: object) -> dict[str, Any]:
         "created_at": created_at.isoformat() if created_at else None,
         "drm": has_drm,
         "drm_payload": _json_value(drm_payload),
-        "thumbnail_url": _thumbnail_link(media) if has_drm else None,
+        "thumbnail_url": site_thumbnail_link(media) if has_drm else None,
     }
 
 

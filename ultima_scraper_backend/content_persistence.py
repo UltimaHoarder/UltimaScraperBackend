@@ -70,7 +70,7 @@ def resolve_usapi_media_duration(media_item: object) -> float | None:
     return duration if math.isfinite(duration) and duration > 0 else None
 
 
-def _policy_expiry(policy: str | None) -> datetime | None:
+def policy_expiry(policy: str | None) -> datetime | None:
     """When a signed link stops working, or ``None`` if its policy doesn't say."""
 
     if not policy:
@@ -503,6 +503,7 @@ class ContentPersistenceMixin:
         from ultima_scraper_db_archive import DRMManifestModel
         from ultima_scraper_db_archive import MediaModel as DBMediaModel
 
+        from .database.media_links import save_account_links
         from .database.write_queue import positive_int_env
 
         if (
@@ -531,16 +532,6 @@ class ContentPersistenceMixin:
             f"SELECT 1 FROM content_media_asso WHERE {content_column} = :content_id "
             "AND media_id = incoming.media_id) ORDER BY incoming.ordinal "
             f"ON CONFLICT ({content_column}, media_id) DO NOTHING"
-        )
-        # Links are signed for the account that fetched them. Only a protected
-        # video can't be asked for again cheaply, so only its links are kept.
-        account_link_statement = text(
-            "INSERT INTO media_urls (media_id, auth_id, url, thumbnail_url, expires_at) "
-            "SELECT :media_id, users.id, :url, :thumbnail_url, "
-            "CAST(:expires_at AS timestamptz) FROM users WHERE users.id = :auth_id "
-            "ON CONFLICT (media_id, auth_id) DO UPDATE SET url = excluded.url, "
-            "thumbnail_url = COALESCE(excluded.thumbnail_url, media_urls.thumbnail_url), "
-            "expires_at = excluded.expires_at, updated_at = now()"
         )
         preview_media_ids = self._extract_preview_media_ids(content)
 
@@ -629,14 +620,15 @@ class ContentPersistenceMixin:
 
                     if has_drm:
                         manifest_updates[media_id] = drm_payload
-                        if media_url and auth_user_id is not None:
+                        link = media_url or drm_payload.get("dash_manifest")
+                        if link and auth_user_id is not None:
                             account_links.append(
                                 {
                                     "media_id": int(media_id),
                                     "auth_id": int(auth_user_id),
-                                    "url": media_url,
+                                    "url": link,
                                     "thumbnail_url": getattr(media, "thumbnail_url", None),
-                                    "expires_at": _policy_expiry(drm_payload.get("dash_policy")),
+                                    "expires_at": policy_expiry(drm_payload.get("dash_policy")),
                                 }
                             )
                     saved_ids.append(media_id)
@@ -661,8 +653,7 @@ class ContentPersistenceMixin:
                                 setattr(existing_manifest, name, value)
                             existing_manifest.updated_at = utcnow()
                             session.add(existing_manifest)
-                if account_links:
-                    session.execute(account_link_statement, account_links).close()
+                save_account_links(session, account_links)
                 if saved_ids:
                     # The anti-join avoids sequence churn on rescrapes; the
                     # unique constraint still handles an overlapping writer.

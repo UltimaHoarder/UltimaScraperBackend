@@ -42,8 +42,9 @@ from ultima_scraper_db_archive import (
     UserProfileMediaModel,
 )
 
-from ...content_persistence import resolve_usapi_media_size
+from ...content_persistence import policy_expiry, resolve_usapi_media_size
 from ...database.helpers.user_sync import schedule_user_sync
+from ...database.media_links import save_account_links, site_thumbnail_link
 from ...helpers.background_tasks import spawn_background_task
 from ...helpers.json_values import is_dict
 from ...manager import BackendManager
@@ -363,6 +364,7 @@ def _save_message_to_db(
                     author_id,
                     site=site,
                     authoritative_created_at=created_at,
+                    auth_id=auth_id,
                 )
 
             session.commit()
@@ -385,6 +387,7 @@ def _save_media_to_db(
     *,
     site: str,
     authoritative_created_at: datetime | None,
+    auth_id: int,
 ) -> None:
     """Save a media item and its content association to the database.
 
@@ -393,6 +396,7 @@ def _save_media_to_db(
         media: Media object from USAPI
         message_id: Parent message ID
         user_id: User who owns the media
+        auth_id: The account whose links the media carries
     """
     media_id = getattr(media, "id", None)
     if not media_id:
@@ -522,6 +526,19 @@ def _save_media_to_db(
             existing_manifest.hls_key_pair_id = drm.hls.key_pair_id
             existing_manifest.hls_policy = drm.hls.policy
             existing_manifest.hls_signature = drm.hls.signature
+        session.flush()
+        save_account_links(
+            session,
+            [
+                {
+                    "media_id": int(media_id),
+                    "auth_id": auth_id,
+                    "url": drm.dash.manifest_url,
+                    "thumbnail_url": site_thumbnail_link(media),
+                    "expires_at": policy_expiry(drm.dash.policy),
+                }
+            ],
+        )
 
     # Create content-media association if not exists
     existing_asso = session.exec(
@@ -1031,15 +1048,16 @@ def _get_messages_from_db(
                         Path(fp.filepath).exists() for fp in filepaths if not fp.preview
                     )
 
-                    # Build local_url fallback for DRM or missing-URL media
+                    # A protected video plays from the site too, unless it is
+                    # still locked behind a price.
+                    can_stream = has_local or (m.drm and not msg_is_locked)
                     local_url: str | None = None
-                    if (m.drm or (can_view and not m.url)) and has_local:
+                    if (m.drm or (can_view and not m.url)) and can_stream:
                         local_url = f"/api/v1/media/stream/{site_name}/{m.id}"
 
-                    # Build thumb_url — serve a thumbnail for any media
-                    # that has a downloaded file on disk
+                    # A saved file and a protected video can have a thumbnail.
                     thumb_url: str | None = None
-                    if has_local:
+                    if can_stream:
                         thumb_url = f"/api/v1/media/thumbnail/{site_name}/{m.id}"
 
                     media_items.append(

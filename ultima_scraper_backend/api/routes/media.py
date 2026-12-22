@@ -1239,15 +1239,10 @@ async def _remote_thumbnail_source_is_reachable(
             timeout=_REMOTE_THUMBNAIL_PROBE_TIMEOUT_SECONDS,
         )
     except (TimeoutError, HTTPException):
+        logger.info("Checking a remote thumbnail source timed out")
+    except Exception as exc:  # noqa: BLE001 - its text can hold the signed URL
         logger.info(
-            "Remote thumbnail HEAD probe failed for %s",
-            candidate.url,
-        )
-    except Exception:
-        logger.debug(
-            "Remote thumbnail HEAD probe raised for %s",
-            candidate.url,
-            exc_info=True,
+            "Checking a remote thumbnail source failed: %s", type(exc).__name__
         )
     return False
 
@@ -1855,9 +1850,8 @@ async def _generate_remote_media_thumbnail(
         thumbnails_dir=thumbnails_dir,
         backend_manager=backend_manager,
     )
-    if thumb_path is None and not getattr(media, "drm", False):
-        # A protected video's link is a manifest, which FFmpeg can't open.
-        thumb_path = await try_candidates(iter_remote_stream_candidates(media))
+    if thumb_path is None:
+        thumb_path = await try_candidates(await _playable_remote_candidates(site, media))
     if thumb_path is not None:
         return thumb_path
 
@@ -1949,7 +1943,7 @@ async def get_media_thumbnail(
             headers={"Cache-Control": "public, max-age=604800"},
         )
 
-    if remote_only:
+    if not local_only:
         # Polls for deferred work never touch the database or wait behind
         # FFmpeg. This keeps same-origin browser connections free for paging.
         remote_thumb_path = get_remote_thumbnail_path(cache_key, thumbnails_dir)
@@ -1957,6 +1951,7 @@ async def get_media_thumbnail(
             _remote_thumbnail_failures.pop(cache_key, None)
             return thumbnail_response(remote_thumb_path)
 
+    if remote_only:
         now = time.monotonic()
         _prune_remote_thumbnail_failures(now)
         failure_until = _remote_thumbnail_failures.get(cache_key)
