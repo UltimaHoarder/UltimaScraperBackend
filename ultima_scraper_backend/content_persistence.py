@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, SupportsInt, cast
 
 from sqlmodel import Session, select
 from ultima_scraper_api import content_types
+from ultima_scraper_api.helpers.url_diagnostics import decode_cloudfront_policy
 from ultima_scraper_db_archive import UserModel, utcnow
 
 from ultima_scraper_backend.helpers.json_values import (
@@ -67,6 +68,18 @@ def resolve_usapi_media_duration(media_item: object) -> float | None:
     except (TypeError, ValueError):
         return None
     return duration if math.isfinite(duration) and duration > 0 else None
+
+
+def _policy_expiry(policy: str | None) -> datetime | None:
+    """When a signed link stops working, or ``None`` if its policy doesn't say."""
+
+    if not policy:
+        return None
+    try:
+        return decode_cloudfront_policy(policy).expires_at
+    except (ValueError, AttributeError):
+        # Another site's token rather than a CloudFront policy.
+        return None
 
 
 class ContentPersistenceMixin:
@@ -477,6 +490,7 @@ class ContentPersistenceMixin:
         content_type: str,
         *,
         site: str = "onlyfans",
+        auth_user_id: int | None = None,
         batch_size: int | None = None,
     ) -> int:
         """Persist bounded media batches, isolating failures by individual retry."""
@@ -518,11 +532,22 @@ class ContentPersistenceMixin:
             "AND media_id = incoming.media_id) ORDER BY incoming.ordinal "
             f"ON CONFLICT ({content_column}, media_id) DO NOTHING"
         )
+        # Links are signed for the account that fetched them. Only a protected
+        # video can't be asked for again cheaply, so only its links are kept.
+        account_link_statement = text(
+            "INSERT INTO media_urls (media_id, auth_id, url, thumbnail_url, expires_at) "
+            "SELECT :media_id, users.id, :url, :thumbnail_url, "
+            "CAST(:expires_at AS timestamptz) FROM users WHERE users.id = :auth_id "
+            "ON CONFLICT (media_id, auth_id) DO UPDATE SET url = excluded.url, "
+            "thumbnail_url = COALESCE(excluded.thumbnail_url, media_urls.thumbnail_url), "
+            "expires_at = excluded.expires_at, updated_at = now()"
+        )
         preview_media_ids = self._extract_preview_media_ids(content)
 
         def save_batch(batch: Sequence[Any]) -> int:
             saved_ids: list[int] = []
             manifest_updates: dict[int, dict[str, str]] = {}
+            account_links: list[dict[str, Any]] = []
             with session.begin_nested():
                 ids = [media.id for media in batch if media.id]
                 # Repeated IDs must retain their original sequential merge
@@ -604,6 +629,16 @@ class ContentPersistenceMixin:
 
                     if has_drm:
                         manifest_updates[media_id] = drm_payload
+                        if media_url and auth_user_id is not None:
+                            account_links.append(
+                                {
+                                    "media_id": int(media_id),
+                                    "auth_id": int(auth_user_id),
+                                    "url": media_url,
+                                    "thumbnail_url": getattr(media, "thumbnail_url", None),
+                                    "expires_at": _policy_expiry(drm_payload.get("dash_policy")),
+                                }
+                            )
                     saved_ids.append(media_id)
 
                 session.flush()
@@ -626,6 +661,8 @@ class ContentPersistenceMixin:
                                 setattr(existing_manifest, name, value)
                             existing_manifest.updated_at = utcnow()
                             session.add(existing_manifest)
+                if account_links:
+                    session.execute(account_link_statement, account_links).close()
                 if saved_ids:
                     # The anti-join avoids sequence churn on rescrapes; the
                     # unique constraint still handles an overlapping writer.
@@ -831,6 +868,7 @@ class ContentPersistenceMixin:
                             linked_post_id,
                             "post",
                             site=site,
+                            auth_user_id=buyer_user_id,
                         )
                         _save_post_mentions(session, linked_post_id, linked_content)
 
@@ -936,6 +974,7 @@ class ContentPersistenceMixin:
                             content.id,
                             "post",
                             site=site,
+                            auth_user_id=buyer_user_id,
                         )
                         _save_post_mentions(session, content.id)
                         _save_linked_posts(session, content.id)
@@ -971,6 +1010,7 @@ class ContentPersistenceMixin:
                         content.id,
                         "post",
                         site=site,
+                        auth_user_id=buyer_user_id,
                     )
                     _save_post_mentions(session, content.id)
                     _save_linked_posts(session, content.id)
@@ -1081,6 +1121,7 @@ class ContentPersistenceMixin:
                             content.id,
                             "message",
                             site=site,
+                            auth_user_id=buyer_user_id,
                         )
                         _persist(session)
                         _save_bought_content_link(session)
@@ -1116,6 +1157,7 @@ class ContentPersistenceMixin:
                         content.id,
                         "message",
                         site=site,
+                        auth_user_id=buyer_user_id,
                     )
                     _persist(session)
                     _save_bought_content_link(session)
@@ -1149,6 +1191,7 @@ class ContentPersistenceMixin:
                             content.id,
                             "story",
                             site=site,
+                            auth_user_id=buyer_user_id,
                         )
                         _persist(session)
 
@@ -1177,6 +1220,7 @@ class ContentPersistenceMixin:
                         content.id,
                         "story",
                         site=site,
+                        auth_user_id=buyer_user_id,
                     )
                     _persist(session)
 

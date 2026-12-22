@@ -188,8 +188,13 @@ def get_or_create_remote_thumbnail(
     user_agent: str = "",
     authorization: str = "",
     proxy_url: str | None = None,
+    decryption_key: str = "",
 ) -> Path | None:
-    """Generate a stable cached thumbnail directly from a remote media URL."""
+    """Generate a stable cached thumbnail directly from a remote media URL.
+
+    ``source_url`` may also be the path of a file fetched for this. A protected
+    video needs its ``decryption_key``, in hexadecimal and without the key ID.
+    """
 
     out = get_remote_thumbnail_path(cache_key, thumbnails_dir)
     if out.exists():
@@ -230,6 +235,8 @@ def get_or_create_remote_thumbnail(
                 request_headers.append(f"Authorization: {authorization}\r\n")
             if request_headers:
                 cmd += ["-headers", "".join(request_headers)]
+            if decryption_key:
+                cmd += ["-decryption_key", decryption_key]
             cmd += [
                 "-i",
                 source_url,
@@ -271,6 +278,53 @@ def get_or_create_remote_thumbnail(
     finally:
         if temporary_out is not None:
             temporary_out.unlink(missing_ok=True)
+
+
+def save_remote_thumbnail(picture: bytes, cache_key: str, thumbnails_dir: Path) -> Path:
+    """Store a finished PNG where :func:`get_remote_thumbnail_path` looks for it."""
+
+    out = get_remote_thumbnail_path(cache_key, thumbnails_dir)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    temporary_out = _temporary_thumbnail_path(out)
+    try:
+        temporary_out.write_bytes(picture)
+        temporary_out.replace(out)
+    finally:
+        temporary_out.unlink(missing_ok=True)
+    return out
+
+
+# Each try asks the site for a licence, so a failed one isn't soon repeated.
+_PROTECTED_RETRY_SECONDS = 24 * 60 * 60
+
+
+def claim_protected_thumbnail(cache_key: str, thumbnails_dir: Path) -> bool:
+    """True for the one caller that may make a protected video's thumbnail now.
+
+    The claim is a file, so that every API process and a restarted one see it.
+    """
+
+    claim = get_remote_thumbnail_path(cache_key, thumbnails_dir).with_suffix(".tried")
+    claim.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if time.time() - claim.stat().st_mtime < _PROTECTED_RETRY_SECONDS:
+            return False
+        claim.unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
+    try:
+        claim.touch(exist_ok=False)
+    except FileExistsError:
+        return False
+    return True
+
+
+def release_protected_thumbnail(cache_key: str, thumbnails_dir: Path) -> None:
+    """Drop the claim once the thumbnail exists."""
+
+    get_remote_thumbnail_path(cache_key, thumbnails_dir).with_suffix(".tried").unlink(
+        missing_ok=True
+    )
 
 
 def get_remote_thumbnail_path(cache_key: str, thumbnails_dir: Path) -> Path:

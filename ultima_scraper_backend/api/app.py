@@ -553,6 +553,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
             logger.info("Redis log subscriber task stopped")
 
         logger.info("Shutting down FastAPI application...")
+        await media.close_playback_sessions()
         await shutdown_backend()
         logger.info("Backend shutdown complete")
         logger.info("fastapi_control shutting down")

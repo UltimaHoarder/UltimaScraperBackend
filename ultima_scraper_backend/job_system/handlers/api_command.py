@@ -64,6 +64,7 @@ from ..models import (
     register_task_handler,
 )
 from .media_repair import repair_media
+from .protected_frame import protected_frame
 
 logger = logging.getLogger(__name__)
 
@@ -1110,6 +1111,7 @@ _API_COMMAND_HANDLERS: dict[str, APICommandHandler] = {
     "refresh_profile": _refresh_profile,
     "refresh_content": _refresh_content,
     "repair_media": repair_media,
+    "protected_frame": protected_frame,
     "invoke_method": _invoke_api_method,
     "get_authed_user": _get_authed_user,
     "get_user": _get_user,

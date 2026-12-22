@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
 import hashlib
 import json
 import logging
 import mimetypes
 import os
 import re
+import socket
+import tempfile
 import time
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, Iterable
@@ -19,6 +23,7 @@ from typing import Annotated, Any, Literal, SupportsInt, cast
 from urllib.parse import urlparse
 
 import aiohttp
+from aiohttp.abc import ResolveResult
 from aiohttp_socks import ProxyConnector
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
@@ -1552,6 +1557,28 @@ async def _check_media_file(
     )
 
 
+class MediaSourceResponse(BaseModel):
+    """What is on record about a media item; the disk and the site aren't asked."""
+
+    #: The site's copy is protected: it plays through the DRM routes.
+    drm: bool
+    #: A downloaded file is on record.
+    saved: bool
+
+
+@router.get("/source/{site_name}/{media_id}")
+async def get_media_source(site_name: str, media_id: int) -> MediaSourceResponse:
+    """Tell a player which source to try first."""
+
+    context = await asyncio.to_thread(
+        _get_site_media_resolution_context, _normalized_site(site_name), media_id
+    )
+    return MediaSourceResponse(
+        drm=bool(getattr(context.media, "drm", False)),
+        saved=any(not row.preview for row in context.media.filepaths),
+    )
+
+
 @router.post("/check/{site_name}/{media_id}")
 async def check_media_file(
     site_name: str,
@@ -1701,10 +1728,66 @@ async def refresh_media(
 # ---------------------------------------------------------------------------
 
 from ...helpers.thumbnails import (
+    claim_protected_thumbnail,
     get_or_create_remote_thumbnail,
     get_or_create_thumbnail,
     get_remote_thumbnail_path,
+    release_protected_thumbnail,
+    save_remote_thumbnail,
 )
+
+_MAX_SITE_THUMBNAIL_BYTES = 20 * 1024 * 1024
+
+
+def _thumbnails_directory(config: UltimaScraperCollectionConfig) -> Path:
+    configured = getattr(config.settings, "thumbnails_directory", None)
+    return Path(configured) if configured else Path.home() / ".cache" / "thumbnails"
+
+
+async def _save_site_thumbnail(
+    media: Any,
+    *,
+    site: str,
+    media_id: int,
+    thumbnails_dir: Path,
+    backend_manager: BackendManager,
+) -> Path | None:
+    """Fetch the site's own thumbnail through the account its link is for."""
+
+    for record in getattr(media, "media_urls", []) or []:
+        link = getattr(record, "thumbnail_url", None)
+        if not _is_url_usable(link):
+            continue
+        try:
+            response = await proxy_stream_url(
+                str(link), site, backend_manager, _coerce_int(record.auth_id), playback=True
+            )
+            picture = bytearray()
+            async with contextlib.aclosing(cast(Any, response.body_iterator)) as chunks:
+                async for chunk in chunks:
+                    picture += chunk
+                    if len(picture) > _MAX_SITE_THUMBNAIL_BYTES:
+                        raise ValueError("too large")
+        except Exception as exc:  # noqa: BLE001 - its text can hold the signed URL
+            logger.warning(
+                "Fetching the site's thumbnail of media %d failed: %s",
+                media_id,
+                getattr(exc, "status_code", None) or type(exc).__name__,
+            )
+            continue
+        with tempfile.NamedTemporaryFile(prefix="usr-thumbnail-") as file:
+            file.write(picture)
+            file.flush()
+            async with _thumbnail_generation_slots:
+                path = await asyncio.to_thread(
+                    get_or_create_remote_thumbnail,
+                    file.name,
+                    f"{site}:{media_id}",
+                    thumbnails_dir,
+                )
+        if path is not None:
+            return path
+    return None
 
 
 async def _generate_remote_media_thumbnail(
@@ -1759,7 +1842,16 @@ async def _generate_remote_media_thumbnail(
                 return remote_thumb_path
         return None
 
-    thumb_path = await try_candidates(iter_remote_stream_candidates(media))
+    thumb_path = await _save_site_thumbnail(
+        media,
+        site=site,
+        media_id=media_id,
+        thumbnails_dir=thumbnails_dir,
+        backend_manager=backend_manager,
+    )
+    if thumb_path is None and not getattr(media, "drm", False):
+        # A protected video's link is a manifest, which FFmpeg can't open.
+        thumb_path = await try_candidates(iter_remote_stream_candidates(media))
     if thumb_path is not None:
         return thumb_path
 
@@ -1839,11 +1931,7 @@ async def get_media_thumbnail(
         )
     site = _normalized_site(site_name)
 
-    # Resolve thumbnails directory from config
-    thumbnails_dir: Path = Path.home() / ".cache" / "thumbnails"
-    configured = getattr(config.settings, "thumbnails_directory", None)
-    if configured:
-        thumbnails_dir = Path(configured)
+    thumbnails_dir = _thumbnails_directory(config)
 
     cache_key = f"{site}:{media_id}"
 
@@ -2079,6 +2167,77 @@ _DEFAULT_MEDIA_PROXY_ALLOWED_DOMAINS = [
 # how long a started stream may go without data.
 _PLAYBACK_RESPONSE_TIMEOUT_SECONDS = 15.0
 _PLAYBACK_READ_TIMEOUT_SECONDS = 60.0
+# A player asks for a protected video in many small parts.
+_PLAYBACK_KEEPALIVE_SECONDS = 60.0
+_PLAYBACK_DNS_CACHE_SECONDS = 300
+_DNS_SECOND_TRY_SECONDS = 0.5
+
+
+class _PlaybackResolver(aiohttp.ThreadedResolver):
+    """Asks a second time when an answer is slow, and takes the first to arrive.
+
+    A lost reply otherwise holds a lookup up for the system's 5 seconds or more.
+    """
+
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> list[ResolveResult]:
+        first = asyncio.ensure_future(super().resolve(host, port, family))
+        tries = {first}
+        try:
+            done, _ = await asyncio.wait(tries, timeout=_DNS_SECOND_TRY_SECONDS)
+            if not done:
+                tries.add(asyncio.ensure_future(super().resolve(host, port, family)))
+            while True:
+                done, waiting = await asyncio.wait(
+                    tries, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    if task.exception() is None or not waiting:
+                        return task.result()
+                tries = waiting
+        finally:
+            for task in tries:
+                task.cancel()
+
+
+# One per proxy, None being a direct connection. They keep connections and
+# lookups for the next part, and no cookies: every request sends its account's.
+_playback_sessions: dict[str | None, aiohttp.ClientSession] = {}
+
+
+def _playback_session(proxy_url: str | None) -> aiohttp.ClientSession:
+    session = _playback_sessions.get(proxy_url)
+    if session is None or session.closed:
+        socks = proxy_url and urlparse(proxy_url).scheme.lower().startswith("socks")
+        connector = (
+            ProxyConnector.from_url(
+                proxy_url, keepalive_timeout=_PLAYBACK_KEEPALIVE_SECONDS
+            )
+            if proxy_url and socks
+            else aiohttp.TCPConnector(
+                resolver=_PlaybackResolver(),
+                ttl_dns_cache=_PLAYBACK_DNS_CACHE_SECONDS,
+                keepalive_timeout=_PLAYBACK_KEEPALIVE_SECONDS,
+            )
+        )
+        session = _playback_sessions[proxy_url] = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(
+                total=None, sock_read=_PLAYBACK_READ_TIMEOUT_SECONDS
+            ),
+            connector=connector,
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trust_env=False,
+        )
+    return session
+
+
+async def close_playback_sessions() -> None:
+    """Close the connections kept for playback; for shutdown."""
+
+    while _playback_sessions:
+        _, session = _playback_sessions.popitem()
+        await session.close()
 
 
 async def proxy_stream_url(
@@ -2145,11 +2304,6 @@ async def proxy_stream_url(
 
     proxy_url = request_context.proxy_url
     proxy_scheme = urlparse(proxy_url).scheme.lower() if proxy_url else ""
-    connector = (
-        ProxyConnector.from_url(proxy_url)
-        if proxy_url and proxy_scheme.startswith("socks")
-        else None
-    )
     request_proxy = proxy_url if proxy_scheme in {"http", "https"} else None
     if range_header:
         headers["Range"] = range_header
@@ -2157,28 +2311,40 @@ async def proxy_stream_url(
         # Byte positions must be the file's own, not a compressed copy's.
         headers["Accept-Encoding"] = "identity"
         request_timeout_seconds = _PLAYBACK_RESPONSE_TIMEOUT_SECONDS
-        timeout = aiohttp.ClientTimeout(
-            total=None, sock_read=_PLAYBACK_READ_TIMEOUT_SECONDS
-        )
+        session = _playback_session(proxy_url)
     else:
-        timeout = aiohttp.ClientTimeout(total=request_timeout_seconds)
-    session = aiohttp.ClientSession(
-        timeout=timeout,
-        connector=connector,
-        trust_env=False,
-    )
-    try:
-        resp = await asyncio.wait_for(
-            session.get(url, headers=headers, proxy=request_proxy),
-            timeout=request_timeout_seconds,
+        session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=request_timeout_seconds),
+            connector=(
+                ProxyConnector.from_url(proxy_url)
+                if proxy_url and proxy_scheme.startswith("socks")
+                else None
+            ),
+            trust_env=False,
         )
+
+    async def end_session() -> None:
+        if not playback:
+            await session.close()
+
+    async def send() -> aiohttp.ClientResponse:
+        try:
+            return await session.get(url, headers=headers, proxy=request_proxy)
+        except aiohttp.ClientConnectionError:
+            if not playback:
+                raise
+            # Nothing was sent to the player yet, so one more try is safe.
+            return await session.get(url, headers=headers, proxy=request_proxy)
+
+    try:
+        resp = await asyncio.wait_for(send(), timeout=request_timeout_seconds)
     except Exception:
-        await session.close()
+        await end_session()
         raise
 
     if resp.status not in (200, 206):
         resp.close()
-        await session.close()
+        await end_session()
         raise HTTPException(
             status_code=resp.status,
             detail=f"Upstream returned {resp.status}",
@@ -2190,7 +2356,7 @@ async def proxy_stream_url(
         and resp.content_length > max_proxy_bytes
     ):
         resp.close()
-        await session.close()
+        await end_session()
         raise HTTPException(
             status_code=413,
             detail="Upstream response exceeds size limit",
@@ -2217,7 +2383,7 @@ async def proxy_stream_url(
                 _proxy_cache.put(cache_key, content_type, b"".join(chunks))
         finally:
             resp.close()
-            await session.close()
+            await end_session()
 
     passthrough_headers = {"Cache-Control": "public, max-age=86400"}
     for header_name in ("Accept-Ranges", "Content-Length", "Content-Range", "ETag"):
@@ -2287,6 +2453,13 @@ async def proxy_media(
 #   POST /media/drm/{site}/{media_id}/license
 
 _DRM_SEGMENT_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def is_protected_file_name(name: str) -> bool:
+    """Whether a manifest's file name is safe to add to the video's folder."""
+    return _DRM_SEGMENT_FILENAME_RE.match(name) is not None
+
+
 _MAX_DRM_LICENSE_BYTES = 64 * 1024  # Widevine challenges are small (< 10 KiB).
 
 
@@ -2312,7 +2485,7 @@ _drm_accounts: OrderedDict[str, int | None] = OrderedDict()
 _DRM_ACCOUNT_CACHE_MAX_ENTRIES = 1000
 
 
-def _load_drm_playback_context_sync(
+def load_drm_playback_context(
     site: str,
     media_id: int,
 ) -> _DRMPlaybackContext:
@@ -2372,20 +2545,24 @@ def _load_drm_playback_context_sync(
         )
 
         performer_id = media.user_id
+        # The account whose link is the current one; older rows don't say.
+        fetched_by = next(
+            (row.auth_id for row in media.media_urls if row.url and row.url == media.url),
+            object(),
+        )
         preferred = _DRMAccess(
             _preferred_media_auth_id(media), content_type, content_id
         )
 
     parsed = urlparse(str(dash_manifest))
-    # The signature is only valid for the IP that fetched it, and the manifest
-    # doesn't record which account that was.
+    # The signature is only valid for the IP that fetched it.
     accesses = [
         _DRMAccess(source.auth_id, source.kind, source.content_id)
         for source in _content_sources(site, media_id, performer_id)
     ]
     if not accesses or preferred.auth_id is not None:
         accesses.append(preferred)
-    known = _drm_accounts.get(str(dash_signature), object())
+    known = _drm_accounts.get(str(dash_signature), fetched_by)
     accesses.sort(key=lambda access: access.auth_id != known)
 
     return _DRMPlaybackContext(
@@ -2403,7 +2580,7 @@ async def _load_drm_playback_context(
     media_id: int,
 ) -> _DRMPlaybackContext:
     return await asyncio.to_thread(
-        _load_drm_playback_context_sync,
+        load_drm_playback_context,
         site,
         media_id,
     )
@@ -2423,7 +2600,7 @@ def _rewrite_dash_manifest(manifest_xml: str, segment_base: str) -> str:
         # a URL scheme is left alone so the proxy never fetches an unexpected
         # path on behalf of the client.
         bare = original.split("?", 1)[0]
-        if "/" in bare or not _DRM_SEGMENT_FILENAME_RE.match(bare):
+        if "/" in bare or not is_protected_file_name(bare):
             return match.group(0)
         return f"<BaseURL>{segment_base}{bare}</BaseURL>"
 
@@ -2567,7 +2744,7 @@ async def proxy_drm_segment(
     backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> StreamingResponse:
     """Proxy a DRM media segment (encrypted MP4 range) through the auth session."""
-    if not _DRM_SEGMENT_FILENAME_RE.match(filename):
+    if not is_protected_file_name(filename):
         raise HTTPException(status_code=400, detail="Invalid segment filename")
 
     site = _normalized_site(site_name)
@@ -2582,11 +2759,78 @@ async def proxy_drm_segment(
     )
 
 
+_frame_tasks: set[asyncio.Task[None]] = set()
+
+
+async def _make_protected_thumbnail(
+    access: _DRMAccess,
+    *,
+    site: str,
+    media_id: int,
+    thumbnails_dir: Path,
+    backend_manager: BackendManager,
+) -> None:
+    """Give a protected video that is being played a thumbnail, if it has none."""
+
+    cache_key = f"{site}:{media_id}"
+    try:
+        if get_remote_thumbnail_path(cache_key, thumbnails_dir).exists():
+            return
+        context = await asyncio.to_thread(
+            _get_site_media_resolution_context, site, media_id
+        )
+
+        def has_file() -> bool:
+            return any(Path(row.filepath).is_file() for row in context.media.filepaths)
+
+        # A file on disk has its own thumbnail.
+        if await asyncio.to_thread(has_file):
+            return
+        if await _save_site_thumbnail(
+            context.media,
+            site=site,
+            media_id=media_id,
+            thumbnails_dir=thumbnails_dir,
+            backend_manager=backend_manager,
+        ):
+            return
+        if not await asyncio.to_thread(
+            claim_protected_thumbnail, cache_key, thumbnails_dir
+        ):
+            return
+        result = await backend_manager.submit_worker_api_command(
+            site,
+            "protected_frame",
+            {
+                "media_id": media_id,
+                "content_type": access.content_type,
+                "content_id": access.content_id,
+            },
+            access.auth_id,
+        )
+        if not result.success:
+            logger.warning(
+                "No thumbnail for protected media %d: %s", media_id, result.message
+            )
+            return
+        picture = base64.b64decode((result.payload or {})["png_base64"])
+        await asyncio.to_thread(
+            save_remote_thumbnail, picture, cache_key, thumbnails_dir
+        )
+        _remote_thumbnail_failures.pop(cache_key, None)
+        await asyncio.to_thread(release_protected_thumbnail, cache_key, thumbnails_dir)
+    except Exception as exc:  # noqa: BLE001 - its text can hold a signed URL
+        logger.warning(
+            "No thumbnail for protected media %d: %s", media_id, type(exc).__name__
+        )
+
+
 @router.post("/drm/{site_name}/{media_id}/license")
 async def proxy_drm_license(
     site_name: str,
     media_id: int,
     request: Request,
+    config: Annotated[UltimaScraperCollectionConfig, Depends(get_config)],
     backend_manager: Annotated[BackendManager, Depends(get_backend_manager)],
 ) -> Response:
     """Forward a Widevine license challenge from the browser CDM to OF."""
@@ -2622,6 +2866,17 @@ async def proxy_drm_license(
         )
         status = int(getattr(response, "status", 0) or 0)
         if status == 200:
+            task = asyncio.create_task(
+                _make_protected_thumbnail(
+                    access,
+                    site=site,
+                    media_id=media_id,
+                    thumbnails_dir=_thumbnails_directory(config),
+                    backend_manager=backend_manager,
+                )
+            )
+            _frame_tasks.add(task)
+            task.add_done_callback(_frame_tasks.discard)
             break
         logger.warning(
             "Licence for protected media %d through account %s failed with status %d",
