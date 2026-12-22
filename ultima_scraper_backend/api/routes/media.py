@@ -1388,6 +1388,9 @@ async def _refresh_media_content(
     if not sources:
         return MediaRefreshResponse(status="no_account")
 
+    # API processes don't share _media_refreshes: within one window they join
+    # the same worker job instead.
+    window = int(time.time() // _MEDIA_REFRESH_COOLDOWN_SECONDS)
     status: MediaRefreshStatus = "failed"
     for source in sources:
         result = await backend_manager.submit_worker_api_command(
@@ -1401,6 +1404,10 @@ async def _refresh_media_content(
             },
             source.auth_id,
             timeout_seconds=_MEDIA_REFRESH_TIMEOUT_SECONDS,
+            idempotency_key=(
+                f"content:{site}:{source.kind}:{source.content_id}:"
+                f"{media_id}:{source.auth_id}:{window}"
+            ),
         )
         payload = result.payload or {}
         if not result.success:
