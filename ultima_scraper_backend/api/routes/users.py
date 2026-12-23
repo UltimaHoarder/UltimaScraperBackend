@@ -10,14 +10,14 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import Select, and_, case, exists, func, or_
+from sqlalchemy import Select, and_, case, exists, func, or_, text
 from sqlalchemy import select as sa_select
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import ColumnElement
@@ -82,20 +82,104 @@ def _apply_identifier_filter(q: Any, search: str) -> Any:
 UserWithInfoRow = tuple[UserModel, UserInfoModel | None]
 
 
-def _created_at_order(descending: bool) -> Any:
-    """Order by creation date the way ``idx_users_created_at`` stores it.
+@dataclass(frozen=True)
+class UserSortStage:
+    """A part of the users list that one index returns already sorted."""
 
-    The column has no NULLs, but PostgreSQL only walks the index, instead of
-    sorting every user, when the NULLS placement matches too.
+    order: Any
+    where: ColumnElement[bool] | None = None
+    # Ordered by a users column, so profiles can be looked up along the way.
+    user_ordered: bool = False
+    # The rows without a value, read in ID order.
+    rest: bool = False
+    # PostgreSQL underestimates how many users match price and count filters, and
+    # then sorts them all. For these it is told to read the index in order.
+    keep_index_order: bool = False
+
+
+def user_sort_stages(
+    sort_by: str,
+    descending: bool,
+    *,
+    min_price: float | None = None,
+    min_post_count: int | None = None,
+) -> list[UserSortStage]:
+    """Split a sort into parts that PostgreSQL can read straight from an index.
+
+    Nearly every profile has no price and no posts, so only the others are
+    indexed. An ORDER BY over all of them would sort hundreds of millions of
+    rows; reading the indexed part and the rest one after the other doesn't.
+    The NULLS placement has to match the index too.
     """
-    column = col(UserModel.created_at)
-    return column.desc().nulls_last() if descending else column.asc().nulls_first()
+    by_id = col(UserModel.id).asc()
+    if sort_by in ("price", "post_count"):
+        value = col(UserInfoModel.price if sort_by == "price" else UserInfoModel.post_count)
+        minimum = min_price if sort_by == "price" else min_post_count
+        above_zero = UserSortStage(
+            value.desc() if descending else value.asc(), value > 0, keep_index_order=True
+        )
+        if minimum is not None and minimum > 0:
+            return [above_zero]
+        rest = UserSortStage(
+            by_id, or_(value <= 0, value.is_(None)), user_ordered=True, rest=True,
+            keep_index_order=True,
+        )
+        return [above_zero, rest] if descending else [rest, above_zero]
+    if sort_by == "last_checked_at":
+        checked = col(UserModel.last_checked_at)
+        # The same order as last_checked_at itself once the empty ones are out.
+        indexed = func.coalesce(checked, UserModel.updated_at)
+        return [
+            UserSortStage(
+                indexed.desc().nulls_last() if descending else indexed.asc().nulls_first(),
+                checked.is_not(None),
+                user_ordered=True,
+                keep_index_order=True,
+            ),
+            UserSortStage(by_id, checked.is_(None), user_ordered=True, rest=True),
+        ]
+    if sort_by == "created_at":
+        created = col(UserModel.created_at)
+        order = created.desc().nulls_last() if descending else created.asc().nulls_first()
+        return [UserSortStage(order, user_ordered=True, keep_index_order=True)]
+    if sort_by == "id":
+        by_column: Any = col(UserModel.id)
+    else:
+        # idx_users_username_lower serves this ordering.
+        by_column = func.lower(UserModel.username)
+    return [
+        UserSortStage(
+            by_column.desc() if descending else by_column.asc(), user_ordered=sort_by == "id"
+        )
+    ]
 
 
-def _paginate_user_query(
+def read_staged_page[Stage, Row](
+    stages: Sequence[Stage],
+    offset: int,
+    limit: int,
+    fetch: Callable[[Stage, int, int], Sequence[Row]],
+    count: Callable[[Stage, int], int],
+) -> list[Row]:
+    """Read one page of a list made of stages that follow each other.
+
+    ``count`` returns a stage's rows, counting no further than its second argument.
+    """
+    rows: list[Row] = []
+    for index, stage in enumerate(stages):
+        found = fetch(stage, offset, limit - len(rows))
+        rows.extend(found)
+        if len(rows) >= limit or index == len(stages) - 1:
+            break
+        # The page starts in a later stage when this one ends before the offset.
+        offset = 0 if found or not offset else offset - count(stage, offset)
+    return rows
+
+
+def user_page_ids(
     q: Select[Any], sort_expression: Any, offset: int, limit: int, *, profile_probe: bool = False
-) -> SQLModelSelect[UserWithInfoRow]:
-    """Select the page using narrow rows before loading full user profiles."""
+) -> Select[tuple[int]]:
+    """Select one page's user IDs, so full profiles are only loaded for those."""
     narrow_query = q.with_only_columns(UserModel.id)
     if profile_probe:
         # For active performers ordered by an indexed user column (ID or creation
@@ -128,14 +212,22 @@ def _paginate_user_query(
         if q.whereclause is not None:
             narrow_query = narrow_query.where(adapt_column(q.whereclause))
         narrow_query = narrow_query.order_by(sort_expression)
-    page = narrow_query.offset(offset).limit(limit).subquery()
+    return narrow_query.offset(offset).limit(limit)
+
+
+def load_user_rows(session: Any, user_ids: Sequence[int]) -> list[UserWithInfoRow]:
+    """Load the users with their info, in the order of the IDs."""
+    if not user_ids:
+        return []
     # Outer join: a user may have no info row yet.
-    return (
-        SQLModelSelect[UserWithInfoRow](UserModel, UserInfoModel)
-        .join(page, UserModel.id == page.c.id)
+    rows = session.exec(
+        select(UserModel, UserInfoModel)
         .outerjoin(UserInfoModel, UserModel.id == UserInfoModel.user_id)
-        .order_by(sort_expression)
-    )
+        .where(col(UserModel.id).in_(user_ids))
+    ).all()
+    by_id = {user.id: (user, info) for user, info in rows}
+    return [by_id[user_id] for user_id in user_ids if user_id in by_id]
+
 
 SubscriptionWithAuthRow = tuple[SubscriptionModel, UserAuthModel]
 UserStatsRow = tuple[int | None, int | None, int | None, float | None, int | None]
@@ -1927,32 +2019,6 @@ async def list_users(
                             )
                         )
 
-                    # Apply sorting
-                    sort_column = None
-                    if sort_by == "id":
-                        sort_column = UserModel.id
-                    elif sort_by == "username":
-                        sort_column = func.lower(UserModel.username)
-                    elif sort_by == "price" and UserInfoModel:
-                        sort_column = UserInfoModel.price
-                    elif sort_by == "post_count" and UserInfoModel:
-                        sort_column = UserInfoModel.post_count
-                    elif sort_by == "last_checked_at":
-                        sort_column = UserModel.last_checked_at
-                    elif sort_by == "created_at":
-                        sort_column = UserModel.created_at
-                    else:
-                        # idx_users_username_lower serves this ordering.
-                        sort_column = func.lower(UserModel.username)
-
-                    if sort_order.lower() == "desc":
-                        sort_expression = sort_column.desc()
-                    else:
-                        sort_expression = sort_column.asc()
-                    if sort_by == "created_at":
-                        sort_expression = _created_at_order(sort_order.lower() == "desc")
-                    query = query.order_by(sort_expression)
-
                     if include_stats:
                         # Get all aggregate counts in a single query using conditional aggregation
                         # Five aggregates: select() is typed for at most four.
@@ -2047,18 +2113,70 @@ async def list_users(
                     if stats_only:
                         continue
 
-                    # Apply pagination
-                    query = _paginate_user_query(
-                        query, sort_expression, offset, limit + 1,
-                        profile_probe=(session.get_bind().dialect.name == "postgresql"
-                                       and sort_by in ("id", "created_at") and active_only and performer_only
-                                       and min_price is not None and min_price > 0
-                                       and min_video_count is not None and min_video_count > 0
-                                       and not trimmed_search and not description_terms and not favorite_only
-                                       and not downloaded_only and not exclude_downloaded),
+                    postgres = session.get_bind().dialect.name == "postgresql"
+                    can_probe = (
+                        postgres
+                        and active_only and performer_only
+                        and not trimmed_search and not description_terms
+                        and not favorite_only and not downloaded_only
+                        and not exclude_downloaded
+                    )
+                    paid_videos = (
+                        min_price is not None and min_price > 0
+                        and min_video_count is not None and min_video_count > 0
+                    )
+                    # These match few users, which are quicker to find first and
+                    # sort afterwards than to come across along an index.
+                    few_matches = bool(
+                        trimmed_search or description_terms or favorite_only
+                        or downloaded_only or subscribed_only
+                        or any(
+                            values and -1 not in values
+                            for values in (sex, gender, profile_type, sexual_content)
+                        )
                     )
 
-                    results = session.exec(query).all()
+                    def stage_ids(
+                        stage: UserSortStage, stage_offset: int, stage_limit: int,
+                        query: Any = query, can_probe: bool = can_probe,
+                        paid_videos: bool = paid_videos,
+                    ) -> Select[tuple[int]]:
+                        if stage.where is not None:
+                            query = query.where(stage.where)
+                        return user_page_ids(
+                            query.order_by(stage.order), stage.order,
+                            stage_offset, stage_limit,
+                            profile_probe=can_probe and stage.user_ordered
+                            and (stage.rest or paid_videos),
+                        )
+
+                    def read_ids(
+                        stage: UserSortStage, stage_offset: int, stage_limit: int,
+                        steer: bool = postgres and not few_matches,
+                    ) -> list[int]:
+                        steer = steer and stage.keep_index_order
+                        if steer:
+                            session.connection().execute(text("SET LOCAL enable_sort = off"))
+                        found = session.exec(
+                            cast(Any, stage_ids(stage, stage_offset, stage_limit))
+                        ).all()
+                        if steer:
+                            session.connection().execute(text("SET LOCAL enable_sort = on"))
+                        return [row[0] for row in found]
+
+                    results = load_user_rows(
+                        session,
+                        read_staged_page(
+                            user_sort_stages(
+                                sort_by, sort_order.lower() == "desc",
+                                min_price=min_price, min_post_count=min_post_count,
+                            ),
+                            offset,
+                            limit + 1,
+                            read_ids,
+                            lambda stage, most: len(read_ids(stage, 0, most)),
+                        ),
+                    )
                     has_more = has_more or len(results) > limit
                     results = results[:limit]
 
