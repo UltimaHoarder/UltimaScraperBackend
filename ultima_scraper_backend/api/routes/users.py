@@ -22,7 +22,7 @@ from sqlalchemy import select as sa_select
 from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import FromClause
-from sqlmodel import select
+from sqlmodel import col, select
 from sqlmodel.sql.expression import Select as SQLModelSelect
 from ultima_scraper_api import get_enabled_sites, user_types
 from ultima_scraper_db_archive import (
@@ -82,13 +82,24 @@ def _apply_identifier_filter(q: Any, search: str) -> Any:
 UserWithInfoRow = tuple[UserModel, UserInfoModel | None]
 
 
+def _created_at_order(descending: bool) -> Any:
+    """Order by creation date the way ``idx_users_created_at`` stores it.
+
+    The column has no NULLs, but PostgreSQL only walks the index, instead of
+    sorting every user, when the NULLS placement matches too.
+    """
+    column = col(UserModel.created_at)
+    return column.desc().nulls_last() if descending else column.asc().nulls_first()
+
+
 def _paginate_user_query(
     q: Select[Any], sort_expression: Any, offset: int, limit: int, *, profile_probe: bool = False
 ) -> SQLModelSelect[UserWithInfoRow]:
     """Select the page using narrow rows before loading full user profiles."""
     narrow_query = q.with_only_columns(UserModel.id)
     if profile_probe:
-        # For ID-ordered active performers, probe profiles in user-index order.
+        # For active performers ordered by an indexed user column (ID or creation
+        # date), probe profiles in that index's order.
         # OFFSET 0 keeps PostgreSQL from flattening this correlated lookup into
         # a broad profile join followed by a sort before LIMIT.
         info_table = UserInfoModel.__table__
@@ -1938,6 +1949,8 @@ async def list_users(
                         sort_expression = sort_column.desc()
                     else:
                         sort_expression = sort_column.asc()
+                    if sort_by == "created_at":
+                        sort_expression = _created_at_order(sort_order.lower() == "desc")
                     query = query.order_by(sort_expression)
 
                     if include_stats:
@@ -2038,7 +2051,7 @@ async def list_users(
                     query = _paginate_user_query(
                         query, sort_expression, offset, limit + 1,
                         profile_probe=(session.get_bind().dialect.name == "postgresql"
-                                       and sort_by == "id" and active_only and performer_only
+                                       and sort_by in ("id", "created_at") and active_only and performer_only
                                        and min_price is not None and min_price > 0
                                        and min_video_count is not None and min_video_count > 0
                                        and not trimmed_search and not description_terms and not favorite_only
