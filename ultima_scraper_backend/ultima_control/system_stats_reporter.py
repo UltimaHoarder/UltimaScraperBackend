@@ -33,6 +33,10 @@ def _empty_network() -> list[NetworkStats]:
     return []
 
 
+def _empty_gpus() -> list[dict[str, Any]]:
+    return []
+
+
 @dataclass
 class DiskStats:
     """Disk usage and I/O statistics."""
@@ -92,6 +96,9 @@ class SystemStats:
 
     # Network stats (optional)
     network: list[NetworkStats] = field(default_factory=_empty_network)
+
+    # GPUs: utilization, encoder load, VRAM (see uploads.media_caps.GpuStats)
+    gpus: list[dict[str, Any]] = field(default_factory=_empty_gpus)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert nested dataclasses once, preserving the public payload."""
@@ -292,6 +299,15 @@ class SystemStatsReporter:
         self._prev_network_timestamp = current_timestamp
         return networks
 
+    def _collect_gpu_stats(self) -> list[dict[str, Any]]:
+        try:
+            from ultima_scraper_backend.uploads.media_caps import cached_gpus
+
+            return [gpu.to_dict() for gpu in cached_gpus()]
+        except Exception:
+            logger.debug("Could not sample GPUs", exc_info=True)
+            return []
+
     def _collect_stats(self) -> SystemStats:
         """Collect all system statistics."""
         stats = SystemStats(backend_id=self.backend_id)
@@ -313,6 +329,8 @@ class SystemStatsReporter:
 
             # Network stats (optional)
             stats.network = self._collect_network_stats()
+
+            stats.gpus = self._collect_gpu_stats()
 
         except Exception:
             logger.exception("Error collecting system stats")

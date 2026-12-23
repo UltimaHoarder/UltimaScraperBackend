@@ -98,6 +98,7 @@ from .routes import (
     system,
     tasks,
     tenancy,
+    uploads,
     users,
     watch,
     webhooks,
@@ -691,6 +692,7 @@ app.include_router(files.router, prefix="/api/v1")
 app.include_router(server_restore.router, prefix="/api/v1")
 app.include_router(media.router, prefix="/api/v1")
 app.include_router(object_storage.router, prefix="/api/v1")
+app.include_router(uploads.router, prefix="/api/v1")
 app.include_router(system.router, prefix="/api/v1")
 app.include_router(cluster.router, prefix="/api/v1")
 app.include_router(consolidation.router, prefix="/api/v1")

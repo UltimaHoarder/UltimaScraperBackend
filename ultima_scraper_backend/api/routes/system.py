@@ -167,6 +167,21 @@ class BackendDiskStats(BaseModel):
     write_bytes_per_sec: float = 0.0
 
 
+class BackendGpuStats(BaseModel):
+    """Current load of one GPU on a backend host."""
+
+    index: int
+    vendor: str
+    name: str
+    utilization_percent: float | None = None
+    encoder_percent: float | None = None
+    memory_used_bytes: int | None = None
+    memory_total_bytes: int | None = None
+    temperature_c: float | None = None
+    encode_sessions: int | None = None
+    device: str | None = None
+
+
 class BackendSystemStats(BaseModel):
     """Latest host telemetry snapshot reported by the backend."""
 
@@ -178,6 +193,7 @@ class BackendSystemStats(BaseModel):
     memory_free: int
     memory_percent: float
     disks: list[BackendDiskStats] = []
+    gpus: list[BackendGpuStats] = []
 
 
 # Raised when the WebUI-facing API changes incompatibly.

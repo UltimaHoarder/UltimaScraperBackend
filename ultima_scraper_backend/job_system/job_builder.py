@@ -552,6 +552,8 @@ def build_job(
                 api_command_tasks.append(task)
             case TaskType.PLUGIN:
                 pass  # Plugin tasks have no category list in JobBuildResult.
+            case TaskType.UPLOAD:
+                pass  # Upload parts are built by uploads.store, not here.
 
     # Build job
     job = Job(

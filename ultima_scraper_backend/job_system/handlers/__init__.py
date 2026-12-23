@@ -5,7 +5,8 @@ from . import (
     api_command,
     download,
     scrape,
+    upload,
 )
 
-__all__ = ["api_command", "download", "scrape"]
+__all__ = ["api_command", "download", "scrape", "upload"]
 

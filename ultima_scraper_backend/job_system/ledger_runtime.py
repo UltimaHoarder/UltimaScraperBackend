@@ -188,10 +188,21 @@ class LedgerRouterAdapter:
             return True
         return await self._owner_available()
 
+    async def _upload_capabilities(self, backend_id: str) -> list[str]:
+        """Upload hosts, encoders with room, and this backend's pin."""
+        from ..uploads.media_caps import worker_capabilities
+
+        try:
+            return await worker_capabilities(backend_id, getattr(self.pool, "redis", None))
+        except Exception:
+            logger.debug("Could not offer upload capabilities", exc_info=True)
+            return []
+
     async def claim_ready_tasks(self, backend_id: str, *, count: int) -> list[tuple[str, str]]:
         capabilities = [*self.pool.supported_sites, "api_commands"]
         if await self.offers_downloads():
             capabilities.append(DOWNLOAD_CAPABILITY)
+        capabilities.extend(await self._upload_capabilities(backend_id))
         claims: list[Claim] = []
         if self.pool.worker_count > 1 and self.pool.worker_index == 0:
             # Worker zero serves interactive commands first, then fills its
@@ -797,6 +808,7 @@ async def execute(
         context = {
             "api": pool.apis[task.site_name.lower()],
             "worker_id": pool.worker_id,
+            "backend_id": getattr(pool, "backend_id", None),
             "site": task.site_name,
             "db_managers": pool.db_managers,
             "user_manager": pool.user_manager,

@@ -136,6 +136,8 @@ def _work_lane(task: Task) -> str:
     kind = task.task_type.value
     if kind == "plugin":
         return "plugin"
+    if kind == "upload":
+        return "upload"
     if kind == "api_command":
         return "interactive"
     return "download" if kind == "download" else "scrape"

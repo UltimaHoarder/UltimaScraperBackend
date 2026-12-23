@@ -158,6 +158,7 @@ class TaskType(str, Enum):
     DOWNLOAD = "download"
     API_COMMAND = "api_command"
     PLUGIN = "plugin"
+    UPLOAD = "upload"
 
 
 class TaskState(str, Enum):
