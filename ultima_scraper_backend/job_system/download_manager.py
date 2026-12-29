@@ -1029,7 +1029,7 @@ class DownloadManager:
                                 replace=True,
                             )
                             logger.warning(
-                                f"HEAD request failed: {response.status} for {item.url}"
+                                f"HEAD request failed: {response.status} for media {item.media_id}"
                             )
                             return None
                 except (aiohttp.ClientConnectionError, OSError) as exc:
@@ -1041,14 +1041,14 @@ class DownloadManager:
                             f"HEAD failed after {HEAD_ATTEMPTS} attempts: {_exception_text(exc)}",
                             replace=True,
                         )
-                        logger.error(f"HEAD request error for {item.url}: {exc}")
+                        logger.error(f"HEAD request error for media {item.media_id}: {safe_failure_text(exc)}")
                         return None
                     logger.warning(
-                        f"HEAD request error (attempt {attempt}/{HEAD_ATTEMPTS}), retrying: {exc}"
+                        f"HEAD request error (attempt {attempt}/{HEAD_ATTEMPTS}), retrying: {safe_failure_text(exc)}"
                     )
                 except Exception as exc:  # noqa: BLE001
                     note_failure(item, f"HEAD failed: {_exception_text(exc)}", replace=True)
-                    logger.error(f"HEAD request error for {item.url}: {exc}")
+                    logger.error(f"HEAD request error for media {item.media_id}: {safe_failure_text(exc)}")
                     return None
             await asyncio.sleep(attempt)
         return None
@@ -1624,21 +1624,21 @@ class DownloadManager:
                 # 403 to HEAD); fetch without knowing the size. A GET that is
                 # refused too fails the download as before.
                 logger.info(
-                    f"Server refused HEAD ({item.http_status}); downloading without a size: {item.url}"
+                    f"Server refused HEAD ({item.http_status}); downloading media {item.media_id} without a size"
                 )
                 item.http_status = None
                 # The GET decides now; a refused HEAD is not the reason.
                 item.failure_message = None
                 return self._plan_download(item, item.size or 0)
             note_failure(item, "Couldn't read the file's size")
-            logger.error(f"Failed to get file info for {item.url}")
+            logger.error(f"Failed to get file info for media {item.media_id}")
             return False
         return self._plan_download(item, head_response.content_length or item.size or 0)
 
     def _plan_download(self, item: DownloadItem, file_size: int) -> tuple[int, int, Path]:
         dest_path = item.get_filepath()
         if file_size == 0:
-            logger.warning(f"File size unknown for {item.url}")
+            logger.warning(f"File size unknown for media {item.media_id}")
         item.size = file_size
         self._record_expected_bytes(item, file_size)
         num_parts = self.calculate_parts(file_size) if file_size > 0 else 1
@@ -1765,7 +1765,7 @@ class DownloadManager:
         except Exception as exc:  # noqa: BLE001
             # Exception URLs may contain signed credentials; retain the cause only.
             note_failure(item, _exception_text(exc), replace=True)
-            logger.error(f"Error downloading {item.url}: {exc}")
+            logger.error(f"Error downloading media {item.media_id}: {safe_failure_text(exc)}")
             return await self._fail_download(item)
 
     @asynccontextmanager

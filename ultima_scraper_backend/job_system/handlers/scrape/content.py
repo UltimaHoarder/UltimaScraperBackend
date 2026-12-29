@@ -41,6 +41,8 @@ from ...metadata_models import ContentMetadata, MediaMetadata
 if TYPE_CHECKING:
     from ultima_scraper_api import content_types, user_types
 
+    from .covers import VideoCovers
+
 logger = logging.getLogger(__name__)
 
 SAVE_PROGRESS_BATCH = 10
@@ -173,20 +175,26 @@ def _collect_media_urls(
 ) -> list[str]:
     urls = list(fallback_urls)
     for picker_name in ("url_picker", "preview_url_picker"):
-        picker = getattr(item, picker_name, None)
-        if not callable(picker):
-            continue
-        try:
-            parsed_url = picker(media)
-        except Exception:
-            logger.debug("Ignoring a failure in _collect_media_urls", exc_info=True)
-            continue
-        if parsed_url is None:
-            continue
-        parsed_like = cast(ParsedURLLike, parsed_url)
-        if parsed_like.hostname:
-            urls.append(parsed_like.geturl())
+        url = picked_media_url(item, media, picker_name)
+        if url is not None:
+            urls.append(url)
     return list(dict.fromkeys(urls))
+
+
+def picked_media_url(item: object, media: object, picker_name: str) -> str | None:
+    """The link ``item``'s site picker gives for ``media``, if it gives a usable one."""
+    picker = getattr(item, picker_name, None)
+    if not callable(picker):
+        return None
+    try:
+        parsed_url = picker(media)
+    except Exception:
+        logger.debug("Ignoring a failure in %s", picker_name, exc_info=True)
+        return None
+    if parsed_url is None:
+        return None
+    parsed_like = cast(ParsedURLLike, parsed_url)
+    return parsed_like.geturl() if parsed_like.hostname else None
 
 
 def _coerce_preview_ids(raw_value: object) -> list[int]:
@@ -411,6 +419,7 @@ async def scrape_paid_content_feed(
     database_writes: DatabaseWriteClient,
     site: str,
     media_selection: dict[str, Any] | None = None,
+    covers: VideoCovers | None = None,
 ) -> tuple[int, int, int, list[str], list[dict[str, Any]], list[dict[str, Any]]]:
     """Commit a bounded paid-feed batch and its media selection before reading more.
 
@@ -525,6 +534,8 @@ async def scrape_paid_content_feed(
                 )
                 items_saved += saved
                 await record_errors(batch_errors, persisted=media_selection is not None)
+                if covers is not None:
+                    await covers.save(items, content_type, author)
             if on_save_progress:
                 await on_save_progress(
                     items_scraped, max_items or items_scraped, items_saved
@@ -647,6 +658,7 @@ async def scrape_content_type(
     database_writes: DatabaseWriteClient,
     site: str,
     media_selection: dict[str, Any] | None = None,
+    covers: VideoCovers | None = None,
 ) -> tuple[int, int, list[str], list[dict[str, Any]]]:
     """Persist a bounded working set before accepting the next API items.
 
@@ -690,6 +702,8 @@ async def scrape_content_type(
                     errors.extend(batch_errors)
                 if on_save_progress:
                     await on_save_progress(items_scraped, max_items or items_scraped, items_saved)
+                if covers is not None:
+                    await covers.save(content_items, content_type, user)
                 _release_scrape_working_set(user, content_type)
     except DatabaseWriteError:
         raise

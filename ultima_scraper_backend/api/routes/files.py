@@ -687,6 +687,10 @@ def _search_username_directories(
     return scan.matches, scan.checked_patterns, scan.rel_pattern
 
 
+def _is_image_name(name: str) -> bool:
+    return (mimetypes.guess_type(name)[0] or "").startswith("image/")
+
+
 def find_performer_media_file(
     config: UltimaScraperCollectionConfig,
     *,
@@ -700,6 +704,7 @@ def find_performer_media_file(
     This is intentionally a config-only helper: callers do not need a
     FastAPI request, backend manager, or an activated ``FilesystemManager``.
     It is used only after an exact database filepath has gone stale.
+    An image never stands in for other media: it may be the video's cover.
     """
     if not usernames or not filename_stem:
         return None
@@ -707,6 +712,7 @@ def find_performer_media_file(
     directories, _, _ = _search_username_directories(config, usernames, site_name)
     pattern = f"*{glob.escape(filename_stem)}*"
     normalized_suffix = suffix.lower()
+    wants_image = not normalized_suffix or _is_image_name(f"file{normalized_suffix}")
 
     fallback: Path | None = None
     for directory in directories:
@@ -716,7 +722,8 @@ def find_performer_media_file(
                     continue
                 if normalized_suffix and candidate.suffix.lower() == normalized_suffix:
                     return candidate
-                fallback = fallback or candidate
+                if wants_image or not _is_image_name(candidate.name):
+                    fallback = fallback or candidate
         except OSError:
             logger.warning(
                 "Unable to scan performer directory for renamed media: %s",

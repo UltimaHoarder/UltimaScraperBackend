@@ -49,7 +49,7 @@ class RemoteStore:
         """Hand a finished file to the owner; returns its path there."""
         local = Path(local_path)
         relative = local.relative_to(self.local_root).as_posix()
-        kept_path = await self._kept_copy(local)
+        kept_path = await self._kept_copy(local, local.stat().st_size)
         if kept_path is None:
             committed = await self.client.store(local, root=self.owner_root, path=relative)
             kept_path = str(committed["path"])
@@ -57,8 +57,15 @@ class RemoteStore:
         await asyncio.to_thread(_prune_empty, local.parent, self.local_root)
         return kept_path
 
-    async def _kept_copy(self, local: Path) -> str | None:
-        """The owner's path to this same file in another of the performer's folders, if it has one."""
+    async def has(self, local_path: str | Path) -> bool:
+        """Whether the owner already keeps the file that belongs at ``local_path``."""
+        local = Path(local_path)
+        relative = local.relative_to(self.local_root).as_posix()
+        state = await self.client.file_state(root=self.owner_root, path=relative)
+        return bool(state.get("exists")) or await self._kept_copy(local, None) is not None
+
+    async def _kept_copy(self, local: Path, size: int | None) -> str | None:
+        """The owner's path to this same file, of any size if None, in another of the performer's folders."""
         performer_folder = self.local_root / self.selection.performer_relative_path
         folders = self.kept_folders or (
             [(self.kept_root, self.kept_relative_path)]
@@ -68,11 +75,10 @@ class RemoteStore:
         if not folders or not local.is_relative_to(performer_folder):
             return None
         relative = local.relative_to(performer_folder).as_posix()
-        size = local.stat().st_size
         for root, relative_path in folders:
             path = f"{relative_path}/{relative}"
             state = await self.client.file_state(root=root, path=path)
-            if state.get("exists") and state.get("size") == size:
+            if state.get("exists") and (size is None or state.get("size") == size):
                 return f"{root}/{path}"
         return None
 

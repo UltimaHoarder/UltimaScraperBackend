@@ -46,6 +46,7 @@ from ...guest_sessions import (
 from ...models import Task, TaskResult, TaskRunContext, TaskType
 from ...payloads import DownloadTaskPayload, ScrapeTaskPayload
 from .content import mask_proxy_url, scrape_content_type, scrape_paid_content_feed
+from .covers import open_video_covers
 from .events import publish_hook_event
 from .subscriptions import handle_get_subscriptions
 
@@ -1175,32 +1176,36 @@ async def _run_paid_content_feed(run: _ScrapeRun) -> TaskResult:
         }
         if getattr(task.payload, "record_media_access", False):
             media_selection["record_access"] = True
-        (
-            items_fetched,
-            items_scraped,
-            items_saved,
-            scrape_errors,
-            _media_urls,
-            _download_targets,
-        ) = await scrape_paid_content_feed(
-            authed,
-            max_items=max_items,
-            performer_filter=payload.paid_content_performer,
-            paid_content_types=payload.paid_content_types,
-            auth_user_id=auth_id,
-            worker_id=worker_id,
-            job_id=context.job.job_id,
-            rescrape_existing=(
-                bool(payload.rescrape_existing)
-                if isinstance(payload, ScrapeTaskPayload)
-                else True
-            ),
-            database_writes=run.database_writes,
-            site=run.site_key,
-            media_selection=media_selection,
-            on_scrape_progress=persist_scrape_progress_update,
-            on_save_progress=persist_save_progress_update,
-        )
+        async with open_video_covers(
+            context, task, authed, route_url=run.resolved_route_url
+        ) as covers:
+            (
+                items_fetched,
+                items_scraped,
+                items_saved,
+                scrape_errors,
+                _media_urls,
+                _download_targets,
+            ) = await scrape_paid_content_feed(
+                authed,
+                max_items=max_items,
+                performer_filter=payload.paid_content_performer,
+                paid_content_types=payload.paid_content_types,
+                auth_user_id=auth_id,
+                worker_id=worker_id,
+                job_id=context.job.job_id,
+                rescrape_existing=(
+                    bool(payload.rescrape_existing)
+                    if isinstance(payload, ScrapeTaskPayload)
+                    else True
+                ),
+                database_writes=run.database_writes,
+                site=run.site_key,
+                media_selection=media_selection,
+                on_scrape_progress=persist_scrape_progress_update,
+                on_save_progress=persist_save_progress_update,
+                covers=covers,
+            )
 
         new_tasks: list[Task] = []
         if payload.download_media:
@@ -2288,25 +2293,29 @@ async def _scrape_listing_content(
     if getattr(task.payload, "record_media_access", False):
         # A hosted front end's job keeps what the account was shown.
         media_selection["record_access"] = True
-    (
-        items_scraped,
-        items_saved,
-        scrape_errors,
-        media_urls,
-    ) = await scrape_content_type(
-        user,
-        content_type,
-        max_items,
-        auth_name=str(getattr(run.authed, "username", "unknown")),
-        worker_id=worker_id,
-        job_id=context.job.job_id,
-        auth_user_id=run.auth_id,
-        on_scrape_progress=progress.scraped,
-        on_save_progress=progress.saved,
-        database_writes=run.database_writes,
-        site=site_key,
-        media_selection=media_selection,
-    )
+    async with open_video_covers(
+        context, task, run.authed, route_url=run.resolved_route_url
+    ) as covers:
+        (
+            items_scraped,
+            items_saved,
+            scrape_errors,
+            media_urls,
+        ) = await scrape_content_type(
+            user,
+            content_type,
+            max_items,
+            auth_name=str(getattr(run.authed, "username", "unknown")),
+            worker_id=worker_id,
+            job_id=context.job.job_id,
+            auth_user_id=run.auth_id,
+            on_scrape_progress=progress.scraped,
+            on_save_progress=progress.saved,
+            database_writes=run.database_writes,
+            site=site_key,
+            media_selection=media_selection,
+            covers=covers,
+        )
     if items_scraped > 0 and items_saved == 0 and (
         scrape_errors or media_selection.get("error_count")
     ):

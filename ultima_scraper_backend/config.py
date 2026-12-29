@@ -353,6 +353,8 @@ class DownloadPathSetup(GlobalXPathSetup):
     text_length: int = 255
     date_format: str = "%Y-%m-%d"
     overwrite_files: bool = True
+    # Scrapes save each video's cover image in a "Covers" folder next to "Videos".
+    save_video_covers: bool = False
 
     @field_validator(
         "site_directory_aliases", "find_only_site_directories", mode="before"
