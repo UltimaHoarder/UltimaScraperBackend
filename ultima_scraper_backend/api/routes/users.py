@@ -19,9 +19,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import Select, and_, case, exists, func, or_, text
 from sqlalchemy import select as sa_select
-from sqlalchemy.sql import visitors
 from sqlalchemy.sql.elements import ColumnElement
-from sqlalchemy.sql.selectable import FromClause
 from sqlmodel import col, select
 from sqlmodel.sql.expression import Select as SQLModelSelect
 from ultima_scraper_api import get_enabled_sites, user_types
@@ -38,16 +36,17 @@ from ultima_scraper_db_archive import (
 from ultima_scraper_db_archive.favourites_models import FavouriteModel
 
 from ...database.factory import MultiSiteDatabaseManager
+from ...database.helpers.profile_probe import probe_profiles
 from ...database.helpers.user_sync import (
     record_user_alias,
     schedule_user_sync,
 )
 from ...database.threads import run_database_call
-from ...helpers.errors import UnsupportedObjectError
 from ...helpers.user_refresh import needs_user_refresh, normalize_utc
 from ...models.backend import BackendInstance
 from ...services.statistics_service import StatisticsService
 from ...services.user_stats_cache import user_stats_cache
+from ...services.user_totals import UserTotals, read_user_totals, user_sample
 from ..dependencies import get_backend_instance, get_backend_manager
 
 logger = logging.getLogger(__name__)
@@ -103,6 +102,8 @@ def user_sort_stages(
     *,
     min_price: float | None = None,
     min_post_count: int | None = None,
+    min_video_count: int | None = None,
+    min_image_count: int | None = None,
 ) -> list[UserSortStage]:
     """Split a sort into parts that PostgreSQL can read straight from an index.
 
@@ -124,6 +125,19 @@ def user_sort_stages(
             by_id, or_(value <= 0, value.is_(None)), user_ordered=True, rest=True,
             keep_index_order=True,
         )
+        media_minimum = max(min_video_count or 0, min_image_count or 0)
+        if sort_by == "post_count" and media_minimum > 0:
+            # Hardly anyone has media but no posts: idx_user_infos_media_without_posts
+            # lists them, where looking through every user would take minutes.
+            rest = UserSortStage(
+                col(UserInfoModel.user_id).asc(),
+                and_(
+                    value <= 0,
+                    or_(col(UserInfoModel.video_count) > 0, col(UserInfoModel.image_count) > 0),
+                ),
+                rest=True,
+                keep_index_order=True,
+            )
         return [above_zero, rest] if descending else [rest, above_zero]
     if sort_by == "last_checked_at":
         checked = col(UserModel.last_checked_at)
@@ -184,34 +198,7 @@ def user_page_ids(
     if profile_probe:
         # For active performers ordered by an indexed user column (ID or creation
         # date), probe profiles in that index's order.
-        # OFFSET 0 keeps PostgreSQL from flattening this correlated lookup into
-        # a broad profile join followed by a sort before LIMIT.
-        info_table = UserInfoModel.__table__
-        probe = (sa_select(*info_table.c).where(UserInfoModel.user_id == UserModel.id)
-                 .correlate(UserModel).offset(0).lateral("profile_probe"))
-        replacements: dict[Any, Any] = {
-            info_table: probe,
-            **{column: probe.c[column.name] for column in info_table.c},
-        }
-
-        def replace(element: Any, **_kw: Any) -> Any:
-            return replacements.get(element)
-
-        def adapt_column[C: ColumnElement[Any]](expression: C) -> C:
-            return visitors.replacement_traverse(expression, {}, replace)
-
-        def adapt_from(source: FromClause) -> FromClause:
-            adapted = visitors.replacement_traverse(source, {}, replace)
-            if not isinstance(adapted, FromClause):
-                raise UnsupportedObjectError("A FROM clause was replaced by a non-FROM element")
-            return adapted
-
-        narrow_query = sa_select(UserModel.id).select_from(
-            *(adapt_from(source) for source in q.get_final_froms())
-        )
-        if q.whereclause is not None:
-            narrow_query = narrow_query.where(adapt_column(q.whereclause))
-        narrow_query = narrow_query.order_by(sort_expression)
+        narrow_query = probe_profiles(q, UserModel.id).order_by(sort_expression)
     return narrow_query.offset(offset).limit(limit)
 
 
@@ -1585,6 +1572,8 @@ class UsersListResponse(BaseModel):
     avg_price: float | None = 0.0
     free: int | None = 0
     paid: int | None = 0
+    # The totals come from a sample: too many users match to count them all.
+    estimated: bool = False
     has_more: bool | None = None
     error: str | None = None
 
@@ -1724,6 +1713,7 @@ async def list_users(
         paid_count = 0
         price_total = 0.0
         has_more = False
+        estimated = False
 
         sites_to_query = [site.lower()] if site else list(ENABLED_SITE_KEYS)
 
@@ -1735,7 +1725,7 @@ async def list_users(
         def read_users() -> None:
             nonlocal total_count, active_count, inactive_count
             nonlocal price_total, free_count, paid_count
-            nonlocal has_more
+            nonlocal has_more, estimated
             for site_name in sites_to_query:
                 site_db = db_manager.get_or_create_manager(site_name)
                 if not site_db:
@@ -2019,6 +2009,18 @@ async def list_users(
                             )
                         )
 
+                    postgres = session.get_bind().dialect.name == "postgresql"
+                    # These match few users, which are quicker to find first and
+                    # sort afterwards than to come across along an index.
+                    few_matches = bool(
+                        trimmed_search or description_terms or favorite_only
+                        or downloaded_only or subscribed_only
+                        or any(
+                            values and -1 not in values
+                            for values in (sex, gender, profile_type, sexual_content)
+                        )
+                    )
+
                     if include_stats:
                         # Get all aggregate counts in a single query using conditional aggregation
                         # Five aggregates: select() is typed for at most four.
@@ -2084,23 +2086,26 @@ async def list_users(
                         compiled_stats = stats_query.compile()
                         stats_key = (site_name, session.get_bind(), str(compiled_stats),
                                      json.dumps(compiled_stats.params, sort_keys=True, default=str))
-                        stats_row = user_stats_cache.get(
+                        # Many matches are estimated: counting them all times out.
+                        totals: UserTotals = user_stats_cache.get(
                             stats_key,
-                            lambda query=stats_query: session.exec(query).one(),
+                            lambda query=stats_query, site=site_name, sampled=(
+                                postgres and not few_matches
+                            ): read_user_totals(
+                                session,
+                                query,
+                                (lambda: user_sample(session, site, bool(performer_only)))
+                                if sampled
+                                else None,
+                            ),
                         )
-                        (
-                            raw_total,
-                            raw_active,
-                            raw_inactive,
-                            raw_price_sum,
-                            raw_free,
-                        ) = stats_row
+                        estimated = estimated or totals.estimated
 
-                        site_total = int(raw_total or 0)
-                        site_active = int(raw_active or 0)
-                        site_inactive = 0 if active_only else int(raw_inactive or 0)
-                        site_price_sum = float(raw_price_sum or 0.0)
-                        site_free = int(raw_free or 0)
+                        site_total = totals.total
+                        site_active = totals.active
+                        site_inactive = 0 if active_only else totals.inactive
+                        site_price_sum = totals.price_sum
+                        site_free = totals.free
                         site_paid = max(0, site_total - site_free)
 
                         total_count += site_total
@@ -2113,7 +2118,6 @@ async def list_users(
                     if stats_only:
                         continue
 
-                    postgres = session.get_bind().dialect.name == "postgresql"
                     can_probe = (
                         postgres
                         and active_only and performer_only
@@ -2125,17 +2129,6 @@ async def list_users(
                         min_price is not None and min_price > 0
                         and min_video_count is not None and min_video_count > 0
                     )
-                    # These match few users, which are quicker to find first and
-                    # sort afterwards than to come across along an index.
-                    few_matches = bool(
-                        trimmed_search or description_terms or favorite_only
-                        or downloaded_only or subscribed_only
-                        or any(
-                            values and -1 not in values
-                            for values in (sex, gender, profile_type, sexual_content)
-                        )
-                    )
-
                     def stage_ids(
                         stage: UserSortStage, stage_offset: int, stage_limit: int,
                         query: Any = query, can_probe: bool = can_probe,
@@ -2170,6 +2163,7 @@ async def list_users(
                             user_sort_stages(
                                 sort_by, sort_order.lower() == "desc",
                                 min_price=min_price, min_post_count=min_post_count,
+                                min_video_count=min_video_count, min_image_count=min_image_count,
                             ),
                             offset,
                             limit + 1,
@@ -2341,6 +2335,7 @@ async def list_users(
             avg_price=round(avg_price, 2) if include_stats else None,
             free=free_count if include_stats else None,
             paid=paid_count if include_stats else None,
+            estimated=estimated,
             has_more=None if stats_only else has_more,
         )
 
