@@ -2168,6 +2168,9 @@ _DEFAULT_MEDIA_PROXY_ALLOWED_DOMAINS = [
 # how long a started stream may go without data.
 _PLAYBACK_RESPONSE_TIMEOUT_SECONDS = 15.0
 _PLAYBACK_READ_TIMEOUT_SECONDS = 60.0
+# How long a player may stop reading before the site's connection is let go. A
+# video held open keeps its unsent data at the account's proxy.
+_PLAYER_IDLE_SECONDS = 60.0
 # A player asks for a protected video in many small parts.
 _PLAYBACK_KEEPALIVE_SECONDS = 60.0
 _PLAYBACK_DNS_CACHE_SECONDS = 300
@@ -2247,6 +2250,23 @@ async def close_playback_sessions() -> None:
         await session.close()
 
 
+class StreamInterruptedError(Exception):
+    """The rest of a stream can't be fetched; its text never holds the link."""
+
+
+_CONTENT_RANGE_RE = re.compile(r"bytes (\d+)-(\d+)/")
+
+
+def _covered_bytes(resp: aiohttp.ClientResponse) -> tuple[int, int] | None:
+    """The file's first and last byte in a response, None when it doesn't say."""
+    if resp.headers.get("Content-Encoding", "identity") != "identity":
+        return None
+    if resp.status == 206:
+        match = _CONTENT_RANGE_RE.match(resp.headers.get("Content-Range", ""))
+        return (int(match[1]), int(match[2])) if match else None
+    return (0, resp.content_length - 1) if resp.content_length else None
+
+
 async def proxy_stream_url(
     url: str,
     site: str,
@@ -2267,6 +2287,9 @@ async def proxy_stream_url(
     ``playback`` is for a player: a video runs for as long as it is watched, so
     only the connection and gaps in the data time out, and its size isn't
     limited. ``range_header`` is the browser's, for seeking.
+
+    When nobody reads the stream for a while, a paused player for one, the
+    site's connection is closed. Reading on fetches the rest from there.
     """
     validate_outbound_url(
         url,
@@ -2334,13 +2357,14 @@ async def proxy_stream_url(
         if not playback:
             await session.close()
 
-    async def send() -> aiohttp.ClientResponse:
+    async def send(headers: dict[str, str] = headers) -> aiohttp.ClientResponse:
         try:
             return await session.get(url, headers=headers, proxy=request_proxy)
         except aiohttp.ClientConnectionError:
             if not playback:
                 raise
-            # Nothing was sent to the player yet, so one more try is safe.
+            # None of this response was sent to the player yet, so one more try
+            # is safe.
             return await session.get(url, headers=headers, proxy=request_proxy)
 
     try:
@@ -2371,25 +2395,75 @@ async def proxy_stream_url(
 
     cache_threshold = _proxy_cache.max_entry_bytes
 
+    async def fetch_rest(first: int, last: int) -> aiohttp.ClientResponse:
+        try:
+            rest = await asyncio.wait_for(
+                send({**headers, "Range": f"bytes={first}-{last}"}),
+                timeout=request_timeout_seconds,
+            )
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            # Its text can hold the signed link.
+            raise StreamInterruptedError(
+                f"The site did not answer for the rest of a stream: {type(exc).__name__}"
+            ) from None
+        if (
+            rest.status != 206
+            or _covered_bytes(rest) != (first, last)
+            or rest.headers.get("ETag") != resp.headers.get("ETag")
+        ):
+            rest.close()
+            raise StreamInterruptedError(
+                f"The site no longer serves the rest of a stream (status {rest.status})"
+            )
+        return rest
+
     async def _stream_remote() -> AsyncGenerator[bytes]:
+        upstream = resp
+        covered = _covered_bytes(resp)
+        loop = asyncio.get_running_loop()
+        let_go = False
+
+        def let_site_go() -> None:
+            nonlocal let_go
+            # A response that arrived whole has given its connection back.
+            if not upstream.closed:
+                let_go = True
+                upstream.close()
+
         try:
             chunks: list[bytes] | None = []
             total_bytes = 0
-            async for chunk in resp.content.iter_chunked(65536):
-                chunk_bytes = bytes(chunk)
-                total_bytes += len(chunk_bytes)
-                if max_proxy_bytes is not None and total_bytes > max_proxy_bytes:
-                    return
-                if chunks is not None:
-                    if total_bytes <= cache_threshold:
-                        chunks.append(chunk_bytes)
-                    else:
-                        chunks = None
-                yield chunk_bytes
+            while True:
+                async for chunk in upstream.content.iter_chunked(65536):
+                    chunk_bytes = bytes(chunk)
+                    total_bytes += len(chunk_bytes)
+                    if max_proxy_bytes is not None and total_bytes > max_proxy_bytes:
+                        return
+                    if chunks is not None:
+                        if total_bytes <= cache_threshold:
+                            chunks.append(chunk_bytes)
+                        else:
+                            chunks = None
+                    idle = loop.call_later(_PLAYER_IDLE_SECONDS, let_site_go)
+                    try:
+                        yield chunk_bytes
+                    finally:
+                        idle.cancel()
+                    if let_go:
+                        break
+                if not let_go:
+                    break
+                if covered is None:
+                    raise StreamInterruptedError("A stream nobody read can't be resumed")
+                first, last = covered[0] + total_bytes, covered[1]
+                if first > last:
+                    break
+                upstream = await fetch_rest(first, last)
+                let_go = False
             if use_cache and chunks is not None and total_bytes <= cache_threshold:
                 _proxy_cache.put(cache_key, content_type, b"".join(chunks))
         finally:
-            resp.close()
+            upstream.close()
             await end_session()
 
     passthrough_headers = {"Cache-Control": "public, max-age=86400"}
